@@ -189,7 +189,6 @@ function albumComparator(
 // 束ね後はサーバ集約 (ORDER BY) と同じ規則でグリッド順にソートする。
 function groupAlbums(tracks: Track[], sortField: SortField, sortOrder: SortOrder): AlbumVM[] {
   const map = new Map<string, { vm: AlbumVM; cover: Track | null }>();
-  const order: string[] = [];
   for (const t of tracks) {
     const albumName = (t.album || "").trim();
     const isCmp = t.compilation === true;
@@ -221,15 +220,13 @@ function groupAlbums(tracks: Track[], sortField: SortField, sortOrder: SortOrder
         cover: null,
       };
       map.set(key, entry);
-      order.push(key);
     }
     entry.vm.tracks!.push(t);
     // カバー代表曲は file_exists を優先 (先頭曲 → 最初の実在曲へ昇格)。
     if (!entry.cover || (!entry.cover.fileExists && t.fileExists)) entry.cover = t;
   }
   const out: AlbumVM[] = [];
-  for (const key of order) {
-    const { vm, cover } = map.get(key)!;
+  for (const [key, { vm, cover }] of map) {
     const ts = vm.tracks!;
     // disc→track 順。番号が無いものは末尾へ。
     ts.sort((a, b) => {
