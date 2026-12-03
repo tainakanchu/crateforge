@@ -56,6 +56,10 @@ export interface GridLayout {
   rowAt: (i: number) => GridRow;
   /** 仮想行 [firstRow, lastRow] に並ぶ項目の通し番号の範囲 (両端を含む)。項目が無ければ null。 */
   itemRange: (firstRow: number, lastRow: number) => { start: number; end: number } | null;
+  /** 通し番号 index の項目が載っている仮想行 (範囲外は端に寄せる。項目が無ければ -1)。 */
+  rowOfItem: (index: number) => number;
+  /** 展開行の仮想行番号 (展開していなければ -1)。 */
+  expandRow: number;
 }
 
 /**
@@ -87,6 +91,12 @@ export function gridLayout(
   return {
     cols: n,
     rowCount,
+    expandRow,
+    rowOfItem: (index) => {
+      if (total === 0) return -1;
+      const g = Math.floor(Math.max(0, Math.min(total - 1, Math.floor(index))) / n);
+      return expandRow >= 0 && g >= expandRow ? g + 1 : g;
+    },
     rowAt: (i) => {
       if (open && i === expandRow) {
         return { type: "expand", key: `x:${open.key}`, itemIndex: open.index };

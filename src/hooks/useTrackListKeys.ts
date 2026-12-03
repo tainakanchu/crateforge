@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useStore } from "../store/useStore";
 import { isCursorKey } from "../lib/windowedList";
-import { isListKeyEvent } from "../lib/listKeys";
+import { isListKeyEvent, listShortcutOf } from "../lib/listKeys";
 import type { TrackSelection } from "./useTrackSelection";
 import type { PlaylistReorder } from "./usePlaylistReorder";
 
@@ -14,6 +14,10 @@ interface TrackListKeysOptions {
   onDelete: (trackIds: number[]) => void;
   /** アプリケーションキー / Shift+F10: コンテキストメニューを開く。 */
   onMenuKey: () => void;
+  /** F2: カーソルの曲 (無ければ読み込み済みの最初の選択行) の曲名をインライン編集する。 */
+  onEditKey: () => void;
+  /** Ctrl・Cmd+C: 選択中の曲の曲名をコピーする。 */
+  onCopyKey: () => void;
 }
 
 /**
@@ -23,6 +27,7 @@ interface TrackListKeysOptions {
  * - Alt+↑ ↓: プレイリストの手動順で、選択行を 1 つ上 / 下へ
  * - Ctrl・Cmd+A: 全選択 / Enter: カーソルの行から再生
  * - Delete: 削除確認 / アプリケーションキー・Shift+F10: コンテキストメニュー
+ * - F2: 曲名のインライン編集 / Ctrl・Cmd+C: 選択した曲の曲名をコピー (文字を選択中は通常のコピー)
  *
  * どのイベントを受けるかは lib/listKeys.ts の `isListKeyEvent` (入力欄・セレクト・編集中の要素・
  * モーダルを除く。どのキーも同じ条件)。
@@ -33,7 +38,7 @@ export function useTrackListKeys(options: TrackListKeysOptions) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { count, selection, reorder, onDelete, onMenuKey } = latest.current;
+      const { count, selection, reorder, onDelete, onMenuKey, onEditKey, onCopyKey } = latest.current;
       const target = e.target as HTMLElement | null;
       const handled = isListKeyEvent({
         targetTag: target?.tagName ?? null,
@@ -55,6 +60,14 @@ export function useTrackListKeys(options: TrackListKeysOptions) {
         if (selected.size === 0) return;
         e.preventDefault();
         onMenuKey();
+        return;
+      }
+      const shortcut = listShortcutOf(e, (window.getSelection()?.toString() ?? "") !== "");
+      if (shortcut) {
+        if (selected.size === 0) return;
+        e.preventDefault();
+        if (shortcut === "edit") onEditKey();
+        else onCopyKey();
         return;
       }
       if (count === 0) return;
