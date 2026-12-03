@@ -27,7 +27,11 @@ pub fn classify(location: Option<&str>, file_exists: Option<bool>) -> Entry {
     let Some(raw) = location.map(str::trim).filter(|s| !s.is_empty()) else {
         return Entry::NoPath;
     };
-    let path = if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("file://") {
+    // `get(..7)`: 7 バイト目が文字の途中 (`C:\音楽\…` など) でも panic しない (`raw[..7]` は panic する)。
+    let is_file_url = raw
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"));
+    let path = if is_file_url {
         match url::Url::parse(raw)
             .ok()
             .and_then(|u| u.to_file_path().ok())
@@ -196,6 +200,27 @@ mod tests {
             Entry::File(PathBuf::from(ABS_A))
         );
         assert_eq!(classify(Some(ABS_A), Some(false)), Entry::KnownMissing);
+    }
+
+    /// 7 バイト目が複数バイト文字の途中に来るパスで panic しない (`C:\\音楽\\…` は Windows でごく普通のパス)。
+    #[test]
+    fn classify_non_ascii_path_does_not_panic() {
+        // "C:\" (3 バイト) + "音" (3 バイト) + "楽" の途中 = 7 バイト目。
+        let win = "C:\\音楽\\曲.mp3";
+        assert!(!win.is_char_boundary(7));
+        #[cfg(windows)]
+        assert_eq!(classify(Some(win), Some(true)), Entry::File(PathBuf::from(win)));
+        #[cfg(unix)]
+        assert_eq!(classify(Some(win), Some(true)), Entry::NoPath); // unix では相対パス
+        // "/" + "曲" (3) + "/" + "日" の途中 = 7 バイト目。
+        let unix = "/曲/日本語.mp3";
+        assert!(!unix.is_char_boundary(7));
+        #[cfg(unix)]
+        assert_eq!(classify(Some(unix), None), Entry::File(PathBuf::from(unix)));
+        #[cfg(windows)]
+        assert_eq!(classify(Some(unix), None), Entry::NoPath);
+        // 7 バイトより短い。
+        assert_eq!(classify(Some("音"), None), Entry::NoPath);
     }
 
     #[cfg(unix)]

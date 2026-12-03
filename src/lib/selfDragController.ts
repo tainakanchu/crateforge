@@ -172,13 +172,27 @@ function stopHoverLoop() {
   clearHover();
 }
 
-/** その位置のドロップ先で処理する。ドロップ先が無ければ何もしない (取り込みもしない)。 */
+/**
+ * その位置のドロップ先で処理する。ドロップ先が無ければ何もしない (取り込みもしない)。
+ *
+ * 順序: ドロップ位置で hover → drop → leave。`leave` を drop より先に呼ばない (一覧の並べ替えは hover で決めた
+ * 挿入位置を drop で使い、leave で消す。先に leave すると挿入位置が消えてドロップが何もしなくなる)。
+ * hover はフレームごとにまとめているので、最後の hover の位置とドロップ位置がずれていることもある。
+ * ドロップ位置で hover をやり直してから drop する。
+ */
 function dropAt(point: Point | null) {
   const session = machine.session;
-  stopHoverLoop();
-  if (!session || !point) return;
-  const found = targetAt(point, session);
-  if (found) found.handler.drop(found.target, found.el, point, session);
+  if (hoverRaf) cancelAnimationFrame(hoverRaf);
+  hoverRaf = 0;
+  stopAutoScroll();
+  const found = session && point ? targetAt(point, session) : null;
+  if (found && session && point) {
+    if (hovered && hovered.handler !== found.handler) clearHover();
+    hovered = { handler: found.handler, key: found.target.kind };
+    found.handler.hover?.(found.target, found.el, point, session);
+    found.handler.drop(found.target, found.el, point, session);
+  }
+  clearHover();
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +336,7 @@ export function startTrackDrag(opts: StartTrackDragOptions): void {
   startPoint = opts.startPoint;
   lastPointer = null;
   pointerReleased = null;
+  pendingExternalEnter = null;
   firstEnterChecked = false;
   lastPoint = null;
   addWindowListeners();
@@ -377,8 +392,12 @@ function watchdog() {
       const effs = machine.onActiveAnswer(id, active);
       if (effs.length === 0) return;
       applyEffects(effs, before);
-      // 捨てたセッションの代わりに、直前の enter を外部のドラッグとして扱う。
-      if (pendingExternalEnter && onExternalEnter) onExternalEnter(pendingExternalEnter);
+      // 捨てたセッションの代わりに、直前の enter を外部のドラッグとして扱う
+      // (その enter のドラッグがまだウィンドウの上にあるときだけ。leave / drop の後や、
+      // pointerdown / focus の見張りで捨てたときに、前のドラッグのパスでオーバーレイを出さない)。
+      const paths = pendingExternalEnter;
+      pendingExternalEnter = null;
+      if (paths && onExternalEnter) onExternalEnter(paths);
     })
     .catch(() => {});
 }
@@ -412,11 +431,13 @@ export function handleNativeDragEvent(ev: NativeDragEvent): boolean {
       return true;
     }
     case "leave":
+      pendingExternalEnter = null;
       lastPoint = null;
       stopHoverLoop();
       return true;
     case "drop": {
       const p = dragPointToClient(ev.position, platform, window.devicePixelRatio || 1);
+      pendingExternalEnter = null;
       machine.markDroppedInApp();
       dropAt(p);
       lastPoint = null;

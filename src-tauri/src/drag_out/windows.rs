@@ -184,7 +184,10 @@ fn run_drag(job: DragJob) {
         unsafe { DoDragDrop(&data_obj, &source, DROPEFFECT(DROPEFFECT_COPY), &mut effect) };
     // ACTIVE を戻してから Ended (EndNotifier の順)。
     if hr == DRAGDROP_S_DROP {
-        end.finish(true);
+        // ボタンを離した場所が何も受け付けなかった (ドロップを受けないウィンドウの上など) ときは、
+        // effect が NONE のまま返る。それは「落とした」ではなく取り消しとして知らせる
+        // (macOS の `operation != None` と同じ扱い。運べなかった曲のトーストを出さないため)。
+        end.finish(effect.0 != 0);
     } else if hr == DRAGDROP_S_CANCEL {
         end.finish(false);
     } else {
@@ -358,12 +361,17 @@ impl IDataObject_Impl for FileDataObject_Impl {
 
     fn GetCanonicalFormatEtc(
         &self,
-        _pformatectin: *const FORMATETC,
+        pformatectin: *const FORMATETC,
         pformatetcout: *mut FORMATETC,
     ) -> HRESULT {
-        if let Some(out) = unsafe { pformatetcout.as_mut() } {
-            out.ptd = std::ptr::null_mut();
+        // 入力をそのまま写して ptd だけ NULL にする (出力を未初期化のまま成功コードを返さない)。
+        let Some(out) = (unsafe { pformatetcout.as_mut() }) else {
+            return E_INVALIDARG;
+        };
+        if let Some(inp) = unsafe { pformatectin.as_ref() } {
+            *out = *inp;
         }
+        out.ptd = std::ptr::null_mut();
         DATA_S_SAMEFORMATETC
     }
 

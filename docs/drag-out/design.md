@@ -804,3 +804,20 @@ tauri-runtime-wry 2.11.2 / tao 0.35.3) を読んで指摘の前提を確かめ�
 - macOS 全体 (§12.5)。`aarch64-apple-darwin` の型検査だけ通している。
 - Windows: コピーのみのマスクでの Traktor・エクスプローラー・rekordbox / Serato、1,000 ファイル、見つからないパスを含むドロップ。
 - Linux (GTK): 開発環境に画面が無いので、ビルドと単体テストだけ。
+
+### 16.4 実装後のレビューで直したこと (2026-12)
+
+- **パスの判定の panic**: `classify` が `file://` かどうかを `raw[..7]` で見ていて、7 バイト目が複数バイト文字の途中に来るパス
+  (`C:\音楽\…` など) で panic していた (準備のスレッドが落ち、ドラッグが黙って取り消される)。`raw.get(..7)` に直し、テストで固定した。
+- **ドロップの順序**: 実行部がドロップのときに `leave` を `drop` より先に呼んでいて、hover で決めた挿入位置を `leave` で消す
+  一覧の手動並べ替えが、ドロップしても何も起きなかった。ドロップは **ドロップ位置で hover → drop → leave** の順にした
+  (hover はフレームごとにまとめているので、ドロップ位置で hover をやり直してから drop する)。
+  `tests/desktop/selfDragController.test.ts` で固定した。
+- **見張りと取り込みのオーバーレイ**: 見張りでセッションを捨てたときに取り込みのオーバーレイへ回す `enter` は、そのドラッグがまだ
+  ウィンドウの上にあるものだけにした (`leave` / `drop` の後や次のドラッグの開始で忘れる)。`Ended` が届く直前に見張りの答えが
+  返ったときに、自分のドラッグのパスでオーバーレイが出たままになるのを防ぐ。
+- **Windows**: `DoDragDrop` が `DRAGDROP_S_DROP` でも effect が `NONE` (離した場所が受け付けなかった) なら `Ended(cancel)` にした
+  (macOS の `operation != None` と同じ扱い。運べなかった曲のトーストを出さない)。`GetCanonicalFormatEtc` は入力を写してから
+  `ptd = NULL` にする (出力を未初期化のまま成功コードを返さない)。
+- Windows / macOS の型検査は、`drag_out/` に加えてコマンド (`commands/drag_out.rs`) と `lib.rs` の登録・`setup` の呼び出しも
+  Tauri を依存に入れた作業用クレートで通した (`x86_64-pc-windows-msvc` / `aarch64-apple-darwin`)。
