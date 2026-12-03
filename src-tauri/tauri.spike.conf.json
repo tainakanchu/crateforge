@@ -1,0 +1,16 @@
+{
+  "productName": "Crateforge Drag Test",
+  "mainBinaryName": "crateforge-drag-test",
+  "identifier": "dev.crateforge.dragtest",
+  "app": {
+    "windows": [
+      {
+        "title": "Crateforge Drag Test",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 600
+      }
+    ]
+  }
+}
