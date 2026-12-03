@@ -62,6 +62,19 @@ Get Info / Edit and adding to the Crate take up to 1,000 tracks at a time.
   Only in that order can you drag rows to reorder tracks, and `Alt` + `↑` / `↓` moves them one step at a time
   (a multiple selection moves as a block). "プレイリスト順" (Playlist Order) appears in the Sort menu only in that situation.
 - You can also **drag and drop rows onto a playlist in the sidebar** to add them (dropping onto the Crate works the same way).
+  Grabbing a selected row carries the whole selection; grabbing an unselected row carries just that track. Holding the pointer near the top or bottom edge of a list scrolls it automatically.
+
+## Dragging tracks out of the app
+
+Track rows can be dragged straight out of the app (rows in the list, track rows opened in Albums / Artists, and the Similar / Crate / Up Next rows in the right rail).
+
+- **Dropping onto a folder in Explorer / Finder copies the files.** The original files are never moved or deleted.
+- **Dropping onto a DJ app that accepts file drops, such as a Traktor deck, loads the track there.**
+- A drag starts once you press on a row and move a little (5 px). It does not start on the ★ rating, buttons, or input fields, or on a row whose title is being edited.
+- Up to the **first 1,000 tracks that have a file** are carried out of the app. Tracks without a file (streams, etc.), tracks whose file is missing,
+  and anything beyond 1,000 are not carried; when you drop outside the app you are told how many were left behind.
+  Drops onto playlists / the Crate inside the app are not affected by this limit or by whether files exist.
+- Dragging the app's own tracks back onto the window does not import them into the library.
 
 ## CJK variant-normalizing search
 
@@ -169,7 +182,7 @@ Press `?` (or the `?` button at the bottom of the sidebar) to show the shortcut 
 | `Delete` | Delete the selected tracks from the library (opens a confirmation dialog) |
 | `Alt` + `↑` | Move the selected tracks up one (while a playlist is shown in Playlist Order) |
 | `Alt` + `↓` | Move the selected tracks down one (while a playlist is shown in Playlist Order) |
-| Drag and drop | Drag rows: reorder within a playlist / add to a sidebar playlist or the Crate |
+| Drag and drop | Drag rows: reorder within a playlist / add to a sidebar playlist or the Crate / copy to Explorer or Finder, load into DJ apps such as Traktor |
 | `≣` (application key) | Context menu (shown relative to the focused row) |
 | `F2` | Edit the title of the cursor track in place (`Enter` saves / `Esc` cancels / clicking elsewhere saves) |
 | `Tab` / `Shift` + `Tab` | While editing: save and move to the next / previous editable column in the row (stays at the last one) |

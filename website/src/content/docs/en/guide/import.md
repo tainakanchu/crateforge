@@ -43,6 +43,7 @@ With **"取り込み ▾" → "ファイルを追加…" (Add Files)** in the to
 Pick a folder with **"取り込み ▾" → "フォルダを追加…" (Add Folder)** in the toolbar and it
 **walks subfolders recursively**, importing every supported file it finds. **Dragging and dropping** onto the window
 goes through the same path, so you can drop a mix of files and folders ([zip files work too](#dropping-a-zip-file)).
+Dragging the app's own track rows back onto the window does not import them.
 
 - Only files with a supported extension are imported (everything else is ignored).
 - **Hidden files and folders (starting with `.`) are skipped** (`.DS_Store` and friends).

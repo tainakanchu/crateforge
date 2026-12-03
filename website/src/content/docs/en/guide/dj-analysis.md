@@ -81,7 +81,8 @@ These filters are saved and carried over to the next launch.
 ### Row actions
 
 Each row offers **Preview / set as the dig base / play next / add to the Crate**.
-Candidates can also be dragged and dropped into the Crate, and double-clicking previews them.
+Candidates can also be dragged and dropped into the Crate or a playlist, and double-clicking previews them.
+You can also drag them [out of the app](../customize/#dragging-tracks-out-of-the-app), for example onto a Traktor deck to load them.
 "すべて Crate に追加" (add all to Crate) below the list adds every candidate at once; when everything has been added it is disabled and reads "すべて追加済み" (all added).
 
 ## Search filter syntax

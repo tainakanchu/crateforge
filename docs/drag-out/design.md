@@ -1,8 +1,9 @@
 # 曲のドラッグアウト (OS ファイルドラッグ) 設計メモ (2026-12)
 
-- 位置づけ: 実装前の **設計メモ** (未実装)。仕様ではない。仕様は引き続き `docs/ui-spec.md` とユーザーガイド
-  (`website/src/content/docs/{,en/,zh-tw/}guide/`) で、挙動を変える実装と **同じ変更 (PR)** でそちらを書き換える (§10)。
-  それまでは ui-spec が正であり、このメモの記述を根拠に挙動を変えてはならない。
+- 位置づけ: **設計メモ** (2026-12 に実装済み。§16)。仕様ではない。仕様は `docs/ui-spec.md` とユーザーガイド
+  (`website/src/content/docs/{,en/,zh-tw/}guide/`) で、実装と **同じ変更 (PR)** でそちらを書き換えた (§10)。
+  食い違ったら ui-spec が正。
+- スパイク (Step 0) は Windows 11 実機で実施した。結果と、それで決めたことは §12.5「スパイク結果」。
 - 2026-12 にレビュー (敵対的レビュー) を受けて改訂した。指摘と対応は §15「レビュー反映」。
 - 目的: 曲をアプリの外へドラッグできるようにする。
   - エクスプローラー / Finder へ落とすと **ファイルがコピーされる** (移動は絶対にしない)。
@@ -13,7 +14,8 @@
   例外はローカルのファイルを 1 曲も持たない選択だけで、OS ドラッグを始められないので PointerEvent によるアプリ内だけの
   ドラッグにする (§6.4)。
 - **実装の前に Step 0 (使い捨てのスパイク) を行い、Windows / macOS の実機で前提を確かめる** (§12)。
-  §3.3 のスレッドの置き方と §3.4 の許可する操作 (effect mask) はスパイクの結果で確定する。
+  §3.3 のスレッドの置き方と §3.4 の許可する操作 (effect mask) はスパイクの結果で確定した (§12.5: Windows はメッセージ専用ウィンドウ、
+  マスクはコピーのみ)。macOS は実機が無く、スパイクは行っていない (上流の実装に近い形で入れ、未確認として残す)。
 
 ---
 
@@ -31,7 +33,9 @@
 | `InlineEditInput.tsx` | — | `onDragStart` で `preventDefault` (入力欄の文字をドラッグさせない) |
 | `Cover.tsx` | — | `<img draggable={false}>` (画像のゴーストドラッグを出さない。DnD の利用ではない) |
 
-- TracksView / AlbumsView / ArtistsView / CovTrackRow にはドラッグが無い (本設計でも追加しない。§14 Q5)。
+- TracksView / AlbumsView / ArtistsView / CovTrackRow にはドラッグが無い。**2026-12 の決定 (ユーザー)**: Albums 表示の展開した曲の行と、
+  Artists のアルバム展開の曲の行 (どちらも `CovTrackRow`) も同じ OS ドラッグにする (外へもアプリ内のドロップ先へも)。
+  アルバムのカード・アーティストのカードごとのドラッグは範囲外 (今後の課題。§14 Q5)。
 - `ColumnPicker.tsx` と列ヘッダの並べ替え・列幅変更は既に PointerEvent ベース
   (コメント: 「webview の draggable は不安定 (ドラッグが始まらない / drop が落ちる)」)。
 - ファイルの取り込みは `useFileDropImport.ts` が `getCurrentWebview().onDragDropEvent` (enter / over / drop / leave) を購読し、
@@ -94,11 +98,11 @@ OLE のモーダルループ中に wry の `IDropTarget` が投げたイベン�
 
 1. OS ドラッグは **自前の実装** で始める。`drag` クレート (CrabNebula 2.1.1, MIT / Apache-2.0) の各 OS のコードを
    `src-tauri/src/drag_out/{windows,macos,gtk}.rs` に取り込み、直して使う (クレートへの依存は持たない)。`tauri-plugin-drag` も使わない (§3)。
-2. **Windows では `DoDragDrop` を tao のイベントハンドラの外で呼ぶ** (アプリ専用のメッセージ専用ウィンドウの wndproc、
-   または専用の STA スレッド。スパイクで決める。§3.3)。
-3. 許可する操作は **コピー系のみ** (移動は許可しない)。Windows `DROPEFFECT_COPY` か `COPY | LINK`、macOS `Copy` か `Copy | Generic`、
-   GTK `COPY`。どちらにするかはスパイクで DJ ソフトの受け方を見て決める (§3.4)。
-4. 曲の行のドラッグは **すべて OS ドラッグ** (TrackTable・Similar・Crate・Up Next)。HTML5 の `draggable` は外す。
+2. **Windows では `DoDragDrop` を tao のイベントハンドラの外で呼ぶ**: アプリ専用の **メッセージ専用ウィンドウの wndproc**
+   (UI スレッド) で呼ぶ (スパイクで (a)・(b) とも動き、(a) に決定。§3.3 / §12.5)。
+3. 許可する操作は **コピーのみ** (移動は許可しない)。Windows `DROPEFFECT_COPY`、macOS `NSDragOperationCopy`、GTK `COPY`
+   (スパイクで Traktor は COPY を選んだ。§3.4 / §12.5)。
+4. 曲の行のドラッグは **すべて OS ドラッグ** (TrackTable・Similar・Crate・Up Next、Albums / Artists の展開した曲の行)。HTML5 の `draggable` は外す。
 5. **アプリ内のドラッグはファイルの実在に依存しない**。運ぶ trackId 列は JS が持ち、件数の上限も掛けない。
    OS に渡すファイルの一覧は「ローカルのパスがある曲」の先頭 1,000 件 (§5)。開始の経路でファイルの実在確認 (stat) はしない。
 6. ドラッグ中かどうかは **Rust の `AtomicBool` が正**。終了 (`Ended`) は drop イベントと同じキューを通して JS へ送り、
@@ -148,7 +152,7 @@ OLE のモーダルループ中に wry の `IDropTarget` が投げたイベン�
 - `catch_unwind` は使わない。代わりに **panic しないコード** にする (`unwrap` / `expect` / 添字アクセスを置かない)。
   特に Windows の wndproc (`extern "system"`) の中で panic すると unwind できずプロセスが abort するので、ここは厳守する。
 
-### 3.3 Windows: `DoDragDrop` をどのスレッドで呼ぶか (スパイクで決める)
+### 3.3 Windows: `DoDragDrop` をどのスレッドで呼ぶか (**決定: (a) メッセージ専用ウィンドウ**。§12.5)
 
 §1.2.1 のとおり、tao のハンドラの中 (`run_on_main_thread`) では呼ばない。候補は 2 つで、スパイク (§12) で両方を試して決める。
 
@@ -168,7 +172,7 @@ OLE のモーダルループ中に wry の `IDropTarget` が投げたイベン�
 どちらの方式でも、`DoDragDrop` の **直前** にボタンがまだ押されているか (`GetAsyncKeyState`、`SM_SWAPBUTTON` を考慮) を確かめる。
 離されていれば始めない (`IDropSource` はボタンが離れていると即ドロップ扱いにするため、確認が無いと「離した位置へ勝手にドロップ」が起きる)。
 
-### 3.4 許可する操作 (effect mask) (スパイクで決める)
+### 3.4 許可する操作 (effect mask) (**決定: コピーのみ**。§12.5)
 
 - 方針: **移動 (`MOVE`) は許可しない**。元ファイルが消える操作は、どのドロップ先・どの修飾キーでも起きないようにする。
 - 候補: Windows は `DROPEFFECT_COPY` か `COPY | LINK`、macOS は `NSDragOperationCopy` か `Copy | Generic`。GTK は `COPY`。
@@ -622,9 +626,43 @@ Rust (`drag_out/paths.rs` の `#[cfg(test)]`):
 
 使っていない DJ ソフトは「未確認」でよい。結果はこのメモの §12.5 に表で残す (スパイクのブランチは消す)。
 
-### 12.5 結果 (スパイクの後に記入)
+### 12.5 スパイク結果 (Windows 11 実機・表示倍率 150% (dpr 1.5)、2026-12)
 
-(未実施)
+ユーザーが `spike/drag-out` のビルドを Windows 11 で動かし、ログを共有してもらった結果。macOS は実機が無いため未実施。
+
+**A. イベントの流れ** (`msgWindow` と `staThread` の両方)
+
+| 項目 | 結果 |
+|---|---|
+| ドラッグ中に drag-drop イベントが JS へ届くか | **届く**。`enter` / `over` がドラッグ中に届き、`over` は毎秒 50〜70 回。最初の `over` は `DoDragDrop` に入ってから 5〜13 ms |
+| 自己ドロップの順序 | **drop → Ended** の順 (drop から Ended まで 0.3〜6 ms) |
+| 座標の換算 | `position ÷ devicePixelRatio` で正しい (開始位置とのずれ 1〜10 px。マウスの移動ぶんだけ) |
+| 開始の遅れ | invoke から最初の `enter` まで 8〜14 ms |
+| ボタンの確認 | 最初の `QueryContinueDrag` の keyState = 1 (左ボタン)。`DoDragDrop` 直前のボタン確認で問題なし |
+
+**B. ドロップ先** (マスク COPY | LINK で Traktor のデッキへ)
+
+- Traktor は自分用の形式 `native-instruments.<guid>` を問い合わせた (載せていない。問題なし)。ドラッグ画像のヘルパー経由で
+  Shell IDList Array / DropDescription / IsComputingImage なども問い合わせ、内側のシェルのデータオブジェクトはエラーを返した (問題なし)。
+- フィードバックは受け付けない場所で NONE、受け付ける場所で COPY に切り替わり、最終の effect は **COPY**、結果は dropped で、
+  **曲はデッキに読み込まれた**。
+- → Traktor は COPY を選ぶので、マスクは設計どおり **コピーのみ (`DROPEFFECT_COPY`)** にする。
+- 未確認 (§13 の実機確認で見る): コピーのみのマスクでの Traktor、エクスプローラーへのドロップ (同じ / 別のボリューム・修飾キー・ごみ箱)、
+  rekordbox / Serato、1,000 ファイル (C)、見つからないパスを含むドロップ (B9)。
+
+**決めたこと**
+
+- Windows の方式は **(a) メッセージ専用ウィンドウ** (`msgWindow`)。UI スレッドで動くので、スレッドをまたぐアパートメントの問題
+  ((b) の `AttachThreadInput` の副作用) が無い。COM オブジェクトは UI スレッドだけで使うので `#[implement(.., Agile = false)]`。
+  `GetCanonicalFormatEtc` は `ptd = NULL` にして `DATA_S_SAMEFORMATETC` を返す。
+- マスクはコピーのみ (上記)。
+- "Shell IDList Array" (`CFSTR_SHELLIDLIST`) は **載せない**: シェル (ドラッグ画像のヘルパー) が問い合わせたが、エクスプローラーと
+  Traktor は `CF_HDROP` で受ける。IDList を作るには `ILCreateFromPathW` (ファイルの実在が要る) か `SHSimpleIDListFromPath`
+  (実在しない項目の不完全な PIDL) が要り、「開始の経路でファイルにアクセスしない / 実在しなくても始められる」方針 (§5) と合わないため。
+- 範囲 (ユーザーの既定の決定。後で変えられる): Up Next の行も外へドラッグできる (Q4)。Albums 表示の展開した曲の行と Artists の
+  アルバム展開の曲の行もドラッグできる (後からの追加の決定。§1.1)。カードごとのドラッグは範囲外 (Q5)。
+- macOS は実機が無いので、上流の `drag` クレートの macOS 実装 (広く使われている) にできるだけ近い形で入れ、未確認として残す
+  (`NSDraggingItem` × 1,000 件の重さ (R3)・件数バッジ (R7)・見つからないファイル (R6) も未確認)。
 
 ---
 
@@ -662,22 +700,20 @@ Rust (`drag_out/paths.rs` の `#[cfg(test)]`):
 
 ### ユーザーに決めてもらうこと
 
-- **Q2. ローカルのファイルが 1 曲も無い選択 (ストリーム・URL の曲だけ)** は §6.4 の PointerEvent 経路でアプリ内だけドラッグできるようにする
-  (推奨。挙動は今と同じまま)。実装を減らしたければ「ドラッグを始めず、右クリックの追加を案内するトースト」にもできる (その場合は仕様変更)。
-- **Q4. Up Next の行も外へドラッグできるようにするか。** 「曲のドラッグはすべて OS ドラッグ」に従うなら対象 (本設計の既定)。
-  キューの並べ替えだけに留めるなら、Up Next は PointerEvent 方式の並べ替えにする。
-- **Q5. Albums / Artists / カード表示からのドラッグ (アルバムごと Traktor へ等) を加えるか。** 本設計では加えない (今もドラッグが無い)。
-- **Q6. スパイクで (a)・(b) のどちらも Windows でドラッグ中のイベントを届けられなかった場合**、§3.3 の代案
-  (ウィンドウの中は PointerEvent、外へ出たら OS ドラッグ) にしてよいか。
+- **Q2. ローカルのファイルが 1 曲も無い選択** → **決定**: §6.4 の PointerEvent 経路 (推奨どおり。挙動は今と同じ)。
+- **Q4. Up Next の行も外へドラッグできるようにするか** → **決定 (既定)**: 対象にする。後で変えられる。
+- **Q5. Albums / Artists からのドラッグ** → **決定**: 展開した曲の行 (`CovTrackRow`) はドラッグできる。アルバム / アーティストのカードごとの
+  ドラッグ (アルバムごと Traktor へ等) は範囲外で、今後の課題。
+- **Q6. (a)・(b) のどちらも駄目だった場合** → 不要 (スパイクで両方動いた。§12.5)。
 
 (旧 Q1「HTML5 ドラッグは Windows / macOS で動いているか」はソースで確定したので削除。旧 Q3「1,000 曲の上限をアプリ内にも掛けるか」は
 アプリ内に上限を掛けない設計にしたので削除。§15)
 
 ### リスク
 
-- **R1. Windows のスレッドの置き方。** (a) / (b) のどちらかで、ドラッグ中に `over` と Channel が届く必要がある。スパイクで決める (§3.3)。
-  旧設計の「ホバー表示なしで、ドロップ位置だけで判定」への後退は採らない。
-- **R2. DJ ソフトの受け方。** コピーのみのドラッグを受けない DJ ソフトがあるかもしれない。スパイクで確かめ、必要なら LINK / Generic を足す (§3.4)。
+- **R1. Windows のスレッドの置き方。** → 解消 (スパイクで (a) でドラッグ中に `over` と Channel が届くことを確認。§12.5)。
+- **R2. DJ ソフトの受け方。** Traktor は COPY | LINK のマスクで COPY を選んだので、コピーのみで受けるはず。コピーのみのマスクでの
+  Traktor と、rekordbox / Serato は §13 で確かめる (受けないものがあれば LINK / Generic を足すか検討)。
 - **R3. macOS の量。** `NSDraggingItem` × 1,000 件を UI スレッドで作る時間と、ドラッグ中の描画の重さ。スパイクで測り、上限を下げるか
   2 件目以降の画像を省く。
 - **R4. 座標の単位。** §1.2 の表は wry 0.55.1 のソースから読んだもの。Tauri / wry の更新で変わりうる。開発ビルドの警告 (§7.3) と
@@ -715,3 +751,56 @@ tauri-runtime-wry 2.11.2 / tao 0.35.3) を読んで指摘の前提を確かめ�
 | 小 6 | ui-spec はコードと同じ変更で編集する。設計メモはまだ仕様だと名乗らない | 正しい (CLAUDE.md の手順とも合う) | **採用**。冒頭の位置づけ、§10 冒頭、§11 の各 Step に仕様書の更新を割り当て |
 
 却下した指摘は無い。B2・M2・M3 は前提を確かめたうえで、上の「対応」欄の補足どおり形を調整して採用した。
+
+---
+
+## 16. 実装の記録 (2026-12)
+
+スパイクの結果 (§12.5) を受けて Step 1–8 をまとめて実装した。設計からの違いと、その理由。
+
+### 16.1 ファイルの置き場所
+
+| 役割 | ファイル |
+|---|---|
+| ファイルの一覧を決める純粋ロジック (判定・上限・重複除去・`DROPFILES`・`file://` URI・見つからないパスの除外) | `src-tauri/src/drag_out/paths.rs` |
+| 共通の型 (`DragOutEvent`・`ACTIVE`・`EndNotifier`・`DragJob`・画像) | `src-tauri/src/drag_out/mod.rs` |
+| 各 OS の実装 (`drag` 2.1.1 から取り込んで直したもの) | `src-tauri/src/drag_out/{windows,macos,gtk}.rs` |
+| コマンド `start_track_drag` / `is_drag_active` | `src-tauri/src/commands/drag_out.rs` |
+| DB のクエリ `for_each_drag_location` | `src-tauri/src/db/tracks.rs` |
+| 座標・しきい値・挿入位置・自動スクロール・ドロップ先の判定 (純粋) | `src/lib/dragGeometry.ts` |
+| セッションの状態機械 (純粋) | `src/lib/selfDrag.ts` |
+| 実行部 (登録表・ホバー・自動スクロール・Tauri イベントの振り分け・PointerEvent の経路・見張り) | `src/lib/selfDragController.ts` |
+| ジェスチャ・ドロップ先の登録 (`useTrackDragGesture` / `useSelfDropTarget` / `useSelfDragSession`) | `src/hooks/useSelfDrag.ts` |
+| ドラッグ画像 | `src/lib/dragImage.ts` |
+
+### 16.2 設計からの違い
+
+- **パスの引き方** (§5-2): 1,000 件ずつのクエリではなく、`json_each` + `LEFT JOIN` の **1 回のクエリ** を引数の順に読み、
+  ファイルが 1,000 件集まったらそこで読むのをやめる (残りの行は読まない)。`over_cap` は「読まなかった曲の数」で、
+  そのうちファイルが無い曲も区別せずに数える (トーストの「1,000 曲を超えたぶん」)。一時再生曲 (負の ID。「このアプリで開く」) は
+  レジストリのパスを使う。
+- **終了の知らせ方**: `ACTIVE` のガードと Channel の送り口を `EndNotifier` にまとめた。`finish` で `ACTIVE` を戻してから `Ended` を送り、
+  呼ばれずに落とされた場合 (macOS でコールバックが来ないままソースが解放された・ジョブが UI スレッドに届かなかった) も Drop で
+  `Ended(cancel)` を送る。Channel への送信はドラッグごとの転送スレッド 1 本から (メインスレッド以外・送る順も固定)。
+- **`Started` はボタンの確認より前に送る** (ワーカーで一覧が決まった時点)。UI スレッドでボタンが離されていたと分かったら、その後に
+  `NotStarted(buttonReleased)` が来る。JS はどちらの順でも閉じる。
+- **画像**: Windows は PNG の画素へのデコード (乗算済み BGRA) もワーカーで行い、UI スレッドはビットマップを作るだけ。
+- **購読の場所** (§7.2): 新しい `useNativeDragDrop` は作らず、既存の `useFileDropImport` の購読の先頭で
+  `handleNativeDragEvent` に回す形にした (購読はアプリで 1 つのまま。変更が小さい)。
+- **ドロップ先の判定**: `elementFromPoint` の要素から外側へ `data-drop-kind` を順にたどり、**最初に受け付けるもの** を使う
+  (Crate 以外から Crate の行の上へ運んだときは、Crate のリスト全体が受ける)。受け付ける条件は純粋関数 `acceptsDrop`。
+- **運ぶ元** (`source`): `tracks` / `albums` / `artists` / `similar` / `crate` / `queue`。プレイリストと Crate (リスト全体) は
+  Crate 自身以外のどこから運んだ曲でも受ける (Up Next の行から Crate へ、なども追加できるようになった)。
+- **Up Next の並べ替え**: Crate と同じく、ドラッグ中は表示だけ動かし、**行の上でドロップしたときだけ** `moveQueueItem` を 1 回呼ぶ。
+  Esc・外へのドロップ・行の無い場所へのドロップでは元に戻る (従来の HTML5 では dragend で常に確定していた)。
+- **ジャンルチップの並べ替え**: ColumnPicker と同じく、ポインタの下のチップへ移るたびにその位置へ動かす (ライブ。従来はドロップ時)。
+- **ドラッグ直後のクリック**: ドラッグの終了から 300 ms 以内の `click` はウィンドウ全体で捨てる (行に限らない)。
+- **Albums / Artists**: 展開した曲の行 (`CovTrackRow`) もドラッグできる (§1.1 の決定)。Albums は選択中の行なら **そのアルバムの選択中の曲
+  (アルバムの曲順)**、未選択ならその曲だけ (選択もそこへ移す。右クリックの対象と同じ規則)。Artists の曲の行には選択が無いので、その曲だけ。
+  これらの一覧はドロップ先ではない。
+
+### 16.3 未確認 (実機が無い / CI で確かめられない)
+
+- macOS 全体 (§12.5)。`aarch64-apple-darwin` の型検査だけ通している。
+- Windows: コピーのみのマスクでの Traktor・エクスプローラー・rekordbox / Serato、1,000 ファイル、見つからないパスを含むドロップ。
+- Linux (GTK): 開発環境に画面が無いので、ビルドと単体テストだけ。

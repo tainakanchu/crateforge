@@ -158,7 +158,8 @@ The **Up Next** in the right rail is the queue of what will be played next.
 
 - **"次に再生" (Play Next)** in the context menu inserts the selected tracks (multiple supported, selection order preserved)
   right after the currently playing track.
-- The **"×"** that appears on row hover removes from the queue, and you can reorder with **drag and drop**.
+- The **"×"** that appears on row hover removes from the queue, and you can reorder with **drag and drop** (the move is applied when you release over a row; `Esc` puts it back).
+  Rows can also be dragged to playlists, the Crate, or [out of the app](../customize/#dragging-tracks-out-of-the-app) (Explorer / Finder, DJ apps).
 - The header shows the **count, total time, and a shuffle badge**. Once the total reaches an hour it is shown as `1:15:03` (h:mm:ss); track lengths and the playback position use the same format.
 - The list shows the first **100 tracks**; the rest are summarized as "+N more" at the bottom (the header count covers the whole queue).
 - Shuffle precomputes the actual play order (a permutation), so Up Next reflects exactly what will play next.
@@ -185,6 +186,8 @@ The **Crate** in the right rail is a staging area for building a starting point 
 
 - Add tracks to the Crate, and once you have a batch you can **"Save as playlist."**
   `Ctrl + Shift + C` adds the selection in one go, and you can also drag rows from the list into the Crate.
+- Drag Crate rows to reorder them. While dragging only the display moves; the new order is **applied when you release over a row** (`Esc` puts it back).
+  Rows can also be dragged to playlists or [out of the app](../customize/#dragging-tracks-out-of-the-app) (Explorer / Finder, DJ apps).
 - The **"整列" (smooth)** button auto-sorts into a smooth flow using greedy nearest-neighbor based on analysis values.
 - Each row offers Preview / Find Similar / Play next / play from here / remove from the Crate.
 
