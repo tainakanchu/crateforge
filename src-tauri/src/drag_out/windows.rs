@@ -179,6 +179,7 @@ fn run_drag(job: DragJob) {
         return;
     }
 
+    end.mark_in_os();
     let mut effect = DROPEFFECT(0);
     let hr: HRESULT =
         unsafe { DoDragDrop(&data_obj, &source, DROPEFFECT(DROPEFFECT_COPY), &mut effect) };

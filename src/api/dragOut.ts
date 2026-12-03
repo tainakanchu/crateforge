@@ -23,3 +23,16 @@ export async function startTrackDrag(
 export async function isDragActive(): Promise<boolean> {
   return invoke("is_drag_active");
 }
+
+/** OS に渡したまま終わっていないドラッグの id (無ければ null)。`forceEndDrag` に渡す。 */
+export async function activeDragId(): Promise<number | null> {
+  return invoke("active_drag_id");
+}
+
+/**
+ * OS が終わりを知らせないまま残ったドラッグを Ended(cancel) で終える (docs/drag-out/design.md §16.5)。
+ * 「OS のドラッグ中ではありえない」証拠 (ウィンドウ内の pointerdown / ボタンを離した pointermove) があるときだけ呼ぶ。
+ */
+export async function forceEndDrag(id: number): Promise<boolean> {
+  return invoke("force_end_drag", { id });
+}

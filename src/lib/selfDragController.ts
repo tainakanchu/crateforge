@@ -4,7 +4,8 @@
  * - 状態は `SelfDragMachine` (純粋。selfDrag.ts) が持ち、ここは入出力をつなぐだけ。
  * - ドロップ先は `data-drop-kind` の DOM 属性で見つけ、処理は登録表 (`registerDropTarget`) で引く。
  * - ホバー判定は requestAnimationFrame で 1 フレーム 1 回。自動スクロールは `data-drag-autoscroll` の
- *   付いたスクロール領域で、leave / drop / 終了 / 端から外れるまで最後の位置で続ける。
+ *   付いたスクロール領域で、leave / drop / 終了 / 端から外れるまで最後の位置で続ける。そのドラッグを受け付ける
+ *   ドロップ先がある領域 (領域自身か、その中の行) だけ動かす。
  * - Tauri の drag-drop イベントの振り分けは `handleNativeDragEvent` (useFileDropImport から呼ぶ)。
  */
 import * as dragOutApi from "../api/dragOut";
@@ -45,8 +46,10 @@ let startPoint: Point | null = null;
 let firstEnterChecked = false;
 let hoverRaf = 0;
 let scrollRaf = 0;
-let hovered: { handler: DropHandler; key: string } | null = null;
+let hovered: { handler: DropHandler; key: string; el: HTMLElement } | null = null;
 let lastEndAt = -Infinity;
+/** 最後に drag-drop イベント (または Started) が届いた時刻。見張りの逃げ道 (forceEnd) の条件。 */
+let lastNativeAt = -Infinity;
 let startingTimer: ReturnType<typeof setTimeout> | undefined;
 let pointerReleased: Point | null = null;
 let notCarriedToastId: { sessionId: number; toastId: number } | null = null;
@@ -115,7 +118,7 @@ function hoverNow() {
   const found = targetAt(lastPoint, session);
   if (!found) return clearHover();
   if (hovered && hovered.handler !== found.handler) clearHover();
-  hovered = { handler: found.handler, key: found.target.kind };
+  hovered = { handler: found.handler, key: found.target.kind, el: found.el };
   found.handler.hover?.(found.target, found.el, lastPoint, session);
 }
 
@@ -129,9 +132,31 @@ function scheduleHover() {
   if (!hoverRaf) hoverRaf = requestAnimationFrame(evaluateHover);
 }
 
+function acceptsEl(el: HTMLElement, session: SelfDragSession): boolean {
+  const target = resolveDropTarget(el.dataset);
+  const handler = target ? handlers.get(target.kind) : undefined;
+  return !!(target && handler && handler.accepts(target, session));
+}
+
+/**
+ * 自動スクロールしてよい領域か: 領域自身がこのドラッグを受け付けるドロップ先 (並べ替えの一覧・Crate) か、
+ * 中に受け付けるドロップ先 (プレイリストの行など) がある。受け付けない一覧 (並べ替えできない表示の一覧など) は
+ * 端でドラッグを始めても動かさない。
+ */
+function autoScrollAccepts(box: HTMLElement, session: SelfDragSession): boolean {
+  if (box.dataset.dropKind !== undefined && acceptsEl(box, session)) return true;
+  if (hovered && box.contains(hovered.el)) return true;
+  for (const el of box.querySelectorAll<HTMLElement>("[data-drop-kind]")) {
+    if (acceptsEl(el, session)) return true;
+  }
+  return false;
+}
+
 function scrollContainerAt(point: Point): HTMLElement | null {
+  const session = machine.session;
   const hit = document.elementFromPoint(point.x, point.y);
-  return hit instanceof HTMLElement ? hit.closest<HTMLElement>("[data-drag-autoscroll]") : null;
+  const box = hit instanceof HTMLElement ? hit.closest<HTMLElement>("[data-drag-autoscroll]") : null;
+  return box && session && autoScrollAccepts(box, session) ? box : null;
 }
 
 function autoScrollFrame() {
@@ -188,7 +213,7 @@ function dropAt(point: Point | null) {
   const found = session && point ? targetAt(point, session) : null;
   if (found && session && point) {
     if (hovered && hovered.handler !== found.handler) clearHover();
-    hovered = { handler: found.handler, key: found.target.kind };
+    hovered = { handler: found.handler, key: found.target.kind, el: found.el };
     found.handler.hover?.(found.target, found.el, point, session);
     found.handler.drop(found.target, found.el, point, session);
   }
@@ -202,7 +227,10 @@ function applyEffects(effects: SelfDragEffect[], closedSession?: SelfDragSession
   for (const e of effects) {
     switch (e.type) {
       case "closed":
-        onClosed(closedSession ?? null);
+        onClosed(closedSession ?? null, e.reason);
+        break;
+      case "reopened":
+        onReopened();
         break;
       case "switchToPointer":
         switchToPointer();
@@ -223,13 +251,24 @@ function applyEffects(effects: SelfDragEffect[], closedSession?: SelfDragSession
   notify();
 }
 
-function onClosed(session: SelfDragSession | null) {
+/** ドラッグ直後のクリックを捨てるのは、実際にドラッグしたセッションの後だけ (OS ドラッグの Ended / 見張り・アプリ内の pointer)。 */
+const SUPPRESS_CLICK_AFTER = new Set(["ended", "watchdog", "pointer"]);
+
+function onClosed(session: SelfDragSession | null, reason: string) {
   stopHoverLoop();
   lastPoint = null;
-  lastEndAt = performance.now();
+  if (SUPPRESS_CLICK_AFTER.has(reason)) lastEndAt = performance.now();
   clearTimeout(startingTimer);
   removeWindowListeners();
   if (session) for (const h of new Set(handlers.values())) h.end?.(session);
+}
+
+/** 時間切れで閉じたセッションに Started が来た: 開き直す (以後の drag-drop イベントは自分のドラッグ)。 */
+function onReopened() {
+  lastNativeAt = performance.now();
+  lastPoint = null;
+  firstEnterChecked = true;
+  addWindowListeners();
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +280,11 @@ let lastPointer: Point | null = null;
 function onWinPointerMove(e: PointerEvent) {
   lastPointer = { x: e.clientX, y: e.clientY };
   const s = machine.session;
+  if (s && s.transport === "os" && (e.buttons & 1) === 0) {
+    // OS のドラッグ中はウィンドウにボタンを離した pointermove は来ない (OS がマウスを持っている)。
+    forceEndIfStuck();
+    return;
+  }
   if (!s || s.transport !== "pointer") return;
   if ((e.buttons & 1) === 0) {
     // pointerup を取りこぼした: 離したものとして扱う。
@@ -349,6 +393,7 @@ export function startTrackDrag(opts: StartTrackDragOptions): void {
 
   const sessionId = session.id;
   const onEvent = (ev: DragOutEvent) => {
+    if (ev.kind === "started") lastNativeAt = performance.now();
     const s = machine.session;
     const effs = machine.onChannel(sessionId, ev);
     if (ev.kind === "started" || ev.kind === "notStarted") clearTimeout(startingTimer);
@@ -408,6 +453,7 @@ function watchdog() {
  */
 export function handleNativeDragEvent(ev: NativeDragEvent): boolean {
   if (!machine.isSelfDrag()) return false;
+  lastNativeAt = performance.now();
   switch (ev.type) {
     case "enter":
     case "over": {
@@ -446,6 +492,51 @@ export function handleNativeDragEvent(ev: NativeDragEvent): boolean {
   }
 }
 
+/** drag-drop イベントがこれだけ来ていなければ、残ったドラッグを疑う。 */
+export const STUCK_AFTER_MS = 1500;
+let forceInFlight = false;
+
+/**
+ * 見張りの逃げ道 (design §16.5): OS が終わりを知らせないまま Rust の ACTIVE が残ると、次のドラッグが busy になり、
+ * 外からのファイルの取り込みも自分のドラッグとして捨て続ける。
+ *
+ * 呼ぶのは「OS のドラッグ中ではありえない」証拠があるときだけ: ウィンドウ内の pointerdown、またはボタンを離した
+ * pointermove (OS のドラッグ中は OS がマウスを持つので、ウィンドウにはどちらも来ない)。ポインタがウィンドウの外に
+ * あるときは何も来ないので、時間だけでは終えない。さらに:
+ * - OS ドラッグのセッションがあれば、Started 済みで drag-drop イベントが STUCK_AFTER_MS 来ていないこと。
+ *   開始待ち (starting) の間は終えない (Rust でも準備中のドラッグは終えない)。
+ * - Rust に残ったドラッグの id を聞き、その id だけを終える (間に次のドラッグが始まっていても、それは終えない)。
+ * 終えたら Rust が Ended(cancel) を 1 回送る。届かなくても、ここでセッションを閉じる。
+ */
+function forceEndIfStuck() {
+  if (forceInFlight) return;
+  const s = machine.session;
+  if (s) {
+    if (s.transport !== "os" || s.phase !== "active") return;
+    if (performance.now() - lastNativeAt < STUCK_AFTER_MS) return;
+  }
+  const sid = s?.id;
+  forceInFlight = true;
+  void (async () => {
+    try {
+      const id = await dragOutApi.activeDragId();
+      if (id === null || id === undefined) return;
+      // 聞いている間にドラッグの気配があったらやめる。
+      if (machine.session && performance.now() - lastNativeAt < STUCK_AFTER_MS) return;
+      await dragOutApi.forceEndDrag(id);
+      if (sid !== undefined) {
+        const before = machine.session;
+        const effs = machine.onActiveAnswer(sid, false);
+        if (effs.length > 0) applyEffects(effs, before);
+      }
+    } catch {
+      // 見張りは次の機会にやり直す
+    } finally {
+      forceInFlight = false;
+    }
+  })();
+}
+
 // ---------------------------------------------------------------------------
 // ドラッグ直後のクリックを捨てる・見張り
 
@@ -467,6 +558,13 @@ if (typeof window !== "undefined") {
     },
     true,
   );
-  window.addEventListener("pointerdown", () => watchdog(), true);
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      watchdog();
+      forceEndIfStuck();
+    },
+    true,
+  );
   window.addEventListener("focus", () => watchdog());
 }

@@ -9,6 +9,7 @@
 //!   AppKit がコールバックを呼ばずにソースを解放した場合も、ivar の Drop で `cancel` を送る)。
 //!   カーソル位置 (`core-graphics` の `CGDisplay`) は使わないので外した。データプロバイダ (`DragItem::Data`) も外した。
 //! - パスは呼び出し側 (DB) のものをそのまま使う。
+//! - ドラッグ画像の大きさを 64×64 pt に決める (`setSize`。上流は画素数のままで、Retina では 2 倍に出ていた)。
 //!
 //! `beginDraggingSessionWithItems` はすぐ戻り、ドラッグは AppKit のトラッキングループで進む (tao のハンドラの外)。
 //! 規則: panic しない。
@@ -28,6 +29,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSData, NSMutableArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use super::{DragJob, EndNotifier, FALLBACK_ICON_PNG};
+
+/// ドラッグ画像の大きさ (ポイント)。JS の `dragImage.ts` の `SIZE_CSS` と同じ。
+const DRAG_IMAGE_PT: f64 = 64.0;
 
 struct SourceIvars {
     end: RefCell<Option<EndNotifier>>,
@@ -122,7 +126,9 @@ pub fn start(ns_view: *mut std::ffi::c_void, job: DragJob) {
         end.not_started("error", Some("NSImage".into()));
         return;
     };
-    let image_size: NSSize = img.size();
+    // 大きさはポイントで決める (JS の PNG は devicePixelRatio 倍の画素。そのままだと Retina で 2 倍に出る)。
+    let image_size = NSSize::new(DRAG_IMAGE_PT, DRAG_IMAGE_PT);
+    img.setSize(image_size);
     let image_rect = NSRect::new(
         NSPoint::new(
             current_position.x - image_size.width / 2.,
@@ -164,6 +170,7 @@ pub fn start(ns_view: *mut std::ffi::c_void, job: DragJob) {
     };
 
     // ここから先の終了は ivar の EndNotifier が知らせる。
+    end.mark_in_os();
     let source = DragOutSource::new(end, mtm);
     let _session = content_view.beginDraggingSessionWithItems_event_source(
         &dragging_items,

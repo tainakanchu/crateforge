@@ -49,6 +49,11 @@ export interface SelfDragSession {
 export type SelfDragEffect =
   /** セッションを閉じた (ホバー表示・自動スクロール・薄表示を片付ける)。 */
   | { type: "closed"; sessionId: number; reason: "ended" | "notStarted" | "watchdog" | "timeout" | "pointer" | "replaced" }
+  /**
+   * starting の時間切れで閉じたセッションに、後から Rust が Started を返した: セッションを開き直した
+   * (ドラッグ中かどうかは Rust の ACTIVE が正。開き直さないと自分のドラッグを外部のドラッグとして取り込んでしまう)。
+   */
+  | { type: "reopened"; sessionId: number }
   /** PointerEvent によるアプリ内ドラッグに切り替えた。 */
   | { type: "switchToPointer"; sessionId: number }
   /** 運べなかった曲のトーストを出す (同じセッションのトーストが出ていれば差し替える)。 */
@@ -99,6 +104,8 @@ export class SelfDragMachine {
   session: SelfDragSession | null = null;
   /** 直前に閉じたセッション (ended の後に missing が来たときにトーストを更新するため)。 */
   private lastEnded: EndedRecord | null = null;
+  /** starting の時間切れで閉じたセッション (後から Started が来たら開き直す)。 */
+  private lastTimedOut: SelfDragSession | null = null;
   private nextId = 1;
 
   /** 新しいセッション。既存のセッションは捨てる。 */
@@ -143,7 +150,26 @@ export class SelfDragMachine {
       }
       return [];
     }
-    if (!s || s.id !== sessionId) return [];
+    if (!s || s.id !== sessionId) {
+      const t = this.lastTimedOut;
+      if (!t || t.id !== sessionId) return [];
+      if (ev.kind !== "started") {
+        this.lastTimedOut = null; // NotStarted / Ended: Rust 側でも終わった
+        return [];
+      }
+      // 別のセッションが始まっていれば開き直さない (そちらは Rust で busy になって閉じる)。
+      if (s) return [];
+      this.lastTimedOut = null;
+      t.phase = "active";
+      t.notCarried = {
+        noPath: ev.noPath,
+        overCap: ev.overCap,
+        knownMissing: ev.knownMissing,
+        missing: t.notCarried.missing,
+      };
+      this.session = t;
+      return [{ type: "reopened", sessionId: t.id }];
+    }
     switch (ev.kind) {
       case "started":
         s.phase = "active";
@@ -207,11 +233,15 @@ export class SelfDragMachine {
     return [{ type: "closed", sessionId: s.id, reason: "watchdog" }];
   }
 
-  /** starting のまま STARTING_TIMEOUT_MS を過ぎたら閉じる。 */
+  /**
+   * starting のまま STARTING_TIMEOUT_MS を過ぎたら閉じる。Rust の準備が遅れただけで後から Started が来たら、
+   * そのセッションを開き直す (`reopened`)。
+   */
   tick(now: number): SelfDragEffect[] {
     const s = this.session;
     if (!s || s.phase !== "starting" || now - s.startedAt < STARTING_TIMEOUT_MS) return [];
     this.session = null;
+    this.lastTimedOut = s;
     return [{ type: "closed", sessionId: s.id, reason: "timeout" }];
   }
 }

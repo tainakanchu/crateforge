@@ -30,9 +30,9 @@ pub mod macos;
 pub mod gtk;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde::Serialize;
 
@@ -88,48 +88,118 @@ impl Drop for ActiveGuard {
 
 /// ドラッグの終わりを 1 回だけ知らせる: [`ACTIVE`] を戻して **から** `Ended` を送る。
 /// `finish` を呼ばずに落とされた場合 (OS がコールバックを呼ばずにソースを捨てたなど) は `cancel` として送る。
+///
+/// 中身は共有の状態で、いま OS に渡しているドラッグのものは [`CURRENT`] からも引ける ([`force_end`]。
+/// OS が終わりを知らせないまま `ACTIVE` が残ったときの逃げ道。design §16.5)。どちらから終えても `Ended` は 1 回。
 #[derive(Debug)]
 pub struct EndNotifier {
+    id: u64,
+    state: Arc<Mutex<EndState>>,
+}
+
+#[derive(Debug)]
+struct EndState {
     guard: Option<ActiveGuard>,
     sink: EventSink,
     done: bool,
+    /// OS のドラッグを始める呼び出しまで来た ([`EndNotifier::mark_in_os`])。準備中は [`force_end`] で終えない。
+    in_os: bool,
+}
+
+static NEXT_DRAG_ID: AtomicU64 = AtomicU64::new(1);
+/// いちばん新しい [`EndNotifier`] (id と共有の状態)。`force_end` / `active_drag_id` 用。
+static CURRENT: Mutex<Option<(u64, Weak<Mutex<EndState>>)>> = Mutex::new(None);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 状態のロックの中で ACTIVE を戻し、送る (ロックは 1 つずつしか取らない: CURRENT と同時には持たない)。
+fn end_with(state: &Mutex<EndState>, ev: DragOutEvent) -> bool {
+    let mut s = lock(state);
+    if s.done {
+        return false;
+    }
+    s.done = true;
+    drop(s.guard.take());
+    let _ = s.sink.send(ev);
+    true
 }
 
 impl EndNotifier {
     pub fn new(guard: ActiveGuard, sink: EventSink) -> Self {
-        EndNotifier {
+        let id = NEXT_DRAG_ID.fetch_add(1, Ordering::SeqCst);
+        let state = Arc::new(Mutex::new(EndState {
             guard: Some(guard),
             sink,
             done: false,
-        }
+            in_os: false,
+        }));
+        *lock(&CURRENT) = Some((id, Arc::downgrade(&state)));
+        EndNotifier { id, state }
+    }
+
+    /// OS のドラッグを始める呼び出しの直前に呼ぶ。以後は [`force_end`] で終えられる。
+    pub fn mark_in_os(&self) {
+        lock(&self.state).in_os = true;
     }
 
     pub fn finish(&mut self, dropped: bool) {
-        if self.done {
-            return;
-        }
-        self.done = true;
-        drop(self.guard.take());
-        let _ = self.sink.send(DragOutEvent::Ended {
-            result: if dropped { "dropped" } else { "cancel" },
-        });
+        end_with(
+            &self.state,
+            DragOutEvent::Ended {
+                result: if dropped { "dropped" } else { "cancel" },
+            },
+        );
     }
 
     /// ドラッグを始められなかった (ボタンが離されていた・OS の呼び出しが失敗した)。
     pub fn not_started(&mut self, reason: &'static str, message: Option<String>) {
-        if self.done {
-            return;
-        }
-        self.done = true;
-        drop(self.guard.take());
-        let _ = self.sink.send(DragOutEvent::NotStarted { reason, message });
+        end_with(&self.state, DragOutEvent::NotStarted { reason, message });
     }
 }
 
 impl Drop for EndNotifier {
     fn drop(&mut self) {
         self.finish(false);
+        let mut cur = lock(&CURRENT);
+        if cur.as_ref().is_some_and(|(id, _)| *id == self.id) {
+            *cur = None;
+        }
     }
+}
+
+fn current_state(id: u64) -> Option<Arc<Mutex<EndState>>> {
+    let cur = lock(&CURRENT);
+    match cur.as_ref() {
+        Some((cid, weak)) if *cid == id => weak.upgrade(),
+        _ => None,
+    }
+}
+
+/// OS に渡したまま終わっていないドラッグの id (`ACTIVE` が立っていて、OS のドラッグまで来ているもの)。
+/// JS の見張りが [`force_end`] に渡す (間に次のドラッグが始まっていても、id が違えば何もしない)。
+pub fn active_drag_id() -> Option<u64> {
+    if !is_active() {
+        return None;
+    }
+    let id = lock(&CURRENT).as_ref().map(|(id, _)| *id)?;
+    let state = current_state(id)?;
+    let s = lock(&state);
+    (s.in_os && !s.done).then_some(id)
+}
+
+/// `id` のドラッグを `Ended(cancel)` で終える (`ACTIVE` を戻す)。OS が終わりを知らせないまま残ったときの逃げ道で、
+/// JS は「ドラッグ中ではありえない」証拠 (ウィンドウ内の pointerdown / ボタンを離した pointermove) があるときだけ呼ぶ。
+/// 準備中 (OS に渡す前) のドラッグ・別の id・終わったものには何もしない。後から OS が終わりを知らせても何も送らない。
+pub fn force_end(id: u64) -> bool {
+    let Some(state) = current_state(id) else {
+        return false;
+    };
+    if !lock(&state).in_os {
+        return false;
+    }
+    end_with(&state, DragOutEvent::Ended { result: "cancel" })
 }
 
 /// 実在確認の結果。パスの添字ごとに「見つからない」か。確認が終わるまでは `None`。
@@ -272,6 +342,46 @@ mod tests {
                 message: None
             }]
         );
+
+        // 逃げ道 (force_end): OS に渡す前 (準備中) は終えない・id が違えば何もしない。
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut end = EndNotifier::new(ActiveGuard::try_acquire().expect("free"), tx);
+        let id = end.id;
+        assert_eq!(active_drag_id(), None, "準備中は見張りに出さない");
+        assert!(!force_end(id), "準備中は終えない");
+        end.mark_in_os();
+        assert_eq!(active_drag_id(), Some(id));
+        assert!(!force_end(id + 1), "別のドラッグの id では終えない");
+        assert!(is_active());
+        assert!(force_end(id));
+        assert!(
+            !is_active(),
+            "ACTIVE を戻す (次のドラッグ・取り込みを止めない)"
+        );
+        assert_eq!(active_drag_id(), None);
+        assert!(!force_end(id), "2 回目は何もしない");
+        end.finish(true); // 後から OS が終わりを知らせても送らない
+        drop(end);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            vec![DragOutEvent::Ended { result: "cancel" }],
+            "Ended(cancel) は 1 回だけ"
+        );
+
+        // 次のドラッグが始まった後は、前のドラッグの id で今のドラッグを終えない。
+        let (tx, _rx1) = std::sync::mpsc::channel();
+        let old = EndNotifier::new(ActiveGuard::try_acquire().expect("free"), tx);
+        let old_id = old.id;
+        old.mark_in_os();
+        drop(old);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cur = EndNotifier::new(ActiveGuard::try_acquire().expect("free"), tx);
+        cur.mark_in_os();
+        assert!(!force_end(old_id));
+        assert!(is_active());
+        drop(cur);
+        assert!(!is_active());
+        assert_eq!(rx.try_iter().count(), 1);
     }
 
     #[test]

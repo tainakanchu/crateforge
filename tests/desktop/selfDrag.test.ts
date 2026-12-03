@@ -158,6 +158,34 @@ test("starting のまま 3 秒 Started / NotStarted が来なければ閉じる"
   void s;
 });
 
+test("時間切れの後に Started が来たら開き直す (Rust の ACTIVE が正)。NotStarted / 別のセッション中なら開き直さない", () => {
+  const m = new SelfDragMachine();
+  const s = begin(m, [1, 2], 0);
+  m.tick(STARTING_TIMEOUT_MS);
+  assert.equal(m.session, null);
+  assert.deepEqual(types(m.onChannel(s.id, { ...started, noPath: 1 })), ["reopened"]);
+  assert.equal(m.session?.id, s.id);
+  assert.equal(m.session?.phase, "active");
+  assert.equal(m.session?.notCarried.noPath, 1);
+  assert.equal(m.isSelfDrag(), true);
+  assert.deepEqual(types(m.onChannel(s.id, { kind: "ended", result: "cancel" })), ["closed"]);
+  assert.deepEqual(m.onChannel(s.id, started), [], "Ended の後の Started で開き直さない");
+
+  // 時間切れの後に NotStarted なら、その後は何もしない。
+  const t = begin(m, [1], 0);
+  m.tick(STARTING_TIMEOUT_MS);
+  assert.deepEqual(m.onChannel(t.id, { kind: "notStarted", reason: "buttonReleased" }), []);
+  assert.deepEqual(m.onChannel(t.id, started), []);
+  assert.equal(m.session, null);
+
+  // 別のセッションが始まっていたら、そちらを置き換えない。
+  const u = begin(m, [1], 0);
+  m.tick(STARTING_TIMEOUT_MS);
+  const v = begin(m, [2], STARTING_TIMEOUT_MS);
+  assert.deepEqual(m.onChannel(u.id, started), []);
+  assert.equal(m.session?.id, v.id);
+});
+
 test("アプリ内のドロップ先へ渡す trackId 列に件数の上限は無い (1,500 件をそのまま渡す)", () => {
   const m = new SelfDragMachine();
   const ids = Array.from({ length: 1500 }, (_, i) => i + 1);

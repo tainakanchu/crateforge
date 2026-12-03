@@ -623,6 +623,8 @@ export function Sidebar({
 
       <div
         className="cb-pl"
+        // 曲のドラッグ中、端でスクロールする (受け付けるプレイリストがあるときだけ。design §16.5)。
+        data-drag-autoscroll=""
         onContextMenu={(e) => {
           // 行の上で右クリックされた場合は既存の行メニューに任せる
           if ((e.target as HTMLElement).closest(".cb-prow")) return;

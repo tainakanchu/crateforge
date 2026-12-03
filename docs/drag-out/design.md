@@ -765,7 +765,7 @@ tauri-runtime-wry 2.11.2 / tao 0.35.3) を読んで指摘の前提を確かめ�
 | ファイルの一覧を決める純粋ロジック (判定・上限・重複除去・`DROPFILES`・`file://` URI・見つからないパスの除外) | `src-tauri/src/drag_out/paths.rs` |
 | 共通の型 (`DragOutEvent`・`ACTIVE`・`EndNotifier`・`DragJob`・画像) | `src-tauri/src/drag_out/mod.rs` |
 | 各 OS の実装 (`drag` 2.1.1 から取り込んで直したもの) | `src-tauri/src/drag_out/{windows,macos,gtk}.rs` |
-| コマンド `start_track_drag` / `is_drag_active` | `src-tauri/src/commands/drag_out.rs` |
+| コマンド `start_track_drag` / `is_drag_active` / `active_drag_id` / `force_end_drag` | `src-tauri/src/commands/drag_out.rs` |
 | DB のクエリ `for_each_drag_location` | `src-tauri/src/db/tracks.rs` |
 | 座標・しきい値・挿入位置・自動スクロール・ドロップ先の判定 (純粋) | `src/lib/dragGeometry.ts` |
 | セッションの状態機械 (純粋) | `src/lib/selfDrag.ts` |
@@ -821,3 +821,26 @@ tauri-runtime-wry 2.11.2 / tao 0.35.3) を読んで指摘の前提を確かめ�
   `ptd = NULL` にする (出力を未初期化のまま成功コードを返さない)。
 - Windows / macOS の型検査は、`drag_out/` に加えてコマンド (`commands/drag_out.rs`) と `lib.rs` の登録・`setup` の呼び出しも
   Tauri を依存に入れた作業用クレートで通した (`x86_64-pc-windows-msvc` / `aarch64-apple-darwin`)。
+
+### 16.5 2 回目のレビューで直したこと (2026-12)
+
+- **自動スクロールの条件**: `data-drag-autoscroll` の領域は、そのドラッグを **受け付けるドロップ先がある** ときだけ動かす
+  (領域自身が受け付ける = 並べ替えの一覧・Crate、または中に受け付けるドロップ先 = プレイリストの行など)。並べ替えできない表示の
+  一覧の端でドラッグを始めても、一覧が動かなくなった。動き出したら従来どおり `leave` / `drop` / `Ended` / 端から外れるまで続ける。
+- **サイドバーのプレイリスト** (`.cb-pl`) にも自動スクロールを付けた (上の条件で、受け付けるプレイリストがあるときだけ)。
+- **残ったドラッグの逃げ道**: OS が終わりを知らせない (Wayland の GTK で `drag-end` が来ないなど) と `ACTIVE` が残り、次のドラッグが
+  `busy` に、外からの取り込みも自分のドラッグとして捨て続けていた。`EndNotifier` の中身を共有にして、OS のドラッグを始める
+  呼び出しの直前に `mark_in_os` した (準備中は対象外) ものを、コマンド `active_drag_id` / `force_end_drag(id)` で `Ended(cancel)` にできる
+  ようにした (後から OS が終わりを知らせても何も送らない。`Ended` は 1 回のまま)。JS が呼ぶのは「OS のドラッグ中ではありえない」
+  **証拠** があるときだけ: ウィンドウ内の `pointerdown` か、ボタンを離した `pointermove` (OS のドラッグ中は OS がマウスを持つので
+  どちらも来ない。ポインタがウィンドウの外にあるときは何も来ないので、時間だけでは終えない)。さらに OS ドラッグのセッションがあれば、
+  Started 済みで drag-drop イベントが 1.5 秒来ていないこと。id で終えるので、間に始まった次のドラッグは終えない。
+  Rust 側の時間切れ (ボタンを離してから一定時間で終える) は入れていない (JS の逃げ道で足りるため)。GTK で `drag-end` が来ないまま
+  終えた場合、そのドラッグのシグナルハンドラは次のドラッグの `drag-end` まで残る (害は無い)。
+- **開始待ちの時間切れの後の Started**: JS が 3 秒で諦めた後に Rust の準備が終わって Started が来たら、そのセッションを開き直す
+  (`reopened`。ドラッグ中かどうかは Rust が正。開き直さないと、自分のドラッグを外部のドラッグとして取り込んでしまう)。
+  別のセッションが始まっていれば開き直さない (そちらは `busy` で閉じる)。
+- **ドラッグ直後のクリック** (§16.2): 捨てるのは、実際にドラッグした後 (`Ended`・見張りで閉じた OS ドラッグ、アプリ内の pointer の
+  ドラッグ) だけにした。`NotStarted(buttonReleased)` (しきい値を超えてすぐ離した) や時間切れの後のクリックは捨てない。
+- **macOS のドラッグ画像**: `NSImage` の大きさを 64×64 pt に決めた (`setSize`)。JS の PNG は `devicePixelRatio` 倍の画素なので、
+  画素数のままだと Retina で 2 倍の大きさに出ていた。

@@ -289,6 +289,8 @@ pub fn run() {
             // 曲のドラッグアウト (OS のファイルドラッグ)
             commands::drag_out::start_track_drag,
             commands::drag_out::is_drag_active,
+            commands::drag_out::active_drag_id,
+            commands::drag_out::force_end_drag,
             // library
             commands::library::import_library,
             commands::library::export_library,

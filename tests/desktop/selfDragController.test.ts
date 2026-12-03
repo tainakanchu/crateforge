@@ -6,11 +6,16 @@ import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 // - ドロップは「ドロップ位置で hover → drop → leave」の順 (leave を先に呼ぶと、hover で決めた挿入位置を
 //   leave で消す一覧の並べ替えが、ドロップで何もしなくなる)。
 // - 見張りでセッションを捨てたとき、取り込みのオーバーレイへ回すのは「まだウィンドウの上にある」enter だけ。
+// - 自動スクロールは、そのドラッグを受け付けるドロップ先のある領域だけ (§16.5)。
+// - 残ったドラッグの逃げ道 (forceEndDrag) は「OS のドラッグ中ではありえない」証拠があるときだけ (§16.5)。
+// - 開始待ちの時間切れの後に Started が来たら開き直す。ドラッグ直後のクリックを捨てるのは実際にドラッグした後だけ。
 
 type OnEvent = (ev: Record<string, unknown>) => void;
 const api = vi.hoisted(() => ({
   onEvent: null as OnEvent | null,
   active: true,
+  activeId: null as number | null,
+  forced: [] as number[],
 }));
 
 vi.mock("../../src/api/dragOut", () => ({
@@ -18,6 +23,11 @@ vi.mock("../../src/api/dragOut", () => ({
     api.onEvent = onEvent;
   }),
   isDragActive: vi.fn(async () => api.active),
+  activeDragId: vi.fn(async () => api.activeId),
+  forceEndDrag: vi.fn(async (id: number) => {
+    api.forced.push(id);
+    return true;
+  }),
 }));
 vi.mock("../../src/lib/dragImage", () => ({ dragImagePng: vi.fn(async () => null) }));
 vi.mock("../../src/store/useStore", () => ({
@@ -27,7 +37,31 @@ vi.mock("../../src/store/useStore", () => ({
 class FakeElement {
   dataset: Record<string, string> = {};
   parentElement: FakeElement | null = null;
+  children: FakeElement[] = [];
   rect = { top: 0, bottom: 0, height: 0 };
+  scrollTop = 0;
+  append(...els: FakeElement[]) {
+    for (const el of els) {
+      el.parentElement = this;
+      this.children.push(el);
+    }
+    return this;
+  }
+  contains(other: FakeElement | null): boolean {
+    for (let el = other; el; el = el.parentElement) if (el === this) return true;
+    return false;
+  }
+  querySelectorAll(selector: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (el: FakeElement) => {
+      for (const c of el.children) {
+        if (selector === "[data-drop-kind]" && "dropKind" in c.dataset) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
   closest(selector: string): FakeElement | null {
     const attr = selector === "[data-drop-kind]" ? "dropKind" : "dragAutoscroll";
     return attr in this.dataset ? this : (this.parentElement?.closest(selector) ?? null);
@@ -52,7 +86,10 @@ const settle = async () => {
 
 let ctl: typeof import("../../src/lib/selfDragController");
 
+let clock = 1000;
+
 beforeAll(async () => {
+  vi.stubGlobal("performance", { now: () => clock });
   vi.stubGlobal("HTMLElement", FakeElement);
   vi.stubGlobal("window", {
     devicePixelRatio: 1,
@@ -78,6 +115,9 @@ beforeEach(async () => {
   api.onEvent?.({ kind: "ended", result: "cancel" });
   api.onEvent = null;
   api.active = true;
+  api.activeId = null;
+  api.forced = [];
+  clock += 10_000;
   under = null;
   rafQueue = [];
   await settle();
@@ -202,4 +242,179 @@ test("見張り: leave / drop の後に捨てたときは、前の enter のパ�
   } finally {
     ctl.setExternalEnterHandler(null);
   }
+});
+
+// ---------------------------------------------------------------------------
+// 自動スクロール (§16.5)
+
+function list(kind: string | null): FakeElement {
+  const box = new FakeElement();
+  box.dataset = { dragAutoscroll: "" };
+  if (kind) box.dataset.dropKind = kind;
+  box.rect = { top: 0, bottom: 400, height: 400 };
+  return box;
+}
+
+test("自動スクロール: 受け付けるドロップ先の無い一覧は、端でドラッグしても動かさない", async () => {
+  // 並べ替えできない表示の一覧: 一覧も行も受け付けない。
+  const off1 = ctl.registerDropTarget("track-list", { accepts: () => false, drop: () => {} });
+  const off2 = ctl.registerDropTarget("track-row", { accepts: () => false, drop: () => {} });
+  try {
+    await startOsDrag();
+    const box = list("track-list");
+    const r = row(0, 0);
+    box.append(r);
+    under = r;
+    ctl.handleNativeDragEvent({ type: "enter", paths: [], position: { x: 5, y: 3 } }); // 上端から 3px
+    flushRaf();
+    flushRaf();
+    expect(box.scrollTop).toBe(0);
+    expect(rafQueue).toEqual([]);
+  } finally {
+    off1();
+    off2();
+  }
+});
+
+test("自動スクロール: 領域自身が受け付ける (並べ替えの一覧) なら、離れるまで最後の位置で続ける", async () => {
+  const off = ctl.registerDropTarget("track-list", { accepts: () => true, drop: () => {} });
+  try {
+    await startOsDrag();
+    const box = list("track-list");
+    box.scrollTop = 100;
+    under = box;
+    ctl.handleNativeDragEvent({ type: "over", position: { x: 5, y: 395 } }); // 下端の近く
+    flushRaf(); // ホバー → 自動スクロールの予約
+    flushRaf();
+    const first = box.scrollTop;
+    expect(first).toBeGreaterThan(100);
+    flushRaf(); // イベントが来なくても続ける
+    expect(box.scrollTop).toBeGreaterThan(first);
+    ctl.handleNativeDragEvent({ type: "leave" });
+    const atLeave = box.scrollTop;
+    flushRaf();
+    expect(box.scrollTop).toBe(atLeave);
+  } finally {
+    off();
+  }
+});
+
+test("自動スクロール: 中に受け付ける行がある領域 (サイドバーのプレイリスト) は動かす", async () => {
+  const off = ctl.registerDropTarget("playlist", {
+    accepts: (t) => t.kind === "playlist" && t.playlistId === 2,
+    drop: () => {},
+  });
+  try {
+    await startOsDrag();
+    const box = list(null);
+    const folder = new FakeElement();
+    folder.dataset = { dropKind: "playlist", playlistId: "1" }; // 受け付けない (フォルダ)
+    const normal = new FakeElement();
+    normal.dataset = { dropKind: "playlist", playlistId: "2" };
+    box.append(folder, normal);
+    under = folder;
+    ctl.handleNativeDragEvent({ type: "over", position: { x: 5, y: 2 } });
+    box.scrollTop = 50;
+    flushRaf();
+    flushRaf();
+    expect(box.scrollTop).toBeLessThan(50);
+  } finally {
+    off();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 残ったドラッグの逃げ道 (§16.5)
+
+test("逃げ道: drag-drop イベントが途絶え、ボタンを離した pointermove が来たら、Rust の残ったドラッグを終える", async () => {
+  await startOsDrag();
+  api.activeId = 7;
+  // ボタンを押したままの pointermove は証拠にならない。
+  fire("pointermove", { clientX: 1, clientY: 1, buttons: 1 });
+  clock += 5000;
+  fire("pointermove", { clientX: 1, clientY: 1, buttons: 1 });
+  await settle();
+  expect(api.forced).toEqual([]);
+  // 直前に drag-drop イベントが来ていれば終えない (ドラッグがウィンドウの上を通った直後)。
+  ctl.handleNativeDragEvent({ type: "over", position: { x: 1, y: 1 } });
+  clock += 100;
+  fire("pointermove", { clientX: 1, clientY: 1, buttons: 0 });
+  await settle();
+  expect(api.forced).toEqual([]);
+  expect(ctl.getSelfDragSession()).not.toBeNull();
+  // 途絶えてから STUCK_AFTER_MS 後に、ボタンを離した pointermove。
+  clock += ctl.STUCK_AFTER_MS;
+  fire("pointermove", { clientX: 1, clientY: 1, buttons: 0 });
+  await settle();
+  expect(api.forced).toEqual([7]);
+  expect(ctl.getSelfDragSession()).toBeNull();
+  // 外からのドラッグは取り込みへ戻る。
+  expect(ctl.handleNativeDragEvent({ type: "enter", paths: ["/ext/a.mp3"], position: { x: 1, y: 1 } })).toBe(false);
+});
+
+test("逃げ道: 開始待ち (starting) の間は終えない", async () => {
+  ctl.startTrackDrag({ trackIds: [1], source: "tracks", startPoint: { x: 0, y: 0 } });
+  await settle();
+  api.activeId = 3;
+  clock += 2000;
+  fire("pointerdown", {});
+  fire("pointermove", { clientX: 1, clientY: 1, buttons: 0 });
+  await settle();
+  expect(api.forced).toEqual([]);
+});
+
+test("逃げ道: セッションが無いのに Rust のドラッグが残っていたら、ウィンドウ内の pointerdown で終える", async () => {
+  api.activeId = 9;
+  fire("pointerdown", {});
+  await settle();
+  expect(api.forced).toEqual([9]);
+  api.forced = [];
+  api.activeId = null; // 残っていなければ何もしない
+  fire("pointerdown", {});
+  await settle();
+  expect(api.forced).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// 開始待ちの時間切れ・クリックを捨てる
+
+test("時間切れで閉じた後に Started が来たら、セッションを開き直して自分のドラッグとして扱う", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    ctl.startTrackDrag({ trackIds: [5], source: "tracks", startPoint: { x: 0, y: 0 } });
+    await settle();
+    const onEvent = api.onEvent!;
+    clock += 4000;
+    vi.advanceTimersByTime(4000);
+    expect(ctl.getSelfDragSession()).toBeNull();
+    expect(ctl.justEndedDrag()).toBe(false); // ドラッグしていないのでクリックは捨てない
+    onEvent({ kind: "started", fileCount: 1, noPath: 0, overCap: 0, knownMissing: 0 });
+    expect(ctl.getSelfDragSession()?.phase).toBe("active");
+    expect(ctl.handleNativeDragEvent({ type: "enter", paths: ["/m/5.mp3"], position: { x: 1, y: 1 } })).toBe(true);
+    onEvent({ kind: "ended", result: "cancel" });
+    expect(ctl.getSelfDragSession()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("クリックを捨てるのは OS のドラッグが始まった後だけ (buttonReleased では捨てない)", async () => {
+  ctl.startTrackDrag({ trackIds: [1], source: "tracks", startPoint: { x: 0, y: 0 } });
+  await settle();
+  api.onEvent!({ kind: "notStarted", reason: "buttonReleased" });
+  expect(ctl.getSelfDragSession()).toBeNull();
+  expect(ctl.justEndedDrag()).toBe(false);
+
+  // Started の後に buttonReleased (Rust はボタンの確認より前に Started を送る) でも捨てない。
+  ctl.startTrackDrag({ trackIds: [1], source: "tracks", startPoint: { x: 0, y: 0 } });
+  await settle();
+  api.onEvent!({ kind: "started", fileCount: 1, noPath: 0, overCap: 0, knownMissing: 0 });
+  api.onEvent!({ kind: "notStarted", reason: "buttonReleased" });
+  expect(ctl.justEndedDrag()).toBe(false);
+
+  await startOsDrag();
+  api.onEvent!({ kind: "ended", result: "dropped" });
+  expect(ctl.justEndedDrag()).toBe(true);
+  clock += 400;
+  expect(ctl.justEndedDrag()).toBe(false);
 });

@@ -63,6 +63,23 @@ pub fn is_drag_active() -> bool {
     crate::drag_out::is_active()
 }
 
+/// JS の見張り用: OS に渡したまま終わっていないドラッグの id (無ければ null)。`force_end_drag` に渡す。
+#[tauri::command]
+pub fn active_drag_id() -> Option<u64> {
+    crate::drag_out::active_drag_id()
+}
+
+/// OS が終わりを知らせないまま残ったドラッグを `Ended(cancel)` で終える (design §16.5)。
+/// JS は「ドラッグ中ではありえない」証拠があるときだけ呼ぶ。終えたら true。
+#[tauri::command]
+pub fn force_end_drag(id: u64) -> bool {
+    let ended = crate::drag_out::force_end(id);
+    if ended {
+        crate::logging::write_line("warn", "drag-out: force-ended a drag the OS never finished");
+    }
+    ended
+}
+
 #[tauri::command]
 pub async fn start_track_drag(
     app: AppHandle,

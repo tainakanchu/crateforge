@@ -85,6 +85,8 @@ pub fn start(window: gtk::ApplicationWindow, job: DragJob) {
         end.not_started("error", Some("empty GTK target list".into()));
         return;
     };
+    // ここから先は OS (GTK) のドラッグ。drag-end が来ないまま残ったら JS の見張りが force_end で終える (design §16.5)。
+    end.mark_in_os();
     let Some(context) = window.drag_begin_with_coordinates(
         &targets,
         action,
