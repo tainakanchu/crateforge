@@ -42,7 +42,8 @@ pub fn refresh_cast_devices(
     Ok(discovery.devices())
 }
 
-#[tauri::command]
+// status() は内部で AudioPlayer のロックを取るので、メインスレッドで待たないよう async で実行する。
+#[tauri::command(async)]
 pub fn get_cast_status(app: AppHandle) -> CastStatus {
     coordinator(&app).status()
 }

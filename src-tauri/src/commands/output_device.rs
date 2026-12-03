@@ -80,7 +80,8 @@ fn persist(app: &AppHandle, name: Option<&str>) {
 }
 
 /// 出力デバイス一覧と現在の選択を返す。デバイスが 1 つも無くても空一覧で成功する。
-#[tauri::command]
+/// 列挙とプレイヤーのロック待ちでメインスレッドを止めないよう async で実行する。
+#[tauri::command(async)]
 pub fn list_output_devices(
     player: tauri::State<'_, Mutex<AudioPlayer>>,
 ) -> Result<OutputDevicesState, String> {
@@ -97,7 +98,8 @@ pub fn list_output_devices(
 /// 出力デバイスを切り替える (`name` = None / 空 でシステム既定)。
 /// 再生中の曲・位置・一時停止状態・キュー・音量・ReplayGain は保ったまま開き直す。
 /// 指定デバイスが開けなければ Err を返し、現在の出力と保存値は変えない。
-#[tauri::command]
+/// デバイスのオープンと `replace_output` は時間がかかるのでメインスレッド外 (async) で実行する。
+#[tauri::command(async)]
 pub fn set_output_device(
     app: AppHandle,
     name: Option<String>,

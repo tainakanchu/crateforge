@@ -56,6 +56,7 @@ import { createAutoExportScheduler, type AutoExportScheduler } from "./lib/autoE
 import type { ConvertMode, DiscToc, PlaybackState, RepeatMode, Track } from "./types";
 import { isTauri } from "./lib/env";
 import { createCoalescer } from "./lib/coalesce";
+import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 
 // 窓の幅がこれ未満なら右ペインを自動で畳む (最小 1024px でも曲名列が潰れないように)。
@@ -149,7 +150,6 @@ export default function App() {
 
   const ripStatus = useStore((s) => s.ripStatus);
 
-  const pollRef = useRef<ReturnType<typeof setInterval>>(undefined);
   // マウント時の push (永続値 → Rust) が終わるまでは逆同期しない。
   const mountSyncedRef = useRef(false);
   // 直前のポーリングで見えた Rust 側の shuffle / repeat / volume。
@@ -408,9 +408,12 @@ export default function App() {
   // 変わりうるので、ポーリングのたびにストアへ逆同期する。
   // ローカル操作 (PlayerBar / S・R キー) は backend 完了後にストアを更新するため、
   // 一過性の食い違いを掴まないよう「2 回続けて同じ値がストアと違う」ときだけ反映する。
+  // 前回の要求が返る前の tick は飛ばし (バックエンドが詰まったときに要求を積み上げない)、
+  // 表示に戻ったら即座に 1 回取り直す (startGuardedPoller)。
+  // 非表示中・停止中も止めない (最小化中のメディアキー → SMTC 反映、リモート操作の逆同期が依存する)。
   useEffect(() => {
     if (!isTauri) return;
-    pollRef.current = setInterval(async () => {
+    return startGuardedPoller(async () => {
       try {
         const state = await playbackApi.getPlaybackState();
         setPlayback(state);
@@ -419,7 +422,6 @@ export default function App() {
         // ignore
       }
     }, 250);
-    return () => clearInterval(pollRef.current);
   }, [setPlayback]);
 
   // Sync now-playing to SMTC + listen to media key events from the OS.
