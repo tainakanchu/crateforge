@@ -38,6 +38,13 @@ import { AddGenreTagDialog } from "./AddGenreTagDialog";
 import { CovTrackRow } from "./CovTrackRow";
 import { useTrackActionRunner } from "../hooks/useTrackActionRunner";
 import { LoadRetry } from "./LoadRetry";
+import { InlineEditInput } from "./InlineEditInput";
+import type { InlineSubmitHow } from "./InlineEditInput";
+import { isAlbumNavKey, moveAlbumFocus, sliceRange } from "../lib/albumGridKeys";
+import type { AlbumFocus } from "../lib/albumGridKeys";
+import { isListKeyEvent, listShortcutOf } from "../lib/listKeys";
+import { copiedTitlesMessage, parseInlineEdit, titlesClipboardText } from "../lib/inlineEdit";
+import { writeClipboardText } from "../lib/clipboard";
 
 const SORT_LINE_H = 15; // ソートキー表示行 (.cov-meta .ls) のおよその高さ
 
@@ -81,6 +88,17 @@ interface CoversCtxMenu {
   trackIds: number[];
   primary: Track;
   headerLabel: string;
+  /// どこから開いたか (カード = アルバム全曲 / 展開した曲一覧の行)。「曲名を編集」は曲の行から 1 曲のときだけ。
+  source: "album" | "track";
+}
+
+/// 展開した曲一覧の曲名のインライン編集 (F2 / 右クリック「曲名を編集」)。
+interface TitleEditState {
+  trackId: number;
+  /// Tab で同じセルに留まるときも入力欄を作り直すための番号。
+  seq: number;
+  /// この編集で保存した曲名 (取り直すまでの初期値)。
+  saved?: string;
 }
 
 
@@ -303,6 +321,8 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
     setSimilarBase,
     sortField,
     sortOrder,
+    selectedTrackIds,
+    setSelectedTrackIds,
   } = useStore();
   // グローバルトースト通知
   const pushToast = useStore((s) => s.pushToast);
@@ -462,13 +482,8 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
   // ---- 右クリックメニュー ----
   const closeMenu = useCallback(() => setContextMenu(null), []);
 
-  const openAlbumMenu = useCallback(
-    async (e: React.MouseEvent, vm: AlbumVM) => {
-      e.preventDefault();
-      e.stopPropagation();
-      // await をまたぐので座標は先に取り出しておく。
-      const x = e.clientX;
-      const y = e.clientY;
+  const openAlbumMenuAt = useCallback(
+    async (x: number, y: number, vm: AlbumVM) => {
       const ts = await ensureTracks(vm);
       if (ts.length === 0) return;
       setContextMenu({
@@ -479,23 +494,33 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
         trackIds: ts.map((t) => t.trackId),
         primary: ts[0],
         headerLabel: ts.length > 1 ? `${albumLabel(vm.album)} · ${ts.length} 曲` : albumLabel(vm.album),
+        source: "album",
       });
     },
     [ensureTracks],
   );
 
-  const openTrackMenu = useCallback(
-    (e: React.MouseEvent, albumTracks: Track[], albumKey: string, track: Track) => {
+  const openAlbumMenu = useCallback(
+    (e: React.MouseEvent, vm: AlbumVM) => {
       e.preventDefault();
       e.stopPropagation();
+      void openAlbumMenuAt(e.clientX, e.clientY, vm);
+    },
+    [openAlbumMenuAt],
+  );
+
+  /// 展開した曲一覧の曲のメニュー。対象は targets (選択中の曲。1 曲なら header は曲名)。
+  const openTrackMenuAt = useCallback(
+    (x: number, y: number, albumTracks: Track[], albumKey: string, targets: Track[], primary: Track) => {
       setContextMenu({
-        x: e.clientX,
-        y: e.clientY,
+        x,
+        y,
         albumKey,
         tracks: albumTracks,
-        trackIds: [track.trackId],
-        primary: track,
-        headerLabel: track.name || "(unknown)",
+        trackIds: targets.map((t) => t.trackId),
+        primary,
+        headerLabel: targets.length > 1 ? `${targets.length} 曲を選択中` : primary.name || "(unknown)",
+        source: "track",
       });
     },
     [],
@@ -662,6 +687,281 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
     });
   }, [newTag, addTagTargetIds, onTracksChanged, run, pushToast]);
 
+  // ---- 展開した曲一覧の選択・キーボード (docs/ui-spec.md 3.10) ----
+  // キーボードのフォーカス (カード / 展開中のアルバムの曲)。フォーカスリングはキー操作のあとだけ出す。
+  const [focus, setFocus] = useState<AlbumFocus | null>(null);
+  const [ringVisible, setRingVisible] = useState(false);
+  // 曲の範囲選択 (Shift) の起点 (アルバム内の番号)。
+  const anchorRef = useRef<number | null>(null);
+  const [titleEdit, setTitleEdit] = useState<TitleEditState | null>(null);
+  const expandedTracks = expanded ? knownTracks(expanded.item) : null;
+
+  useEffect(() => {
+    setFocus(null);
+    anchorRef.current = null;
+  }, [listKey]);
+  // 展開を閉じたら (クリック・別のアルバムを開いた)、曲のカーソルは閉じたアルバムのカードへ戻す。
+  const lastExpandedIndexRef = useRef<number | null>(null);
+  if (expanded) lastExpandedIndexRef.current = expanded.index;
+  const expandedKey = expanded?.key ?? null;
+  useEffect(() => {
+    anchorRef.current = null;
+    setTitleEdit(null);
+    setFocus((f) => {
+      if (f?.kind !== "track") return f;
+      const idx = lastExpandedIndexRef.current;
+      return idx === null ? null : { kind: "card", index: idx };
+    });
+  }, [expandedKey]);
+
+  /// 展開中のアルバムの曲のうち選択中のもの (アルバムの曲順)。無ければ fallback の 1 曲。
+  const albumSelection = useCallback(
+    (ts: Track[], fallback: Track | undefined): Track[] => {
+      const sel = ts.filter((t) => selectedTrackIds.has(t.trackId));
+      return sel.length > 0 ? sel : fallback ? [fallback] : [];
+    },
+    [selectedTrackIds],
+  );
+
+  /// 曲の行のクリック / キー移動: 単一選択 (起点も移す) / Ctrl・Cmd で出し入れ / Shift で起点からの範囲。
+  const selectTrackAt = useCallback(
+    (ts: Track[], index: number, mods: { shift: boolean; additive: boolean }) => {
+      const t = ts[index];
+      if (!t) return;
+      if (mods.shift) {
+        const anchor = anchorRef.current ?? index;
+        anchorRef.current = anchor;
+        const base = mods.additive ? new Set(selectedTrackIds) : new Set<number>();
+        for (const x of sliceRange(ts, anchor, index)) base.add(x.trackId);
+        setSelectedTrackIds(base);
+        return;
+      }
+      anchorRef.current = index;
+      if (mods.additive) {
+        const next = new Set(selectedTrackIds);
+        if (next.has(t.trackId)) next.delete(t.trackId);
+        else next.add(t.trackId);
+        setSelectedTrackIds(next);
+      } else {
+        setSelectedTrackIds(new Set([t.trackId]));
+      }
+    },
+    [selectedTrackIds, setSelectedTrackIds],
+  );
+
+  const handleTrackRowClick = useCallback(
+    (e: React.MouseEvent, ts: Track[], index: number) => {
+      setFocus({ kind: "track", index });
+      setRingVisible(false);
+      selectTrackAt(ts, index, { shift: e.shiftKey, additive: e.ctrlKey || e.metaKey });
+    },
+    [selectTrackAt],
+  );
+
+  const handleTrackContextMenu = useCallback(
+    (e: React.MouseEvent, ts: Track[], albumKey: string, track: Track, index: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocus({ kind: "track", index });
+      // 選択中の曲で開いたら選択中の曲 (このアルバムの曲) が対象。そうでなければその曲だけを選び直す。
+      let targets: Track[];
+      if (selectedTrackIds.has(track.trackId)) {
+        targets = albumSelection(ts, track);
+      } else {
+        anchorRef.current = index;
+        setSelectedTrackIds(new Set([track.trackId]));
+        targets = [track];
+      }
+      openTrackMenuAt(e.clientX, e.clientY, ts, albumKey, targets, track);
+    },
+    [selectedTrackIds, albumSelection, setSelectedTrackIds, openTrackMenuAt],
+  );
+
+  /// 曲名を改行区切りでクリップボードへ (渡した順 = アルバムの曲順)。
+  const copyTitles = useCallback(
+    async (ts: Track[]) => {
+      if (ts.length === 0) return;
+      await run("copyTitle", async () => {
+        await writeClipboardText(titlesClipboardText(ts));
+        pushToast("success", copiedTitlesMessage(ts.length));
+      });
+    },
+    [run, pushToast],
+  );
+
+  /// 曲名のインライン編集を確定する (Get Info と同じ update_track で DB とファイルのタグに書く)。
+  /// 展開した曲一覧は曲名だけを編集するので、Tab / Shift+Tab は保存してその場に留まる。
+  const submitTitleEdit = useCallback(
+    async (edit: TitleEditState, track: Track, value: string, how: InlineSubmitHow) => {
+      const current = { name: edit.saved ?? track.name };
+      const result = parseInlineEdit("name", current, value);
+      let ok = true;
+      let saved = edit.saved;
+      if (result.kind === "save") {
+        const name = value;
+        ok = await run("saveEdit", async () => {
+          await libraryApi.updateTrack(track.trackId, result.edit);
+          // 展開キャッシュにもすぐ反映する (取り直しは次に使うとき。レーティングと同じ)。
+          for (const key of trackCache.keys()) {
+            trackCache.update(key, (ts) =>
+              ts.some((t) => t.trackId === track.trackId)
+                ? ts.map((t) => (t.trackId === track.trackId ? { ...t, name } : t))
+                : ts,
+            );
+          }
+          onTracksChanged();
+        });
+        if (ok) saved = name;
+      }
+      if (how === "blur" || (ok && how === "enter")) {
+        setTitleEdit((cur) => (cur && cur.trackId === edit.trackId ? null : cur));
+        return ok;
+      }
+      if (!ok) return false;
+      setTitleEdit({ ...edit, saved, seq: edit.seq + 1 });
+      return true;
+    },
+    [run, trackCache, onTracksChanged],
+  );
+
+  const startTitleEdit = useCallback((track: Track) => {
+    setContextMenu(null);
+    setTitleEdit({ trackId: track.trackId, seq: 0 });
+  }, []);
+
+  // キー操作 (window の capture で受ける: App の Enter「選択した曲を再生」より先に取り、
+  // カードの Enter が曲の再生に化けないよう止める)。受ける条件は曲の一覧と同じ isListKeyEvent。
+  const cardElement = (index: number) =>
+    parentRef.current?.querySelector<HTMLElement>(`[data-album-index="${index}"] .cb-card`) ?? null;
+  const trackElement = (index: number) =>
+    parentRef.current?.querySelector<HTMLElement>(`.cov-trk[data-track-index="${index}"]`) ?? null;
+
+  const handleKey = (e: KeyboardEvent) => {
+    if (contextMenu || useStore.getState().triageMode) return;
+    const target = e.target as HTMLElement | null;
+    const accepted = isListKeyEvent({
+      targetTag: target?.tagName ?? null,
+      targetEditable: target?.isContentEditable === true,
+      modalOpen: document.querySelector(".modal-overlay") !== null,
+    });
+    if (!accepted || list.count === 0) return;
+    const cmd = e.ctrlKey || e.metaKey;
+    const ts = expandedTracks ?? [];
+    const trackFocus =
+      focus?.kind === "track" && expanded && ts.length > 0
+        ? Math.min(focus.index, ts.length - 1)
+        : null;
+
+    if (isAlbumNavKey(e.key) && !cmd && !e.altKey) {
+      const vertical = e.key !== "ArrowLeft" && e.key !== "ArrowRight";
+      // Shift は曲一覧の中の範囲選択だけ (Shift+← → はシーク、カードでは使わない)。
+      if (e.shiftKey && !(trackFocus !== null && vertical)) return;
+      e.preventDefault();
+      const next = moveAlbumFocus(
+        trackFocus !== null ? { kind: "track", index: trackFocus } : focus?.kind === "card" ? focus : null,
+        e.key,
+        {
+          count: list.count,
+          cols,
+          expandedIndex: expanded?.index ?? null,
+          expandedTrackCount: ts.length,
+        },
+      );
+      if (!next) return;
+      setFocus(next);
+      setRingVisible(true);
+      if (next.kind === "track") {
+        selectTrackAt(ts, next.index, { shift: e.shiftKey, additive: false });
+        if (!e.shiftKey) anchorRef.current = next.index;
+      } else {
+        anchorRef.current = null;
+      }
+      return;
+    }
+
+    const shortcut = listShortcutOf(e, (window.getSelection()?.toString() ?? "") !== "");
+    if (shortcut && trackFocus !== null) {
+      e.preventDefault();
+      if (shortcut === "edit") startTitleEdit(ts[trackFocus]);
+      else void copyTitles(albumSelection(ts, ts[trackFocus]));
+      return;
+    }
+    if (cmd && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "a" && trackFocus !== null) {
+      e.preventDefault();
+      anchorRef.current = 0;
+      setSelectedTrackIds(new Set(ts.map((t) => t.trackId)));
+      return;
+    }
+    if (e.key === "Enter" && !cmd && !e.altKey && !e.shiftKey) {
+      if (trackFocus !== null && expanded) {
+        e.preventDefault();
+        e.stopPropagation();
+        void playAlbum(expanded.item, ts[trackFocus].trackId);
+      } else if (focus?.kind === "card") {
+        e.preventDefault();
+        e.stopPropagation();
+        const al = list.get(focus.index);
+        if (al) toggleExpand(al, focus.index);
+      }
+      return;
+    }
+    if (e.key === "Escape" && trackFocus !== null && expanded) {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocus({ kind: "card", index: expanded.index });
+      setRingVisible(true);
+      return;
+    }
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      if (trackFocus !== null && expanded) {
+        e.preventDefault();
+        const t = ts[trackFocus];
+        const r = trackElement(trackFocus)?.getBoundingClientRect();
+        openTrackMenuAt(
+          r ? r.left + 96 : 220,
+          r ? r.bottom : 200,
+          ts,
+          expanded.key,
+          selectedTrackIds.has(t.trackId) ? albumSelection(ts, t) : [t],
+          t,
+        );
+      } else if (focus?.kind === "card") {
+        const al = list.get(focus.index);
+        if (!al) return;
+        e.preventDefault();
+        const r = cardElement(focus.index)?.getBoundingClientRect();
+        void openAlbumMenuAt(r ? r.left + 24 : 220, r ? r.bottom - 24 : 200, al);
+      }
+      return;
+    }
+    if ((e.key === "Delete" || (e.metaKey && e.key === "Backspace")) && trackFocus !== null) {
+      e.preventDefault();
+      setDeleteTargets(albumSelection(ts, ts[trackFocus]).map((t) => t.trackId));
+    }
+  };
+  // キーで動かしたフォーカスを見える位置へ (カードは行ごと、曲は行そのもの)。読み込んでいないカードへも動ける
+  // (スクロールで取得が始まり、届いたらリングが出る)。
+  useEffect(() => {
+    if (!ringVisible || !focus) return;
+    if (focus.kind === "card") {
+      const row = layout.rowOfItem(focus.index);
+      if (row >= 0) rowVirtualizer.scrollToIndex(row, { align: "auto" });
+      return;
+    }
+    const el = trackElement(focus.index);
+    if (el) el.scrollIntoView({ block: "nearest" });
+    else if (layout.expandRow >= 0) rowVirtualizer.scrollToIndex(layout.expandRow, { align: "start" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, ringVisible]);
+
+  const handleKeyRef = useRef(handleKey);
+  handleKeyRef.current = handleKey;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => handleKeyRef.current(e);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   const handleRemoveTag = useCallback(
     async (tag: string) => {
       if (!contextMenu) return;
@@ -751,8 +1051,13 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                     const isCurrent = kt ? kt.some((t) => playback.currentTrackId === t.trackId) : false;
                     const isOpen = expanded?.key === al.key;
                     const sortLabel = showSortLine ? sortKeyLabel(al, sortField) : null;
+                    const kbdFocus = ringVisible && focus?.kind === "card" && focus.index === index;
                     return (
-                      <div key={al.key} className="cb-cardwrap">
+                      <div
+                        key={al.key}
+                        className={"cb-cardwrap" + (kbdFocus ? " kbd-focus" : "")}
+                        data-album-index={index}
+                      >
                         <div
                           className={
                             "cb-card" +
@@ -761,7 +1066,11 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                             (isOpen ? " opened" : "")
                           }
                           style={{ background: artGradient(albumLabel(al.album)), height: cardW }}
-                          onClick={() => toggleExpand(al, index)}
+                          onClick={() => {
+                            setFocus({ kind: "card", index });
+                            setRingVisible(false);
+                            toggleExpand(al, index);
+                          }}
                           onDoubleClick={() => playAlbum(al)}
                           onContextMenu={(e) => openAlbumMenu(e, al)}
                         >
@@ -809,7 +1118,11 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                         </div>
                         <div
                           className="cov-meta"
-                          onClick={() => toggleExpand(al, index)}
+                          onClick={() => {
+                            setFocus({ kind: "card", index });
+                            setRingVisible(false);
+                            toggleExpand(al, index);
+                          }}
                           onContextMenu={(e) => openAlbumMenu(e, al)}
                           title={
                             al.albumArtist
@@ -837,9 +1150,16 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                     onPlayTrack={(id) => playAlbum(expanded.item, id)}
                     onAddTrack={addToCrate}
                     onSetRating={(t, stars) => void applyRating([t.trackId], stars)}
-                    onTrackContextMenu={(e, t) =>
-                      openTrackMenu(e, knownTracks(expanded.item) ?? [], expanded.key, t)
+                    onTrackContextMenu={(e, t, i) =>
+                      handleTrackContextMenu(e, knownTracks(expanded.item) ?? [], expanded.key, t, i)
                     }
+                    onTrackClick={(e, i) => handleTrackRowClick(e, knownTracks(expanded.item) ?? [], i)}
+                    selectedIds={selectedTrackIds}
+                    cursorIndex={focus?.kind === "track" ? focus.index : null}
+                    ringVisible={ringVisible}
+                    titleEdit={titleEdit}
+                    onTitleSubmit={submitTitleEdit}
+                    onTitleCancel={() => setTitleEdit(null)}
                     onClose={closeExpanded}
                   />
                 )
@@ -879,6 +1199,17 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
             contextMenu.trackIds.length === 1 ? ctxPrimary : null
           }
           deleteCount={contextMenu.trackIds.length}
+          onEditTitle={
+            // 「曲名を編集」は展開した曲一覧の 1 曲から開いたときだけ (その行の曲名をインライン編集)。
+            contextMenu.source === "track" && contextMenu.trackIds.length === 1
+              ? () => startTitleEdit(contextMenu.primary)
+              : null
+          }
+          onCopyTitle={() => {
+            const ts = ctxTargetTracks();
+            closeMenu();
+            void copyTitles(ts);
+          }}
           onClose={closeMenu}
           onPlay={() => {
             void playTracks(contextMenu.tracks, contextMenu.primary.trackId);
@@ -937,7 +1268,20 @@ interface AlbumExpansionProps {
   onPlayTrack: (trackId: number) => void;
   onAddTrack: (track: Track) => void;
   onSetRating: (track: Track, stars: number) => void;
-  onTrackContextMenu: (e: React.MouseEvent, track: Track) => void;
+  onTrackContextMenu: (e: React.MouseEvent, track: Track, index: number) => void;
+  onTrackClick: (e: React.MouseEvent, index: number) => void;
+  selectedIds: ReadonlySet<number>;
+  /// キーボードのカーソルがある曲 (アルバム内の番号)。
+  cursorIndex: number | null;
+  ringVisible: boolean;
+  titleEdit: TitleEditState | null;
+  onTitleSubmit: (
+    edit: TitleEditState,
+    track: Track,
+    value: string,
+    how: InlineSubmitHow,
+  ) => Promise<boolean>;
+  onTitleCancel: () => void;
   onClose: () => void;
 }
 
@@ -952,6 +1296,13 @@ function AlbumExpansion({
   onAddTrack,
   onSetRating,
   onTrackContextMenu,
+  onTrackClick,
+  selectedIds,
+  cursorIndex,
+  ringVisible,
+  titleEdit,
+  onTitleSubmit,
+  onTitleCancel,
   onClose,
 }: AlbumExpansionProps) {
   const analysisByTrack = useStore((s) => s.analysisByTrack);
@@ -1006,7 +1357,21 @@ function AlbumExpansion({
               showArtist={showArtist}
               time={formatTrackTime(t.totalTimeMs)}
               onPlay={() => onPlayTrack(t.trackId)}
-              onContextMenu={(e) => onTrackContextMenu(e, t)}
+              onContextMenu={(e) => onTrackContextMenu(e, t, i)}
+              onClick={(e) => onTrackClick(e, i)}
+              selected={selectedIds.has(t.trackId)}
+              focused={ringVisible && cursorIndex === i}
+              titleEditor={
+                titleEdit && titleEdit.trackId === t.trackId ? (
+                  <InlineEditInput
+                    key={`${t.trackId}:${titleEdit.seq}`}
+                    initial={titleEdit.saved ?? t.name ?? ""}
+                    ariaLabel="曲名"
+                    onSubmit={(value, how) => onTitleSubmit(titleEdit, t, value, how)}
+                    onCancel={onTitleCancel}
+                  />
+                ) : undefined
+              }
               onAddToCrate={() => onAddTrack(t)}
               extra={
                 <>

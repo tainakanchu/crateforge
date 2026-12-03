@@ -17,6 +17,14 @@ interface CovTrackRowProps {
   onPlay: () => void;
   onAddToCrate: () => void;
   onContextMenu?: (e: MouseEvent) => void;
+  /** 行のクリック (AlbumsView: 選択とキーボードのカーソルを置く)。 */
+  onClick?: (e: MouseEvent) => void;
+  /** 選択中 (AlbumsView)。 */
+  selected?: boolean;
+  /** キーボードのカーソルがこの行にある (フォーカスリングを出す)。 */
+  focused?: boolean;
+  /** 曲名の代わりに出す編集欄 (インライン編集中)。 */
+  titleEditor?: ReactNode;
 }
 
 /**
@@ -34,10 +42,22 @@ export function CovTrackRow({
   onPlay,
   onAddToCrate,
   onContextMenu,
+  onClick,
+  selected,
+  focused,
+  titleEditor,
 }: CovTrackRowProps) {
   return (
     <div
-      className={"cov-trk" + (isCurrent ? " play" : "") + (!t.fileExists ? " missing" : "")}
+      className={
+        "cov-trk" +
+        (isCurrent ? " play" : "") +
+        (!t.fileExists ? " missing" : "") +
+        (selected ? " selected" : "") +
+        (focused ? " kbd-focus" : "")
+      }
+      data-track-index={index}
+      onClick={onClick}
       onDoubleClick={onPlay}
       onContextMenu={onContextMenu}
     >
@@ -53,7 +73,7 @@ export function CovTrackRow({
             <Icon name="warning" size={11} />
           </span>
         )}
-        <span className="ell">{t.name || "(unknown)"}</span>
+        {titleEditor ?? <span className="ell">{t.name || "(unknown)"}</span>}
         {showArtist && <span className="sub"> — {t.artist}</span>}
       </span>
       {extra}

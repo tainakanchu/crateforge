@@ -31,3 +31,32 @@ export function isListKeyEvent(ctx: ListKeyContext): boolean {
     ctx.targetTag === "SELECT"
   );
 }
+
+/** listShortcutOf が読むキーイベントの部分。 */
+export interface ListShortcutEvent {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}
+
+/**
+ * 曲の一覧 (TrackTable / Albums の曲一覧) の編集系ショートカット。受ける条件は isListKeyEvent と同じ。
+ *
+ * - `F2` (修飾キーなし): カーソルの曲をインライン編集 ("edit")
+ * - `Ctrl/Cmd + C` (Shift・Alt なし): 選択した曲の曲名をコピー ("copy")。
+ *   `Ctrl/Cmd + Shift + C` は「Crate に追加」なので扱わない。
+ *   ページ上の文字を選択しているとき (hasTextSelection) は、ブラウザの通常のコピーに任せる。
+ */
+export function listShortcutOf(
+  e: ListShortcutEvent,
+  hasTextSelection: boolean,
+): "edit" | "copy" | null {
+  const cmd = e.ctrlKey || e.metaKey;
+  if (e.key === "F2" && !cmd && !e.altKey && !e.shiftKey) return "edit";
+  if (cmd && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c") {
+    return hasTextSelection ? null : "copy";
+  }
+  return null;
+}

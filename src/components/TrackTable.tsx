@@ -27,6 +27,20 @@ import { useTrackColumns } from "../hooks/useTrackColumns";
 import { TrackFieldCell } from "./TrackFieldCell";
 import { selectionTooLargeMessage } from "../lib/selectionLimit";
 import { LoadRetry } from "./LoadRetry";
+import { InlineEditInput } from "./InlineEditInput";
+import type { InlineSubmitHow } from "./InlineEditInput";
+import {
+  copiedTitlesMessage,
+  editableColumns,
+  initialEditValue,
+  isEditableField,
+  isNumericColumn,
+  nextEditableColumn,
+  parseInlineEdit,
+  titlesClipboardText,
+} from "../lib/inlineEdit";
+import type { InlineEditColumn } from "../lib/inlineEdit";
+import { writeClipboardText } from "../lib/clipboard";
 
 
 
@@ -42,6 +56,17 @@ interface ContextMenuState {
   track: Track;
   /// 一覧の何行目か (メニューの「再生」でここから再生する)。
   index: number;
+}
+
+/// インライン編集中のセル (F2 / 右クリック「曲名を編集」)。行は行番号 + 曲で覚える。
+interface CellEditState {
+  trackId: number;
+  index: number;
+  col: InlineEditColumn;
+  /// この編集のあいだに保存した値 (一覧を取り直すまで、隣の列から戻ったときの初期値・比較に使う)。
+  saved: Partial<Track>;
+  /// Tab のたびに増やす (同じセルに留まるときも入力欄を作り直すため)。
+  seq: number;
 }
 
 interface GenreEditState {
@@ -156,6 +181,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
   // 一覧からのジャンル直接編集（ポップオーバー）。
   const [genreEdit, setGenreEdit] = useState<GenreEditState | null>(null);
   const [genreSuggestions, setGenreSuggestions] = useState<string[]>([]);
+  const [cellEdit, setCellEdit] = useState<CellEditState | null>(null);
 
   const inCrate = useMemo(() => new Set(crate.map((t) => t.trackId)), [crate]);
   // 行が高いときは曲名の下にアーティストを出す (Artist 列を表示中なら重複するので出さない)。
@@ -456,22 +482,24 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
 
   const closeMenu = useCallback(() => setContextMenu(null), []);
 
+  /// フォーカス行 (無ければ読み込み済みの最初の選択行) の曲と行番号。どれも読み込まれていなければ null。
+  const cursorRow = useCallback((): { track: Track; index: number } | null => {
+    const focus = selection.focusRef.current;
+    const index = focus ? selection.rowIndexOf(focus) : -1;
+    const here = index >= 0 ? list.get(index) : undefined;
+    if (here && selectedTrackIds.has(here.trackId)) return { track: here, index };
+    for (const [i, t] of list.loaded()) {
+      if (selectedTrackIds.has(t.trackId)) return { track: t, index: i };
+    }
+    return null;
+  }, [list, selection, selectedTrackIds]);
+
   // アプリケーションキー / Shift+F10: フォーカス行 (無ければ読み込み済みの最初の選択行) の位置に
   // コンテキストメニューを開く。
   const openMenuAtCursor = useCallback(() => {
-    const focus = selection.focusRef.current;
-    let index = focus ? selection.rowIndexOf(focus) : -1;
-    let sel = index >= 0 ? list.get(index) : undefined;
-    if (!sel || !selectedTrackIds.has(sel.trackId)) {
-      sel = undefined;
-      for (const [i, t] of list.loaded()) {
-        if (selectedTrackIds.has(t.trackId)) {
-          sel = t;
-          index = i;
-          break;
-        }
-      }
-    }
+    const row = cursorRow();
+    const sel = row?.track;
+    const index = row?.index ?? -1;
     const open = (track: Track, at: number) => {
       const rowEl = parentRef.current?.querySelector(
         `[data-track-id="${track.trackId}"]`,
@@ -496,7 +524,76 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
       const [track] = await list.resolveTracks([firstId]);
       if (track) open(track, Math.max(0, (await list.getIds()).indexOf(firstId)));
     });
-  }, [list, selection, selectedTrackIds, run]);
+  }, [list, cursorRow, selectedTrackIds, run]);
+
+  // === インライン編集 (F2 / 右クリック「曲名を編集」。Tab / Shift+Tab で隣の列へ) ===
+  const editColumns = useMemo(() => editableColumns(fields), [fields]);
+
+  const startCellEdit = useCallback(
+    (track: Track, index: number) => {
+      setContextMenu(null);
+      selection.setCursor(index, track.trackId);
+      scrollToIndex(index);
+      setCellEdit({ trackId: track.trackId, index, col: "name", saved: {}, seq: 0 });
+    },
+    [selection, scrollToIndex],
+  );
+
+  /// 編集中のセルを確定する。true なら成功 (保存した / 保存不要)。失敗・不正な値はトーストで知らせて false。
+  const submitCellEdit = useCallback(
+    async (edit: CellEditState, track: Track, value: string, how: InlineSubmitHow) => {
+      const current = { ...track, ...edit.saved };
+      const result = parseInlineEdit(edit.col, current, value);
+      let ok = true;
+      let saved = edit.saved;
+      if (result.kind === "invalid") {
+        pushToast("error", result.message);
+        ok = false;
+      } else if (result.kind === "save") {
+        ok = await run("saveEdit", async () => {
+          await libraryApi.updateTrack(track.trackId, result.edit);
+          onTracksChanged();
+        });
+        if (ok) saved = { ...edit.saved, ...(result.edit as Partial<Track>) };
+      }
+      // blur は結果によらず閉じる (失敗はトーストで知らせ済み)。
+      if (how === "blur") {
+        setCellEdit((cur) => (cur && cur.trackId === edit.trackId && cur.col === edit.col ? null : cur));
+        return ok;
+      }
+      if (!ok) return false;
+      if (how === "enter") {
+        setCellEdit(null);
+        return true;
+      }
+      // Tab / Shift+Tab: 隣の編集できる列へ。端の列ではそのセルに留まる (折り返さない)。
+      const next = nextEditableColumn(editColumns, edit.col, how === "next" ? 1 : -1);
+      setCellEdit({ ...edit, saved, col: next ?? edit.col, seq: edit.seq + 1 });
+      return true;
+    },
+    [editColumns, pushToast, run, onTracksChanged],
+  );
+
+  // 編集中の行が一覧から外れたら (並び替え・取り直しで別の曲になった) 閉じる。
+  const editRowTrack = cellEdit ? list.get(cellEdit.index) : undefined;
+  useEffect(() => {
+    if (cellEdit && editRowTrack && editRowTrack.trackId !== cellEdit.trackId) setCellEdit(null);
+  }, [cellEdit, editRowTrack]);
+  useEffect(() => setCellEdit(null), [list.key]);
+
+  /// 選択中の曲 (or 渡した ID) の曲名を、一覧の表示順で改行区切りにしてクリップボードへ。
+  const copyTitles = useCallback(
+    async (ids: readonly number[]) => {
+      if (ids.length === 0) return;
+      const ts = await tracksInListOrder(ids, "コピー");
+      if (ts.length === 0) return;
+      await run("copyTitle", async () => {
+        await writeClipboardText(titlesClipboardText(ts));
+        pushToast("success", copiedTitlesMessage(ts.length));
+      });
+    },
+    [tracksInListOrder, run, pushToast],
+  );
 
   useTrackListKeys({
     count: list.count,
@@ -507,6 +604,11 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
       setDeleteTargets(ids);
     },
     onMenuKey: openMenuAtCursor,
+    onEditKey: () => {
+      const row = cursorRow();
+      if (row) startCellEdit(row.track, row.index);
+    },
+    onCopyKey: () => void copyTitles(Array.from(useStore.getState().selectedTrackIds)),
   });
 
   // 右クリック対象の最新状態（レーティング更新後も即反映させるため、読み込み済みの行から引き直す）
@@ -661,6 +763,21 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
           const dropBefore = reorder.dropIndex === virtualRow.index;
           const dropAfter =
             reorder.dropIndex === list.count && virtualRow.index === list.count - 1;
+          const editing =
+            cellEdit && cellEdit.trackId === t.trackId && cellEdit.index === virtualRow.index
+              ? cellEdit
+              : null;
+          const editor = (col: InlineEditColumn) =>
+            editing && editing.col === col ? (
+              <InlineEditInput
+                key={`${t.trackId}:${col}:${editing.seq}`}
+                initial={initialEditValue({ ...t, ...editing.saved }, col)}
+                numeric={isNumericColumn(col)}
+                ariaLabel={col === "name" ? "曲名" : FIELD_DEFS[col].label}
+                onSubmit={(value, how) => submitCellEdit(editing, t, value, how)}
+                onCancel={() => setCellEdit(null)}
+              />
+            ) : null;
           return (
             <div
               // 同じ曲を複数回含むプレイリストでは t.trackId が重複する。重複 key は React の
@@ -684,7 +801,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
                   ? "ドラッグで並べ替え (Alt+↑↓ でも移動) / サイドバーのプレイリストへドロップで追加"
                   : undefined
               }
-              draggable
+              draggable={!editing}
               onDragStart={(e) => handleRowDragStart(e, t, virtualRow.index)}
               onDragEnd={reorder.endDrag}
               onDragOver={(e) => reorder.dragOver(e, virtualRow.index)}
@@ -720,12 +837,14 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
                         <Icon name="warning" size={12} />
                       </span>
                     )}
-                    <span
-                      style={{ overflow: "hidden", textOverflow: "ellipsis" }}
-                      title={t.name || "(unknown)"}
-                    >
-                      {t.name || "(unknown)"}
-                    </span>
+                    {editor("name") ?? (
+                      <span
+                        style={{ overflow: "hidden", textOverflow: "ellipsis" }}
+                        title={t.name || "(unknown)"}
+                      >
+                        {t.name || "(unknown)"}
+                      </span>
+                    )}
                   </div>
                   {showArtist && (
                     <div className="a" title={t.artist || ""}>
@@ -740,7 +859,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
                   className="cb-f"
                   style={{ width: fieldWidths[id] ?? FIELD_DEFS[id].width }}
                 >
-                  <TrackFieldCell
+                  {(isEditableField(id) && editor(id)) || <TrackFieldCell
                     id={id}
                     track={t}
                     rowIndex={virtualRow.index}
@@ -749,7 +868,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
                     onFilterTag={addFilterTag}
                     onEditGenre={openGenreEdit}
                     onSetRating={handleSetRating}
-                  />
+                  />}
                 </span>
               ))}
               <span className="cb-add-cell">
@@ -828,6 +947,15 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
             ctxIds().length === 1 ? ctxTrack : null
           }
           deleteCount={ctxIds().length}
+          onEditTitle={
+            // 「曲名を編集」は単曲のみ (メニューを開いた行をインライン編集する)。
+            ctxIds().length === 1 ? () => startCellEdit(ctxTrack, contextMenu.index) : null
+          }
+          onCopyTitle={() => {
+            const ids = ctxIds();
+            setContextMenu(null);
+            void copyTitles(ids);
+          }}
           onClose={closeMenu}
           onPlay={() => handleDoubleClick(ctxTrack, contextMenu.index)}
           onSetRating={handleSetRatingForSelection}

@@ -241,3 +241,19 @@ test("remeasureGridRows: 描画されていない行は見積もりに戻る", (
   remeasureGridRows(v, [{ index: 0, size: 256 }]);
   assert.equal(layoutOf(v)[3]![2], 256);
 });
+
+test("gridLayout.rowOfItem: 項目の載っている仮想行 (展開行より後ろは 1 つずれる)", () => {
+  const plain = gridLayout(10, 4);
+  assert.equal(plain.expandRow, -1);
+  assert.equal(plain.rowOfItem(0), 0);
+  assert.equal(plain.rowOfItem(5), 1);
+  assert.equal(plain.rowOfItem(9), 2);
+  const open = gridLayout(10, 4, { key: "k", index: 5 });
+  assert.equal(open.expandRow, 2);
+  assert.equal(open.rowOfItem(3), 0);
+  assert.equal(open.rowOfItem(7), 1);
+  assert.equal(open.rowOfItem(8), 3);
+  // 範囲外は端に寄せる・0 件は -1
+  assert.equal(open.rowOfItem(99), 3);
+  assert.equal(gridLayout(0, 4).rowOfItem(0), -1);
+});

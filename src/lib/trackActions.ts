@@ -139,6 +139,8 @@ export type TrackActionKind =
   | "addTag"
   | "removeTag"
   | "saveGenre"
+  | "saveEdit"
+  | "copyTitle"
   | "analyze"
   | "reveal"
   | "loadTracks"
@@ -155,6 +157,8 @@ export const TRACK_ACTION_FAILURE_LABEL: Record<TrackActionKind, string> = {
   addTag: "タグの追加に失敗しました",
   removeTag: "タグの削除に失敗しました",
   saveGenre: "ジャンルの保存に失敗しました",
+  saveEdit: "保存に失敗しました",
+  copyTitle: "曲名をコピーできませんでした",
   analyze: "解析を開始できませんでした",
   reveal: "ファイルマネージャで表示できませんでした",
   // 操作の前段 (アルバム / アーティストの曲を取りに行く) で失敗したとき。

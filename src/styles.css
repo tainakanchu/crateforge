@@ -7207,3 +7207,50 @@ select optgroup {
   color: var(--mut);
   line-height: 1.5;
 }
+
+/* --- キーボード操作 (Albums 表示モード) とインライン編集 --- */
+/* キー操作で動かしたフォーカス。hover / 展開中の outline と区別できるよう太く、外側にもう一重。 */
+.cb-cardwrap.kbd-focus .cb-card {
+  outline: 3px solid var(--ac-hi);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 7px var(--ac-16);
+}
+.cov-trk.selected {
+  background: var(--ac-16);
+}
+.cov-trk.kbd-focus {
+  box-shadow: inset 0 0 0 2px var(--ac-hi);
+  border-radius: 6px;
+}
+/* 一覧のセル / 曲名のインライン編集欄 (F2)。セルの幅いっぱいに置く。 */
+.cb-inline-edit {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--tx);
+  background: var(--bg2);
+  border: 1px solid var(--ac);
+  border-radius: 4px;
+  padding: 1px 5px;
+  outline: none;
+}
+.cb-inline-edit.num {
+  font-family: var(--mono);
+  text-align: right;
+}
+.cb-inline-edit[readonly] {
+  opacity: 0.6;
+}
+/* 右クリックメニューのアクセラレータキー表記 (右寄せ・控えめ)。 */
+.ctx-accel {
+  margin-left: auto;
+  padding-left: 12px;
+  flex-shrink: 0;
+  font: 11px var(--mono);
+  color: var(--mut);
+}
+.context-menu-item.has-sub .ctx-accel {
+  padding-left: 6px;
+}
