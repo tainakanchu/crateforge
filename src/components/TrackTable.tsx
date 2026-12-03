@@ -10,7 +10,13 @@ import { Cover } from "./Cover";
 import { TrackContextMenu } from "./TrackContextMenu";
 import { DeleteTracksDialog } from "./DeleteTracksDialog";
 import { GenreTagInput } from "./GenreTagInput";
-import { setTrackIdsData } from "../lib/trackDrag";
+import { acceptsDrop, dragTrackIds, insertionIndex } from "../lib/dragGeometry";
+import {
+  preventNativeDrag,
+  useSelfDragSession,
+  useSelfDropTarget,
+  useTrackDragGesture,
+} from "../hooks/useSelfDrag";
 import { FIELD_DEFS } from "../types";
 import type { ConvertMode, Track, Playlist } from "../types";
 import { EmptyState } from "./EmptyState";
@@ -151,25 +157,50 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
     scrollToIndex,
   });
 
-  const handleRowDragStart = useCallback(
-    (e: React.DragEvent, track: Track, index: number) => {
-      // 未選択の行を掴んだらその行だけを対象にする (選択もそこへ移す)。
-      // 選択中の行なら、選択中の曲を表示順で運ぶ。
-      let ids: number[];
-      if (selectedTrackIds.has(track.trackId)) {
-        ids = selection.orderedSelection();
-      } else {
-        ids = [track.trackId];
-        selection.setCursor(index, track.trackId);
-        setSelectedTrackIds(new Set(ids));
-      }
-      setTrackIdsData(e.dataTransfer, ids);
-      // サイドバー/Crate へは追加 (copy)、プレイリスト内では並べ替え (move)。
-      e.dataTransfer.effectAllowed = "copyMove";
-      reorder.beginDrag(ids);
-    },
-    [selection, reorder, selectedTrackIds, setSelectedTrackIds],
+  // 曲のドラッグ (OS のファイルドラッグ。docs/drag-out/design.md §6)。運ぶ曲は今と同じ:
+  // 掴んだ行が選択中なら選択中の曲を表示順で、未選択ならその行だけ (選択もそこへ移す)。件数の上限なし。
+  const dragGesture = useTrackDragGesture();
+  const selfDrag = useSelfDragSession();
+  const draggingIds = useMemo(
+    () => (selfDrag?.source === "tracks" ? new Set(selfDrag.trackIds) : null),
+    [selfDrag],
   );
+  const handleRowPointerDown = useCallback(
+    (e: React.PointerEvent, track: Track, index: number, editing: boolean) => {
+      dragGesture(e, {
+        source: "tracks",
+        disabled: editing, // インライン編集中の行は行ごとドラッグさせない
+        resolveIds: () => {
+          const isSelected = useStore.getState().selectedTrackIds.has(track.trackId);
+          if (!isSelected) {
+            selection.setCursor(index, track.trackId);
+            setSelectedTrackIds(new Set([track.trackId]));
+          }
+          return dragTrackIds(track.trackId, isSelected, selection.orderedSelection);
+        },
+      });
+    },
+    [dragGesture, selection, setSelectedTrackIds],
+  );
+
+  // ドロップ先: 手動順の一覧の行 (挿入線) と、行の無い下の余白 (末尾)。
+  const rowsRef = useRef<HTMLDivElement>(null);
+  useSelfDropTarget(["track-row", "track-list"], {
+    accepts: (target, session) => acceptsDrop(target, { source: session.source, manualReorder }),
+    hover: (target, el, point) => {
+      if (target.kind === "track-row") {
+        const r = el.getBoundingClientRect();
+        reorder.hoverAt(insertionIndex(point.y, r.top, r.height, target.rowIndex));
+      } else {
+        // 行の下の余白だけを末尾とみなす (ヘッダの上などでは挿入線を出さない)。
+        const rows = rowsRef.current?.getBoundingClientRect();
+        reorder.hoverAt(rows && point.y >= rows.bottom ? list.count : null);
+      }
+    },
+    leave: () => reorder.hoverAt(null),
+    drop: (_target, _el, _point, session) => reorder.dropAt(session.trackIds),
+    end: () => reorder.hoverAt(null),
+  });
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   // ジャンルタグ追加ダイアログの対象曲 (null で非表示)。対象はダイアログを開いた時点で決める
@@ -628,7 +659,13 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
       : ctxTrack?.name || "(unknown)";
 
   return (
-    <div className="cb-list" ref={parentRef} onClick={closeMenu}>
+    <div
+      className="cb-list"
+      ref={parentRef}
+      onClick={closeMenu}
+      data-drop-kind="track-list"
+      data-drag-autoscroll=""
+    >
       {/* Column header */}
       <div className="cb-head" ref={columns.headRef} style={{ minWidth: rowMinWidth }}>
         <span
@@ -721,6 +758,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
 
       {/* Rows */}
       <div
+        ref={rowsRef}
         style={{
           height: `${rowVirtualizer.getTotalSize()}px`,
           position: "relative",
@@ -758,7 +796,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
           const isCurrent = playback.currentTrackId === t.trackId;
           const isSelected = selectedTrackIds.has(t.trackId);
           const isIn = inCrate.has(t.trackId);
-          const isDragging = reorder.draggingIds?.has(t.trackId) ?? false;
+          const isDragging = draggingIds?.has(t.trackId) ?? false;
           // 挿入線: dropIndex の行の手前へ。末尾へのドロップだけ最終行の下に出す。
           const dropBefore = reorder.dropIndex === virtualRow.index;
           const dropAfter =
@@ -785,6 +823,8 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
               // 位置込みの key で一意にする (選択・並べ替えは trackId / index ベースなので影響なし)。
               key={`${t.trackId}-${virtualRow.index}`}
               data-track-id={t.trackId}
+              data-drop-kind="track-row"
+              data-row-index={virtualRow.index}
               className={
                 "cb-row" +
                 (isCurrent ? " play" : "") +
@@ -798,14 +838,11 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
               style={rowStyle}
               title={
                 manualReorder
-                  ? "ドラッグで並べ替え (Alt+↑↓ でも移動) / サイドバーのプレイリストへドロップで追加"
+                  ? "ドラッグで並べ替え (Alt+↑↓ でも移動) / サイドバーのプレイリストへドロップで追加 / エクスプローラーや DJ ソフトへドラッグでコピー・読み込み"
                   : undefined
               }
-              draggable={!editing}
-              onDragStart={(e) => handleRowDragStart(e, t, virtualRow.index)}
-              onDragEnd={reorder.endDrag}
-              onDragOver={(e) => reorder.dragOver(e, virtualRow.index)}
-              onDrop={reorder.drop}
+              onPointerDown={(e) => handleRowPointerDown(e, t, virtualRow.index, !!editing)}
+              onDragStart={preventNativeDrag}
               onClick={(e) => handleRowClick(e, t, virtualRow.index)}
               onDoubleClick={() => handleDoubleClick(t, virtualRow.index)}
               onContextMenu={(e) => handleContextMenu(e, t, virtualRow.index)}

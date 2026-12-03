@@ -1,5 +1,6 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { MouseEvent, PointerEvent, ReactNode } from "react";
 import { Icon } from "./Icon";
+import { preventNativeDrag } from "../hooks/useSelfDrag";
 import type { Track } from "../types";
 
 interface CovTrackRowProps {
@@ -25,6 +26,8 @@ interface CovTrackRowProps {
   focused?: boolean;
   /** 曲名の代わりに出す編集欄 (インライン編集中)。 */
   titleEditor?: ReactNode;
+  /** 行のドラッグ (曲の OS ドラッグ。docs/drag-out/design.md §6) のジェスチャを始める。 */
+  onPointerDown?: (e: PointerEvent) => void;
 }
 
 /**
@@ -46,6 +49,7 @@ export function CovTrackRow({
   selected,
   focused,
   titleEditor,
+  onPointerDown,
 }: CovTrackRowProps) {
   return (
     <div
@@ -60,6 +64,8 @@ export function CovTrackRow({
       onClick={onClick}
       onDoubleClick={onPlay}
       onContextMenu={onContextMenu}
+      onPointerDown={onPointerDown}
+      onDragStart={preventNativeDrag}
     >
       <span className="n">{t.trackNumber ?? index + 1}</span>
       <span className="nm">

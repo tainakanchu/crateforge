@@ -30,6 +30,7 @@ import { trackApi } from "../lib/trackActionsApi";
 import { CovTrackRow } from "./CovTrackRow";
 import { useTrackActionRunner } from "../hooks/useTrackActionRunner";
 import { LoadRetry } from "./LoadRetry";
+import { useTrackDragGesture } from "../hooks/useSelfDrag";
 
 
 /**
@@ -480,6 +481,8 @@ function ArtistExpansion({
   onCrateTrack,
   onClose,
 }: ArtistExpansionProps) {
+  // 曲の行のドラッグ (曲の OS ドラッグ。docs/drag-out/design.md §6)。この一覧には選択が無いので、掴んだ曲だけを運ぶ。
+  const dragGesture = useTrackDragGesture();
   return (
     // ラッパの padding で行間を確保する (margin だと計測高さに含まれず仮想行が重なる)。
     <div style={{ padding: `0 ${PAD_X}px ${GAP}px` }}>
@@ -597,6 +600,9 @@ function ArtistExpansion({
                               time={formatTrackTime(t.totalTimeMs)}
                               onPlay={() => onPlayAlbum(al, t.trackId)}
                               onAddToCrate={() => onCrateTrack(t)}
+                              onPointerDown={(e) =>
+                                dragGesture(e, { source: "artists", resolveIds: () => [t.trackId] })
+                              }
                             />
                           );
                         })}

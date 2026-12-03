@@ -7254,3 +7254,10 @@ select optgroup {
 .context-menu-item.has-sub .ctx-accel {
   padding-left: 6px;
 }
+
+/* 曲のドラッグ: ローカルのファイルが無い選択のアプリ内ドラッグ (PointerEvent の経路) の間のカーソル。
+   docs/drag-out/design.md §6.4。OS ドラッグの間のカーソルは OS が出す。 */
+body.cb-self-dragging,
+body.cb-self-dragging * {
+  cursor: grabbing !important;
+}

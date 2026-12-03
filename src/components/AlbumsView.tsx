@@ -45,6 +45,7 @@ import type { AlbumFocus } from "../lib/albumGridKeys";
 import { isListKeyEvent, listShortcutOf } from "../lib/listKeys";
 import { copiedTitlesMessage, parseInlineEdit, titlesClipboardText } from "../lib/inlineEdit";
 import { writeClipboardText } from "../lib/clipboard";
+import { useTrackDragGesture } from "../hooks/useSelfDrag";
 
 const SORT_LINE_H = 15; // ソートキー表示行 (.cov-meta .ls) のおよその高さ
 
@@ -758,6 +759,29 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
     [selectTrackAt],
   );
 
+  // 展開した曲の行のドラッグ (曲の OS ドラッグ。docs/drag-out/design.md §6): 掴んだ行が選択中なら
+  // このアルバムの選択中の曲 (アルバムの曲順)、未選択ならその曲だけ (選択もそこへ移す)。
+  const dragGesture = useTrackDragGesture();
+  const handleTrackPointerDown = useCallback(
+    (e: React.PointerEvent, ts: Track[], track: Track, index: number) => {
+      dragGesture(e, {
+        source: "albums",
+        disabled: titleEdit?.trackId === track.trackId, // 曲名の編集中の行からは始めない
+        resolveIds: () => {
+          const sel = useStore.getState().selectedTrackIds;
+          if (sel.has(track.trackId)) {
+            return ts.filter((t) => sel.has(t.trackId)).map((t) => t.trackId);
+          }
+          anchorRef.current = index;
+          setFocus({ kind: "track", index });
+          setSelectedTrackIds(new Set([track.trackId]));
+          return [track.trackId];
+        },
+      });
+    },
+    [dragGesture, titleEdit, setSelectedTrackIds],
+  );
+
   const handleTrackContextMenu = useCallback(
     (e: React.MouseEvent, ts: Track[], albumKey: string, track: Track, index: number) => {
       e.preventDefault();
@@ -1154,6 +1178,9 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                       handleTrackContextMenu(e, knownTracks(expanded.item) ?? [], expanded.key, t, i)
                     }
                     onTrackClick={(e, i) => handleTrackRowClick(e, knownTracks(expanded.item) ?? [], i)}
+                    onTrackPointerDown={(e, t, i) =>
+                      handleTrackPointerDown(e, knownTracks(expanded.item) ?? [], t, i)
+                    }
                     selectedIds={selectedTrackIds}
                     cursorIndex={focus?.kind === "track" ? focus.index : null}
                     ringVisible={ringVisible}
@@ -1270,6 +1297,7 @@ interface AlbumExpansionProps {
   onSetRating: (track: Track, stars: number) => void;
   onTrackContextMenu: (e: React.MouseEvent, track: Track, index: number) => void;
   onTrackClick: (e: React.MouseEvent, index: number) => void;
+  onTrackPointerDown: (e: React.PointerEvent, track: Track, index: number) => void;
   selectedIds: ReadonlySet<number>;
   /// キーボードのカーソルがある曲 (アルバム内の番号)。
   cursorIndex: number | null;
@@ -1297,6 +1325,7 @@ function AlbumExpansion({
   onSetRating,
   onTrackContextMenu,
   onTrackClick,
+  onTrackPointerDown,
   selectedIds,
   cursorIndex,
   ringVisible,
@@ -1359,6 +1388,7 @@ function AlbumExpansion({
               onPlay={() => onPlayTrack(t.trackId)}
               onContextMenu={(e) => onTrackContextMenu(e, t, i)}
               onClick={(e) => onTrackClick(e, i)}
+              onPointerDown={(e) => onTrackPointerDown(e, t, i)}
               selected={selectedIds.has(t.trackId)}
               focused={ringVisible && cursorIndex === i}
               titleEditor={

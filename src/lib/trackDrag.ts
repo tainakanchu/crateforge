@@ -1,39 +1,9 @@
 /**
- * トラックの D&D（ドラッグ & ドロップ）共通ヘルパ。
+ * 曲のドラッグの並べ替えヘルパ (プレイリスト内の手動並べ替え / Alt+↑↓)。
  *
- * - 一覧 (TrackTable) → サイドバーのプレイリスト / 右ペインの Crate へのドロップ
- * - プレイリスト内の手動並べ替え (playlistOrder)
- *
- * ドラッグデータは既存の Similar→Crate と同じ MIME を使い、
- * 「カンマ区切りの trackId 列」を載せる（単一 ID もそのまま互換）。
+ * 曲のドラッグそのもの (OS のファイルドラッグ・アプリ内のドロップ先) は selfDragController.ts /
+ * dragGeometry.ts (docs/drag-out/design.md)。HTML5 DnD (dataTransfer) はもう使わない。
  */
-
-/** トラック ID を運ぶカスタム MIME。値は "12,34,56" 形式。 */
-export const TRACK_IDS_MIME = "application/x-crateforge-track-id";
-
-/** DataTransfer にトラック ID 列を載せる。 */
-export function setTrackIdsData(dt: DataTransfer, ids: number[]): void {
-  dt.setData(TRACK_IDS_MIME, ids.join(","));
-}
-
-/** DataTransfer にトラック ID 列が載っているか（dragover では getData が使えないため types で判定）。 */
-export function hasTrackIdsData(dt: DataTransfer): boolean {
-  return Array.from(dt.types as ArrayLike<string>).includes(TRACK_IDS_MIME);
-}
-
-/** DataTransfer / 生文字列からトラック ID 列を取り出す（不正値は除去）。 */
-export function parseTrackIds(raw: string | null | undefined): number[] {
-  if (!raw) return [];
-  return raw
-    .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isFinite(n) && n > 0);
-}
-
-/** DataTransfer からトラック ID 列を取り出す。 */
-export function getTrackIdsData(dt: DataTransfer): number[] {
-  return parseTrackIds(dt.getData(TRACK_IDS_MIME));
-}
 
 /**
  * ID 列 `order` から `moving` を抜き出し、アンカー位置へ 1 ブロックとして差し込む。

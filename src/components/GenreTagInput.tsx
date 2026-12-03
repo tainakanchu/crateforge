@@ -25,6 +25,8 @@ export function GenreTagInput({
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const dragIdxRef = useRef<number | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const lower = useMemo(() => new Set(value.map((v) => v.toLowerCase())), [value]);
@@ -59,13 +61,46 @@ export function GenreTagInput({
     onChange(next);
   };
 
-  // チップのドラッグ＆ドロップ並べ替え。from を to の位置へ移動する。
+  // チップの並べ替え。from を to の位置へ移動する。
   const reorder = (from: number, to: number) => {
     if (from === to || from < 0 || to < 0) return;
     const next = value.slice();
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
     onChange(next);
+  };
+
+  // チップのドラッグ並べ替えは HTML5 DnD ではなく PointerEvent + pointer capture (ColumnPicker と同じ)。
+  // HTML5 DnD は Tauri のネイティブ drag-drop ハンドラがある Windows / macOS では届かない
+  // (docs/drag-out/design.md §1.2 / §8)。ポインタの下のチップへ移るたびにその位置へ動かす。
+  const onChipPointerDown = (e: React.PointerEvent<HTMLSpanElement>, i: number) => {
+    if (e.button !== 0) return;
+    if ((e.target as Element).closest("button")) return; // × ボタン
+    dragIdxRef.current = i;
+    setDragIdx(i);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onChipPointerMove = (e: React.PointerEvent<HTMLSpanElement>) => {
+    const from = dragIdxRef.current;
+    if (from === null) return;
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const chip = hit instanceof Element ? hit.closest<HTMLElement>("[data-chip-index]") : null;
+    if (!chip || !boxRef.current?.contains(chip)) return;
+    const to = Number(chip.dataset.chipIndex);
+    if (!Number.isInteger(to) || to === from) return;
+    reorder(from, to);
+    dragIdxRef.current = to;
+    setDragIdx(to);
+  };
+  const onChipPointerUp = (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (dragIdxRef.current === null) return;
+    dragIdxRef.current = null;
+    setDragIdx(null);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      /* ignore */
+    }
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -131,24 +166,22 @@ export function GenreTagInput({
 
   return (
     <div className="gt-wrap">
-      <div className="gt-box" onClick={() => inputRef.current?.focus()}>
+      <div className="gt-box" ref={boxRef} onClick={() => inputRef.current?.focus()}>
         {value.map((t, i) => (
           <span
-            key={`${t}-${i}`}
+            // タグは重複しないので、並べ替えても同じ要素のまま (pointer capture が切れない)。
+            key={t}
             className="gt-chip"
-            draggable
-            onDragStart={(e) => {
-              setDragIdx(i);
-              e.dataTransfer.effectAllowed = "move";
+            data-chip-index={i}
+            onPointerDown={(e) => onChipPointerDown(e, i)}
+            onPointerMove={onChipPointerMove}
+            onPointerUp={onChipPointerUp}
+            onPointerCancel={onChipPointerUp}
+            style={{
+              cursor: dragIdx === null ? "grab" : "grabbing",
+              opacity: dragIdx === i ? 0.5 : undefined,
+              touchAction: "none",
             }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              if (dragIdx !== null) reorder(dragIdx, i);
-              setDragIdx(null);
-            }}
-            onDragEnd={() => setDragIdx(null)}
-            style={{ cursor: "grab", opacity: dragIdx === i ? 0.5 : undefined }}
           >
             {t}
             <button

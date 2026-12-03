@@ -19,7 +19,13 @@ import {
   hasSectionSplits,
 } from "../lib/setSmooth";
 import { lintSet } from "../lib/setLint";
-import { TRACK_IDS_MIME, parseTrackIds } from "../lib/trackDrag";
+import { acceptsDrop, moveItem } from "../lib/dragGeometry";
+import {
+  preventNativeDrag,
+  useSelfDragSession,
+  useSelfDropTarget,
+  useTrackDragGesture,
+} from "../hooks/useSelfDrag";
 import { Icon, Stars } from "./Icon";
 import { ratingToStars } from "../lib/rating";
 import { Cover, ArtworkImg } from "./Cover";
@@ -59,9 +65,6 @@ interface QueueItem {
   track: Track;
   orderIndex: number;
 }
-
-/// Similar → Crate / 一覧 → Crate のドラッグで使う MIME (値はカンマ区切りの trackId 列)。
-const SIMILAR_DRAG_MIME = TRACK_IDS_MIME;
 
 function applyRailWidthCss(width: number) {
   const app = document.querySelector(".app") as HTMLElement | null;
@@ -163,12 +166,10 @@ export function RightRail({
   const [queueTracks, setQueueTracks] = useState<QueueItem[]>([]);
   /** UP_NEXT_LIMIT を超えて表示していない後続曲の数。 */
   const [queueMore, setQueueMore] = useState(0);
-  const dragIdx = useRef<number | null>(null);
-  const [overIdx, setOverIdx] = useState<number | null>(null);
+  // Crate の並べ替えのプレビュー (ドラッグ中は表示だけ動かし、ドロップで 1 回 reorderCrate)。
+  const [cratePreview, setCratePreview] = useState<{ from: number; to: number } | null>(null);
   const [crateExternalOver, setCrateExternalOver] = useState(false);
   const [prevRailTab, setPrevRailTab] = useState<RailTab | null>(null);
-  // Similar → Crate DnD 用。dragover では custom MIME が読めないブラウザ向けに ref も併用。
-  const similarDragTrackId = useRef<number | null>(null);
 
   // Save as Playlist のインライン入力用
   const [saveNameInput, setSaveNameInput] = useState<string | null>(null);
@@ -192,10 +193,10 @@ export function RightRail({
   // Up Next 配列の k 番目は orderIndex = startAt + k(取得時点のバックエンド並び)。
   // よって from = ドラッグ対象の「元の orderIndex」、
   //       to   = startAt + ドロップ後の配列インデックス、で一意に決まる。
-  const qDragIdx = useRef<number | null>(null); // ドラッグ対象の現在の配列インデックス
-  const qFromOrder = useRef<number | null>(null); // ドラッグ対象の元 orderIndex(固定)
-  const qStartAt = useRef<number>(0); // 取得時点の先頭 orderIndex(= startAt)
-  const [qOverIdx, setQOverIdx] = useState<number | null>(null);
+  // ドラッグ中の表示だけの並び (from = 掴んだ行の配列インデックス、to = いまの位置)。
+  const [queuePreview, setQueuePreview] = useState<{ from: number; to: number } | null>(null);
+  // ドロップで確定する移動 (Ended のあとで moveQueueItem を 1 回呼ぶ)。
+  const queueDropRef = useRef<{ from: number; to: number } | null>(null);
   // ポーリングによる再取得がドラッグ中のローカル並びを上書きしないよう抑止する。
   const draggingQueue = useRef(false);
 
@@ -601,64 +602,16 @@ export function RightRail({
     applyRailWidthCss(clamped);
   }, [setRightRailWidth]);
 
-  const isSimilarExternalDrag = (dt: DataTransfer) =>
-    similarDragTrackId.current != null ||
-    Array.from(dt.types as ArrayLike<string>).includes(SIMILAR_DRAG_MIME);
+  // ── 曲のドラッグ (OS のファイルドラッグ。docs/drag-out/design.md §6 / §7) ──
+  // Similar / Crate / Up Next の行も、外 (エクスプローラー / DJ ソフト) とアプリ内のドロップ先へ運べる。
+  const dragGesture = useTrackDragGesture();
+  const selfDrag = useSelfDragSession();
 
-  const onDragStart = (i: number, e: React.DragEvent) => {
-    dragIdx.current = i;
-    similarDragTrackId.current = null;
-    // Crate 並び替えと Similar からの外部 DnD を区別
-    e.dataTransfer.setData("application/x-crateforge-crate-reorder", String(i));
-    e.dataTransfer.effectAllowed = "move";
-  };
-  const onDragOver = (e: React.DragEvent, i: number) => {
-    e.preventDefault();
-    // 外部 (Similar) ドロップ中は並び替えしない
-    if (isSimilarExternalDrag(e.dataTransfer)) return;
-    const from = dragIdx.current;
-    if (from === null || from === i) return;
-    setOverIdx(i);
-    reorderCrate(from, i);
-    dragIdx.current = i;
-  };
-  const onDragEnd = () => {
-    dragIdx.current = null;
-    setOverIdx(null);
-  };
-
-  // Similar → Crate のドロップ
-  const onCrateListDragOver = useCallback((e: React.DragEvent) => {
-    if (
-      similarDragTrackId.current != null ||
-      Array.from(e.dataTransfer.types as ArrayLike<string>).includes(SIMILAR_DRAG_MIME)
-    ) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-      setCrateExternalOver(true);
-    }
-  }, []);
-
-  const onCrateListDragLeave = useCallback((e: React.DragEvent) => {
-    // 子要素への移動ではクリアしない
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    setCrateExternalOver(false);
-  }, []);
-
-  const onCrateListDrop = useCallback(
-    async (e: React.DragEvent) => {
-      setCrateExternalOver(false);
-      // 一覧からの複数選択ドロップもあるので、カンマ区切りの ID 列として読む。
-      const raw =
-        e.dataTransfer.getData(SIMILAR_DRAG_MIME) ||
-        (similarDragTrackId.current != null
-          ? String(similarDragTrackId.current)
-          : "");
-      similarDragTrackId.current = null;
-      if (!raw) return;
-      e.preventDefault();
+  /** trackId 列のうち Crate に無い曲を Crate に足す (Similar・一覧などからのドロップ)。 */
+  const addIdsToCrate = useCallback(
+    async (ids: readonly number[]) => {
       const inCrate = new Set(crate.map((c) => c.trackId));
-      const trackIds = parseTrackIds(raw).filter((id) => !inCrate.has(id));
+      const trackIds = ids.filter((id) => !inCrate.has(id));
       if (trackIds.length === 0) return;
       // まず similar ヒットや tracks から解決、足りない分だけ API で引く。
       const resolvedById = new Map<number, Track>();
@@ -685,6 +638,35 @@ export function RightRail({
     },
     [crate, similar, tracks, addTracksToCrate],
   );
+
+  // Crate: リスト全体 = 他所から運んだ曲の追加、行 = Crate 内の並べ替え (プレビュー + ドロップで確定。Esc で戻る)。
+  useSelfDropTarget(["crate", "crate-row"], {
+    accepts: (target, session) => acceptsDrop(target, { source: session.source, manualReorder: false }),
+    hover: (target, _el, _p, session) => {
+      if (target.kind === "crate") {
+        setCrateExternalOver(true);
+        return;
+      }
+      if (target.kind !== "crate-row" || session.sourceIndex == null) return;
+      const from = session.sourceIndex;
+      const to = target.index;
+      setCratePreview((cur) => (cur && cur.from === from && cur.to === to ? cur : { from, to }));
+    },
+    leave: () => setCrateExternalOver(false),
+    drop: (target, _el, _p, session) => {
+      setCrateExternalOver(false);
+      if (target.kind === "crate") {
+        void addIdsToCrate(session.trackIds);
+      } else if (target.kind === "crate-row" && session.sourceIndex != null) {
+        reorderCrate(session.sourceIndex, target.index);
+        setCratePreview(null);
+      }
+    },
+    end: () => {
+      setCrateExternalOver(false);
+      setCratePreview(null);
+    },
+  });
 
   // Save as Playlist ボタン → インライン入力を表示
   const handleSaveAsPlaylistOpen = useCallback(() => {
@@ -761,9 +743,14 @@ export function RightRail({
     pushToast,
   ]);
 
+  // Crate の並べ替えのドラッグ中は、表示だけ動かした並び。
+  const displayCrate = useMemo(
+    () => (cratePreview ? moveItem(crate, cratePreview.from, cratePreview.to) : crate),
+    [crate, cratePreview],
+  );
   const rowSections = useMemo(
-    () => buildRowSections(crate, crateSections),
-    [crate, crateSections],
+    () => buildRowSections(displayCrate, crateSections),
+    [displayCrate, crateSections],
   );
 
   const lintItems = useMemo(() => {
@@ -846,59 +833,57 @@ export function RightRail({
   );
 
   // ── Up Next のドラッグ並び替え ──
-  // ドラッグ中はローカルの並び(queueTracks)だけを動かし、drop 確定時に
-  // moveQueueItem(fromOrder, toOrder) を 1 回だけ呼ぶ(dragover ごとには呼ばない)。
-  const onQueueDragStart = useCallback(
-    (i: number) => {
-      qDragIdx.current = i;
-      qFromOrder.current = queueTracks[i]?.orderIndex ?? null;
-      // 取得時点では orderIndex が startAt から連番なので、先頭の orderIndex が startAt。
-      qStartAt.current = queueTracks[0]?.orderIndex ?? 0;
-      draggingQueue.current = true;
+  // ドラッグ中は表示の並びだけを動かし (取得結果で上書きしない)、ドロップしたら終了の後で
+  // moveQueueItem(fromOrder, toOrder) を 1 回だけ呼ぶ。Esc / 外へのドロップでは元に戻る。
+  //
+  // orderIndex は再生順(order)上の絶対位置で、move_order(from, to) は
+  // order.remove(from); order.insert(to, v) という絶対インデックスの配列ムーブ。
+  // Up Next 配列の k 番目は orderIndex = startAt + k(取得時点のバックエンド並び)。
+  useEffect(() => {
+    if (selfDrag?.source === "queue") draggingQueue.current = true;
+  }, [selfDrag]);
+
+  useSelfDropTarget("queue-row", {
+    accepts: (target, session) => acceptsDrop(target, { source: session.source, manualReorder: false }),
+    hover: (target, _el, _p, session) => {
+      if (target.kind !== "queue-row" || session.sourceIndex == null) return;
+      const from = session.sourceIndex;
+      const to = target.index;
+      setQueuePreview((cur) => (cur && cur.from === from && cur.to === to ? cur : { from, to }));
     },
-    [queueTracks],
-  );
-
-  const onQueueDragOver = useCallback((e: React.DragEvent, i: number) => {
-    e.preventDefault();
-    const from = qDragIdx.current;
-    if (from === null || from === i) return;
-    // ローカルの並びだけ動かす(invoke はしない)。
-    setQueueTracks((prev) => {
-      const next = [...prev];
-      const [m] = next.splice(from, 1);
-      next.splice(i, 0, m);
-      return next;
-    });
-    qDragIdx.current = i;
-    setQOverIdx(i);
-  }, []);
-
-  const onQueueDragEnd = useCallback(async () => {
-    const finalIdx = qDragIdx.current;
-    const fromOrder = qFromOrder.current;
-    const startAt = qStartAt.current;
-    qDragIdx.current = null;
-    qFromOrder.current = null;
-    setQOverIdx(null);
-    draggingQueue.current = false;
-    if (finalIdx === null || fromOrder === null) {
-      await loadQueue();
-      return;
-    }
-    // ドロップ後の配列位置 finalIdx に対応する絶対 orderIndex が移動先。
-    const toOrder = startAt + finalIdx;
-    if (toOrder !== fromOrder) {
-      try {
-        const ok = await playbackApi.moveQueueItem(fromOrder, toOrder);
-        if (!ok) console.warn("moveQueueItem rejected", fromOrder, toOrder);
-      } catch (err) {
-        console.error("Failed to move queue item:", err);
-      }
-    }
-    // 成功・失敗どちらでもバックエンドの正の並びへ整合させる(false 時の取り直し含む)。
-    await loadQueue();
-  }, [loadQueue]);
+    drop: (target, _el, _p, session) => {
+      if (target.kind !== "queue-row" || session.sourceIndex == null) return;
+      queueDropRef.current = { from: session.sourceIndex, to: target.index };
+    },
+    end: (session) => {
+      if (session.source !== "queue") return;
+      const moved = queueDropRef.current;
+      queueDropRef.current = null;
+      draggingQueue.current = false;
+      setQueuePreview(null);
+      void (async () => {
+        if (moved && moved.from !== moved.to) {
+          const fromOrder = queueTracks[moved.from]?.orderIndex;
+          const startAt = queueTracks[0]?.orderIndex ?? 0;
+          if (fromOrder != null) {
+            // 取り直すまでの間も、ドロップした並びを見せておく。
+            setQueueTracks((prev) => moveItem(prev, moved.from, moved.to));
+            try {
+              const ok = await playbackApi.moveQueueItem(fromOrder, startAt + moved.to);
+              if (!ok) console.warn("moveQueueItem rejected", fromOrder, startAt + moved.to);
+            } catch (err) {
+              console.error("Failed to move queue item:", err);
+            }
+          }
+        }
+        // 成功・失敗どちらでもバックエンドの正の並びへ整合させる。
+        await loadQueue();
+      })();
+    },
+  });
+  const displayQueue = queuePreview
+    ? moveItem(queueTracks, queuePreview.from, queuePreview.to)
+    : queueTracks;
 
   // Similar の曲をダブルクリック: プレビュー再生 (stats を汚さない)。
   // 通常再生が必要な場合は Enter やリスト側の再生を使う。
@@ -1006,20 +991,6 @@ export function RightRail({
     }
     lastEffectiveBaseRef.current = playback.currentTrackId;
   }, [setSimilarBase, similarBaseTrackId, playback.currentTrackId]);
-
-  const onSimilarDragStart = useCallback(
-    (e: React.DragEvent, trackId: number) => {
-      similarDragTrackId.current = trackId;
-      e.dataTransfer.setData(SIMILAR_DRAG_MIME, String(trackId));
-      e.dataTransfer.effectAllowed = "copy";
-    },
-    [],
-  );
-
-  const onSimilarDragEnd = useCallback(() => {
-    similarDragTrackId.current = null;
-    setCrateExternalOver(false);
-  }, []);
 
   const crateRowFindSimilar = useCallback(
     (trackId: number) => {
@@ -1222,9 +1193,8 @@ export function RightRail({
           (crateExternalOver ? " cb-cratelist-drop" : "") +
           (compact ? " cb-cratelist-compact" : "")
         }
-        onDragOver={onCrateListDragOver}
-        onDragLeave={onCrateListDragLeave}
-        onDrop={onCrateListDrop}
+        data-drop-kind="crate"
+        data-drag-autoscroll=""
         onClick={() => setSectionMenuTrackId(null)}
       >
         {crate.length === 0 ? (
@@ -1232,7 +1202,7 @@ export function RightRail({
             曲リストやカバーの「＋」で Crate に追加。一覧や「似た曲」からドラッグでも追加できます。
           </div>
         ) : (
-          crate.map((t, i) => {
+          displayCrate.map((t, i) => {
             const a = analysisByTrack.get(t.trackId);
             const keyLabel = formatKey(effectiveKeyCamelot(t, a), keyNotation);
             const rowSec = rowSections[i];
@@ -1245,17 +1215,19 @@ export function RightRail({
                 key={t.trackId}
                 className={
                   "cb-cnode" +
-                  (overIdx === i ? " dragover" : "") +
+                  (cratePreview?.to === i ? " dragover" : "") +
                   (playback.currentTrackId === t.trackId ? " playing" : "") +
                   (rowSec?.colorIdx >= 0
                     ? ` cb-cnode-sec cb-cnode-sec-${rowSec.colorIdx}`
                     : "") +
                   (rowSec?.isStart ? " cb-cnode-sec-start" : "")
                 }
-                draggable
-                onDragStart={(e) => onDragStart(i, e)}
-                onDragOver={(e) => onDragOver(e, i)}
-                onDragEnd={onDragEnd}
+                data-drop-kind="crate-row"
+                data-index={i}
+                onPointerDown={(e) =>
+                  dragGesture(e, { source: "crate", sourceIndex: i, resolveIds: () => [t.trackId] })
+                }
+                onDragStart={preventNativeDrag}
                 onDoubleClick={() => playFromCrate(t)}
               >
                 <span className="cb-cgrip">
@@ -1794,11 +1766,12 @@ export function RightRail({
               <div
                 key={t.trackId}
                 className="cb-cnode"
-                draggable
-                onDragStart={(e) => onSimilarDragStart(e, t.trackId)}
-                onDragEnd={onSimilarDragEnd}
+                onPointerDown={(e) =>
+                  dragGesture(e, { source: "similar", resolveIds: () => [t.trackId] })
+                }
+                onDragStart={preventNativeDrag}
                 onDoubleClick={() => playSingle(t)}
-                title="ドラッグでクレートへ / ダブルクリックでプレビュー"
+                title="ドラッグで Crate・プレイリスト・DJ ソフトへ / ダブルクリックでプレビュー"
               >
                 <Cover
                   seed={t.album}
@@ -2105,22 +2078,24 @@ export function RightRail({
         </div>
       )}
       {showNext && (
-        <div className="cb-cratelist">
+        <div className="cb-cratelist" data-drag-autoscroll="">
           {queueTracks.length === 0 && queueMore === 0 ? (
             <div className="cb-rail-empty">キューは空です。トラックをダブルクリックで再生開始。</div>
           ) : (
-            queueTracks.map(({ track: t, orderIndex }, i) => (
+            displayQueue.map(({ track: t, orderIndex }, i) => (
               <div
                 key={`${orderIndex}-${t.trackId}`}
                 className={
                   "cb-cnode cb-qrow" +
-                  (qOverIdx === i ? " dragover" : "") +
+                  (queuePreview?.to === i ? " dragover" : "") +
                   (!t.fileExists ? " missing" : "")
                 }
-                draggable
-                onDragStart={() => onQueueDragStart(i)}
-                onDragOver={(e) => onQueueDragOver(e, i)}
-                onDragEnd={onQueueDragEnd}
+                data-drop-kind="queue-row"
+                data-index={i}
+                onPointerDown={(e) =>
+                  dragGesture(e, { source: "queue", sourceIndex: i, resolveIds: () => [t.trackId] })
+                }
+                onDragStart={preventNativeDrag}
                 onDoubleClick={() => playFromQueue(orderIndex, t)}
                 title={t.fileExists ? "ダブルクリックで再生 / ドラッグで並べ替え" : "ファイルが見つかりません"}
               >

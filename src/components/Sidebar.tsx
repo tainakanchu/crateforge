@@ -6,7 +6,8 @@ import { DeletePlaylistDialog } from "./DeletePlaylistDialog";
 import { MenuButton, MenuPopup } from "./Menu";
 import type { MenuEntry } from "./Menu";
 import { command, commandShortcut } from "../commands/registry";
-import { getTrackIdsData, hasTrackIdsData } from "../lib/trackDrag";
+import { acceptsDrop } from "../lib/dragGeometry";
+import { useSelfDropTarget } from "../hooks/useSelfDrag";
 import appIcon from "../assets/app-icon.png";
 import type { Playlist, ViewMode } from "../types";
 import { listSetHistories } from "../lib/setHistoryStore";
@@ -405,53 +406,53 @@ export function Sidebar({
     [startRename, handleDuplicate, onEditSmart, onUsbExport, handleDelete],
   );
 
-  // === トラックのドロップ受け入れ (TrackTable / Similar からの D&D) ===
+  // === 曲のドロップ受け入れ (一覧 / 右ペインの行のドラッグ) ===
   // 受け取れるのは「通常プレイリスト」だけ。フォルダとスマートは条件で決まるので対象外。
-  // 表示中のプレイリスト自身も除く（並べ替えドラッグの取りこぼしで重複追加しないため）。
-  const canDropTracks = useCallback(
-    (pl: Playlist) =>
-      !pl.isFolder &&
-      !pl.isSmart &&
-      !(viewMode === "playlist" && pl.playlistId === selectedPlaylistId),
-    [viewMode, selectedPlaylistId],
-  );
-
-  const handleTracksDragOver = useCallback(
-    (e: React.DragEvent, pl: Playlist) => {
-      if (!canDropTracks(pl) || !hasTrackIdsData(e.dataTransfer)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-      setDropTargetId((cur) => (cur === pl.playlistId ? cur : pl.playlistId));
+  // 表示中のプレイリスト自身も除く (dragGeometry.acceptsDrop)。
+  // 曲のドラッグのドロップ先 (docs/drag-out/design.md §7.3)。判定は行の data-drop-kind="playlist"。
+  const playlistsRef = useRef(playlists);
+  playlistsRef.current = playlists;
+  useSelfDropTarget("playlist", {
+    accepts: (target, session) =>
+      acceptsDrop(target, {
+        source: session.source,
+        manualReorder: false,
+        playlist: (id) => {
+          const pl = playlistsRef.current.find((p) => p.playlistId === id);
+          return pl
+            ? {
+                isFolder: pl.isFolder,
+                isSmart: pl.isSmart,
+                // 表示中のプレイリスト自身は受けない (並べ替えのドラッグの取りこぼしで重複追加しないため)。
+                isViewing: viewMode === "playlist" && pl.playlistId === selectedPlaylistId,
+              }
+            : undefined;
+        },
+      }),
+    hover: (target) => {
+      if (target.kind !== "playlist") return;
+      setDropTargetId((cur) => (cur === target.playlistId ? cur : target.playlistId));
     },
-    [canDropTracks],
-  );
-
-  const handleTracksDragLeave = useCallback((e: React.DragEvent, pl: Playlist) => {
-    // 子要素へ移っただけならハイライトを消さない。
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    // 隣の行へ移ったときは、そちらの dragover が既に立てた印を消さない。
-    setDropTargetId((cur) => (cur === pl.playlistId ? null : cur));
-  }, []);
-
-  const handleTracksDrop = useCallback(
-    async (e: React.DragEvent, pl: Playlist) => {
-      if (!canDropTracks(pl) || !hasTrackIdsData(e.dataTransfer)) return;
-      e.preventDefault();
-      e.stopPropagation();
+    leave: () => setDropTargetId(null),
+    end: () => setDropTargetId(null),
+    drop: (target, _el, _p, session) => {
       setDropTargetId(null);
-      const ids = getTrackIdsData(e.dataTransfer);
-      if (ids.length === 0) return;
-      try {
-        const added = await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
-        pushRecentPlaylist(pl.playlistId);
-        onPlaylistsChanged();
-        pushToast("success", `「${pl.name}」に ${added} 曲を追加しました`);
-      } catch (err) {
-        pushToast("error", `追加に失敗しました: ${err}`);
-      }
+      if (target.kind !== "playlist") return;
+      const pl = playlistsRef.current.find((p) => p.playlistId === target.playlistId);
+      const ids = session.trackIds;
+      if (!pl || ids.length === 0) return;
+      void (async () => {
+        try {
+          const added = await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
+          pushRecentPlaylist(pl.playlistId);
+          onPlaylistsChanged();
+          pushToast("success", `「${pl.name}」に ${added} 曲を追加しました`);
+        } catch (err) {
+          pushToast("error", `追加に失敗しました: ${err}`);
+        }
+      })();
     },
-    [canDropTracks, onPlaylistsChanged, pushRecentPlaylist, pushToast],
-  );
+  });
 
   const rootPlaylists = playlists.filter((p) => !p.parentPersistentId);
   const childrenOf = (parentId: string | null) =>
@@ -473,9 +474,8 @@ export function Sidebar({
             (dropTargetId === pl.playlistId ? " dragover" : "")
           }
           style={{ paddingLeft: `${15 + depth * 14}px` }}
-          onDragOver={(e) => handleTracksDragOver(e, pl)}
-          onDragLeave={(e) => handleTracksDragLeave(e, pl)}
-          onDrop={(e) => handleTracksDrop(e, pl)}
+          data-drop-kind="playlist"
+          data-playlist-id={pl.playlistId}
           onClick={() =>
             pl.isFolder ? toggleFolder(pl.playlistId) : handlePlaylistClick(pl)
           }

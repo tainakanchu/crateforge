@@ -170,66 +170,37 @@ export function usePlaylistReorder({
     return () => window.removeEventListener("beforeunload", flush);
   }, [flush]);
 
-  // === 行のドラッグ ===
-  // ドラッグ中の状態は ref で持ち、再描画は「挿入線の位置が変わったとき」だけに絞る。
-  const dragIdsRef = useRef<number[] | null>(null);
+  // === 行のドラッグ (曲のドラッグのドロップ先。docs/drag-out/design.md §7.3) ===
+  // 挿入位置は ref で持ち、再描画は「挿入線の位置が変わったとき」だけに絞る。
   const dropIndexRef = useRef<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  const [draggingIds, setDraggingIds] = useState<Set<number> | null>(null);
 
-  /** ドラッグ開始: 運ぶ曲を覚える (並べ替えできない一覧でも、他所へ渡すドラッグの表示に使う)。 */
-  const beginDrag = useCallback((ids: number[]) => {
-    dragIdsRef.current = ids;
-    setDraggingIds(new Set(ids));
+  /** ホバー中の挿入位置 (行番号。その行の手前。曲数なら末尾)。null で挿入線を消す。 */
+  const hoverAt = useCallback((at: number | null) => {
+    if (dropIndexRef.current !== at) {
+      dropIndexRef.current = at;
+      setDropIndex(at);
+    }
   }, []);
 
-  const endDrag = useCallback(() => {
-    dragIdsRef.current = null;
-    dropIndexRef.current = null;
-    setDropIndex(null);
-    setDraggingIds(null);
-  }, []);
-
-  const dragOver = useCallback(
-    (e: React.DragEvent, index: number) => {
-      // 自前の行ドラッグのみ受ける (ファイル取り込み等は DropImportOverlay に任せる)。
-      if (!enabled || !dragIdsRef.current) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      const r = e.currentTarget.getBoundingClientRect();
-      const at = e.clientY < r.top + r.height / 2 ? index : index + 1;
-      if (dropIndexRef.current !== at) {
-        dropIndexRef.current = at;
-        setDropIndex(at);
-      }
-    },
-    [enabled],
-  );
-
-  const drop = useCallback(
-    (e: React.DragEvent) => {
-      if (!enabled) return;
-      const ids = dragIdsRef.current;
+  /** いまの挿入位置へ ids を動かす (挿入線が無ければ何もしない)。 */
+  const dropAt = useCallback(
+    (ids: readonly number[]) => {
       const at = dropIndexRef.current;
-      endDrag();
-      if (!ids || at === null) return;
-      e.preventDefault();
-      e.stopPropagation();
+      hoverAt(null);
+      if (!enabled || at === null || ids.length === 0) return;
       void move(ids, () => at);
     },
-    [enabled, endDrag, move],
+    [enabled, hoverAt, move],
   );
 
   return {
     enabled,
     moveBy,
-    beginDrag,
-    endDrag,
-    dragOver,
-    drop,
+    hoverAt,
+    dropAt,
     /** 挿入線の位置 (行番号。その行の手前。曲数なら末尾)。ドラッグしていなければ null。 */
     dropIndex: enabled ? dropIndex : null,
-    draggingIds,
   };
 }
 

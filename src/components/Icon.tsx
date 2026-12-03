@@ -155,7 +155,12 @@ export function Stars({
     />
   );
   return (
-    <span className="cb-stars" style={{ display: "inline-flex", gap: 1 }}>
+    // 押せる星の上からは曲の行のドラッグを始めない (data-no-track-drag。docs/drag-out/design.md §6.1)。
+    <span
+      className="cb-stars"
+      style={{ display: "inline-flex", gap: 1 }}
+      data-no-track-drag={onSet ? "" : undefined}
+    >
       {[1, 2, 3, 4, 5].map((n) => {
         // この星の塗り割合 (0 / 0.5 / 1)。
         const part = value >= n ? 1 : value >= n - 0.5 ? 0.5 : 0;

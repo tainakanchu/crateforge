@@ -5,6 +5,7 @@ import * as libraryApi from "../api/library";
 import { importWithDuplicateCheck, summarizeImport } from "../lib/importFlow";
 import { baseName, isZipPath, looksImportable } from "../lib/dropImport";
 import type { DropArtwork } from "../types";
+import { handleNativeDragEvent, setExternalEnterHandler } from "../lib/selfDragController";
 
 /**
  * Tauri ネイティブの drag-drop イベントを購読し、ドロップされたオーディオファイル /
@@ -20,6 +21,9 @@ import type { DropArtwork } from "../types";
  * キャンセル後に消す)。展開できなかった zip はエラートーストを出し、残りは取り込む。
  * 取り込み後、zip 内のジャケット画像をアートワークの無い取り込み曲に埋め込む。
  *
+ * Tauri の drag-drop イベントの購読はアプリでこの 1 つだけ。アプリ自身の曲のドラッグ (自己ドラッグ。
+ * docs/drag-out/design.md §7.2) の間は `handleNativeDragEvent` に回し、取り込みもオーバーレイもしない。
+ *
  * @param onImported - 取り込み成功後に呼ぶコールバック（ライブラリ再読込用）
  * @returns isDragOver - ウィンドウ上にファイルがドラッグ中かどうか
  */
@@ -32,9 +36,16 @@ export function useFileDropImport(onImported: () => void): boolean {
   useEffect(() => {
     let unlistenFn: (() => void) | null = null;
 
+    // 見張りで自己ドラッグのセッションを捨てたとき、直前の enter を外部のドラッグとして扱う。
+    setExternalEnterHandler((paths) => {
+      if (paths.some(looksImportable)) setIsDragOver(true);
+    });
+
     (async () => {
       const webview = getCurrentWebview();
       unlistenFn = await webview.onDragDropEvent(async (event) => {
+        // 自己ドラッグ (アプリの曲の OS ドラッグ) ならアプリ内のドロップ先へ。取り込まない。
+        if (handleNativeDragEvent(event.payload)) return;
         const { type } = event.payload;
 
         if (type === "enter") {
@@ -126,6 +137,7 @@ export function useFileDropImport(onImported: () => void): boolean {
     return () => {
       // useEffect クリーンアップ時に必ず unlisten してリークを防ぐ。
       if (unlistenFn) unlistenFn();
+      setExternalEnterHandler(null);
     };
   }, [onImported, pushToast, dismissToast, bumpArtworkEpoch]);
 
