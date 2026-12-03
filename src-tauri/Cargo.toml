@@ -117,6 +117,54 @@ discid = "0.6"
 # 従来どおり既定機能 (bzip2 / zstd / aes など) も有効にしておく。
 [target.'cfg(target_os = "windows")'.dependencies]
 zip = "9"
+# 曲のドラッグアウト (src/drag_out/windows.rs): OLE のドラッグ元。tao / wry と同じ windows 0.61 (Cargo.lock)。
+windows-core = "0.61"
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_SystemServices",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# === macOS: 曲のドラッグアウト (src/drag_out/macos.rs)。tauri / wry と同じ版 (Cargo.lock) ===
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSData",
+  "NSGeometry",
+  "NSObject",
+  "NSString",
+  "NSURL",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSDragging",
+  "NSDraggingItem",
+  "NSDraggingSession",
+  "NSEvent",
+  "NSGraphicsContext",
+  "NSImage",
+  "NSPasteboard",
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+] }
+
+# === Linux: 曲のドラッグアウト (src/drag_out/gtk.rs)。tauri / wry と同じ gtk 0.18 (Cargo.lock) ===
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+gtk = "0.18"
 
 # === Windows 以外: rbx-cli (USB 書き出しエンジン) の Release アセット (tar.gz) の展開用 ===
 # Windows のアセットは zip なので上の `zip` を使う。

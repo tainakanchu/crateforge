@@ -8,6 +8,7 @@ mod commands;
 mod converter;
 mod db;
 mod devices;
+mod drag_out;
 mod ffmpeg;
 mod fonts;
 mod importer;
@@ -172,6 +173,13 @@ pub fn run() {
                 logging::install(&dir);
             }
 
+            // 曲のドラッグアウト (Windows): DoDragDrop を tao のハンドラの外で呼ぶための
+            // メッセージ専用ウィンドウを UI スレッドに作る (docs/drag-out/design.md §3.3)。
+            #[cfg(target_os = "windows")]
+            if let Err(e) = drag_out::windows::init_on_main_thread() {
+                logging::write_line("warn", &format!("drag-out: message window: {e}"));
+            }
+
             // artwork:// サムネイルのディスクキャッシュを容量上限まで掃除する。
             // バックグラウンドスレッドで少し待ってから走るので起動はブロックしない。
             if let Ok(dir) = app.path().app_cache_dir() {
@@ -278,6 +286,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // 曲のドラッグアウト (OS のファイルドラッグ)
+            commands::drag_out::start_track_drag,
+            commands::drag_out::is_drag_active,
             // library
             commands::library::import_library,
             commands::library::export_library,

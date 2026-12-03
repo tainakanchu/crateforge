@@ -1501,6 +1501,39 @@ impl Database {
         rows.collect()
     }
 
+    /// 曲のドラッグアウト用 (docs/drag-out/design.md §5): trackId 列を **引数の順** に
+    /// `(track_id, location_path, file_exists)` で 1 回のクエリで読み、`f` が `false` を返したらそこで読むのをやめる
+    /// (外へ運ぶファイルが上限に達したら、残りの行は読まない)。DB に無い ID は `location_path = None` で渡す。
+    /// 戻り値は `f` が `true` を返した (受け付けた) 行数。ファイルにはアクセスしない。
+    pub fn for_each_drag_location(
+        &self,
+        track_ids: &[i64],
+        mut f: impl FnMut(i64, Option<String>, Option<bool>) -> bool,
+    ) -> Result<usize> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let json = serde_json::to_string(track_ids)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT j.value, t.location_path, t.file_exists
+             FROM json_each(?1) AS j LEFT JOIN tracks t ON t.track_id = j.value
+             ORDER BY j.key",
+        )?;
+        let mut rows = stmt.query(params![json])?;
+        let mut n = 0usize;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let path: Option<String> = r.get(1)?;
+            let exists = r.get::<_, Option<i64>>(2)?.map(|v| v != 0);
+            if !f(id, path, exists) {
+                break;
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// 指定した persistent_id 群を、入力順を保って Track へ解決する。
     /// 見つからない ID はスキップする。テーブルは小さいため prepared statement を再利用する。
     pub fn get_tracks_by_persistent_ids(&self, persistent_ids: &[String]) -> Result<Vec<Track>> {

@@ -1019,10 +1019,14 @@ dependencies = [
  "futures-util",
  "gethostname 0.4.3",
  "getrandom 0.2.17",
+ "gtk",
  "image",
  "local-ip-address",
  "lofty",
  "mdns-sd",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "percent-encoding",
  "qrcode",
  "quick-xml 0.41.0",
@@ -1058,6 +1062,8 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "url",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
  "zip",
 ]
 

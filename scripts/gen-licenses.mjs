@@ -190,6 +190,24 @@ function libdiscidEntry() {
   };
 }
 
+/// src-tauri/src/drag_out/ に取り込んだ `drag` クレート (CrabNebula) のコード。依存グラフに現れないので手動で載せる。
+function dragEntry() {
+  const dir = join(ROOT, "third_party", "drag");
+  const mit = readFileSync(join(dir, "LICENSE_MIT"), "utf8").trim();
+  const apache = readFileSync(join(dir, "LICENSE_APACHE-2.0"), "utf8").trim();
+  return {
+    name: "drag (CrabNebula, 取り込み)",
+    version: "2.1.1",
+    kind: "rust",
+    license: "Apache-2.0 OR MIT",
+    repository: "https://github.com/crabnebula-dev/drag-rs",
+    text:
+      "曲のドラッグアウト (src-tauri/src/drag_out/) は drag 2.1.1 の各 OS 実装を取り込んで改変したものです。\n" +
+      "Copyright 2023 CrabNebula Ltd.\n\n" +
+      `===== LICENSE_MIT =====\n${mit}\n\n===== LICENSE_APACHE-2.0 =====\n${apache}`,
+  };
+}
+
 // 実行時に外部取得する GPL コンポーネント（cargo/npm のグラフには現れない）。
 const RUNTIME_EXTRAS = [
   libdiscidEntry(),
@@ -231,7 +249,7 @@ function main() {
   const rust = rustDeps();
   const npm = npmDeps().filter((d) => d.name !== selfName);
 
-  const merged = [...RUNTIME_EXTRAS, ...npm, ...rust];
+  const merged = [...RUNTIME_EXTRAS, dragEntry(), ...npm, ...rust];
   const seen = new Set();
   const packages = [];
   for (const d of merged) {
