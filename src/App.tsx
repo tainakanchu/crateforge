@@ -56,7 +56,7 @@ import { createAutoExportScheduler, type AutoExportScheduler } from "./lib/autoE
 import type { ConvertMode, DiscToc, PlaybackState, RepeatMode, Track } from "./types";
 import { isTauri } from "./lib/env";
 import { createCoalescer } from "./lib/coalesce";
-import { startVisiblePoller } from "./lib/visiblePoller";
+import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 
 // 窓の幅がこれ未満なら右ペインを自動で畳む (最小 1024px でも曲名列が潰れないように)。
@@ -409,11 +409,11 @@ export default function App() {
   // ローカル操作 (PlayerBar / S・R キー) は backend 完了後にストアを更新するため、
   // 一過性の食い違いを掴まないよう「2 回続けて同じ値がストアと違う」ときだけ反映する。
   // 前回の要求が返る前の tick は飛ばし (バックエンドが詰まったときに要求を積み上げない)、
-  // ウィンドウ非表示中は止める。表示に戻ったら即座に 1 回取り直す (startVisiblePoller)。
-  // 再生 / 停止にかかわらず表示中は回し続ける (リモート操作の反映と逆同期がこれに依存する)。
+  // 表示に戻ったら即座に 1 回取り直す (startGuardedPoller)。
+  // 非表示中・停止中も止めない (最小化中のメディアキー → SMTC 反映、リモート操作の逆同期が依存する)。
   useEffect(() => {
     if (!isTauri) return;
-    return startVisiblePoller(async () => {
+    return startGuardedPoller(async () => {
       try {
         const state = await playbackApi.getPlaybackState();
         setPlayback(state);

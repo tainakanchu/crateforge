@@ -130,9 +130,13 @@ pub async fn seek(app: AppHandle, position_ms: u64) -> Result<(), String> {
 /// フロントが 250ms ごとにポーリングする。`AudioPlayer` のロックは出力の開き直し
 /// (スリープ復帰後の `replace_output`) や曲のオープン / シークで数秒握られることがあり、
 /// 同期コマンド (メインスレッド実行) のままだと WebView ごと固まるため async で実行する。
-#[tauri::command(async)]
-pub fn get_playback_state(app: AppHandle) -> Result<PlaybackState, String> {
-    Ok(coordinator(&app).get_state())
+/// ロック待ちで async ランタイムのワーカー (Cast の通信なども載っている) を塞がないよう、
+/// 本体はブロッキング用スレッドで実行する。
+#[tauri::command]
+pub async fn get_playback_state(app: AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || coordinator(&app).get_state())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // 読み取りのみ。ライブラリ変更のたびに呼ばれるのでメインスレッドで実行しない。
@@ -147,7 +151,9 @@ pub fn get_recent_tracks(app: AppHandle, limit: Option<i64>) -> Result<Vec<Track
 //
 // `AudioPlayer` のロックを取るコマンドはすべて `#[tauri::command(async)]` にする。
 // 同期コマンドはメインスレッドで実行されるので、ロック待ちが UI フリーズに直結する
-// (`get_playback_state` の説明を参照)。フロントは各呼び出しを await するので順序は変わらない。
+// (`get_playback_state` の説明を参照)。メインスレッドで直列化されなくなるが、
+// フロントはキュー操作を await してから次を呼ぶ。await せずに並べるのはマウント時の
+// 音量 / shuffle / repeat / ReplayGain の push (Promise.allSettled) だけで、これらは互いに独立。
 
 /// キュー (再生順 / 現在位置) が変わったことをフロントへ通知する Tauri イベント名。
 /// Up Next はこれと `playback-advanced` を購読して取り直す (1 秒ポーリングの代替)。
