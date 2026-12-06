@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **ライブラリのテキストスナップショット**: ライブラリの内容（曲・アルバム・プレイリスト・解析値・タグ）を、検索しやすいチャンク分割 JSON（`index.json` + `artists/<bb>/<アーティスト>.json` + `playlists/<フォルダ>/<名前>.json`）としてフォルダへ書き出せるようにした。設定 → ライブラリで有効にすると iTunes XML の自動エクスポート成功時に書き出す（30 分間隔でスロットル）ほか、「今すぐ書き出す」で手動実行できる。内容が同じならファイルを書き換えず、ファイルパスは含めない。同期方法に git を選ぶと、書き出し後にコミットし upstream があれば push する（GitHub の公開リポジトリには push しない）。プライベートリポジトリを clone したフォルダを指定すれば GitHub にバックアップできる。iTunes XML の自動エクスポートと library.db のバックアップは変更していない。 (#274)
+
+### English
+
+#### Desktop
+- **Library text snapshot**: the library's contents (tracks, albums, playlists, analysis values, tags) can be written to a folder as search-friendly chunked JSON (`index.json` + `artists/<bb>/<artist>.json` + `playlists/<folder>/<name>.json`). When enabled under Settings → Library it is written after each successful iTunes XML auto-export (throttled to every 30 minutes), and "Write now" runs it manually. Files whose content has not changed are not rewritten, and file paths are not included. With the git sync method the app commits after writing and pushes when the branch has an upstream (it never pushes to a public GitHub repository), so pointing it at a clone of a private repository backs the library up to GitHub. The iTunes XML auto-export and the library.db backup are unchanged. (#274)
+
 ## [v0.23.1] - 2026-11-23
 
 ### 日本語

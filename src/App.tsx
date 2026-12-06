@@ -786,6 +786,20 @@ export default function App() {
           console.error("auto-backup failed:", e);
         }
       }
+      // ライブラリのテキストスナップショット (#274)。30分未満の間隔ならバックエンド側で
+      // スキップされる。失敗してもエクスポート自体は成功扱い (終了時には走らせない:
+      // git push を待つと閉じるのが遅れるため)。
+      const { snapshotEnabled, snapshotPath, snapshotSync } = useStore.getState();
+      if (snapshotEnabled && snapshotPath) {
+        try {
+          await libraryApi.exportLibrarySnapshot(snapshotPath, snapshotSync, true);
+        } catch (e) {
+          console.error("library snapshot failed:", e);
+          useStore
+            .getState()
+            .pushToast("error", `ライブラリのスナップショットに失敗しました: ${e}`);
+        }
+      }
     } catch (e) {
       console.error("auto-export failed:", e);
       useStore.getState().pushToast("error", "ライブラリの自動保存に失敗しました");

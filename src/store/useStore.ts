@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { LOCAL_CAST_STATUS, type CastDevice, type CastStatus } from "../api/cast";
+import type { SnapshotSyncMode } from "../api/library";
 import { persist, createJSONStorage } from "zustand/middleware";
 import type {
   Track,
@@ -177,6 +178,10 @@ interface PersistedSettings {
   autoExportPath: string | null;
   // 自動エクスポート成功時に library.db もあわせてバックアップするか (#167)。既定 true。
   autoBackupEnabled: boolean;
+  // ライブラリのテキストスナップショット (#274)。自動エクスポート成功時に書き出す。
+  snapshotEnabled: boolean;
+  snapshotPath: string | null;
+  snapshotSync: SnapshotSyncMode;
   ripFormat: EncodeFormat;
   ripOutputDir: string | null;
   // 最後に使った CD ドライブ (例: "E:")。null なら自動検出に任せる。
@@ -393,6 +398,8 @@ interface AppState extends PersistedSettings {
   toggleFolder: (id: number) => void;
   setAutoExport: (enabled: boolean, path: string | null) => void;
   setAutoBackupEnabled: (enabled: boolean) => void;
+  setSnapshot: (enabled: boolean, path: string | null) => void;
+  setSnapshotSync: (sync: SnapshotSyncMode) => void;
   setRipSoundEnabled: (enabled: boolean) => void;
   setRipFormat: (f: EncodeFormat) => void;
   setRipOutputDir: (dir: string | null) => void;
@@ -721,6 +728,9 @@ export const useStore = create<AppState>()(
       autoExportEnabled: false,
       autoExportPath: null,
       autoBackupEnabled: true,
+      snapshotEnabled: false,
+      snapshotPath: null,
+      snapshotSync: "none",
       ripSoundEnabled: true,
       ripFormat: "alac",
       ripOutputDir: null,
@@ -1003,6 +1013,8 @@ export const useStore = create<AppState>()(
       setAutoExport: (autoExportEnabled, autoExportPath) =>
         set({ autoExportEnabled, autoExportPath }),
       setAutoBackupEnabled: (autoBackupEnabled) => set({ autoBackupEnabled }),
+      setSnapshot: (snapshotEnabled, snapshotPath) => set({ snapshotEnabled, snapshotPath }),
+      setSnapshotSync: (snapshotSync) => set({ snapshotSync }),
       setRipSoundEnabled: (ripSoundEnabled) => set({ ripSoundEnabled }),
       setRipFormat: (ripFormat) => set({ ripFormat }),
       setConvertOriginal: (convertOriginal) => set({ convertOriginal }),
@@ -1071,7 +1083,7 @@ export const useStore = create<AppState>()(
     {
       name: "itunes-viewer-settings",
       storage: createJSONStorage(() => localStorage),
-      version: 24,
+      version: 25,
       partialize: (state) =>
         ({
           fields: state.fields,
@@ -1094,6 +1106,9 @@ export const useStore = create<AppState>()(
           autoExportEnabled: state.autoExportEnabled,
           autoExportPath: state.autoExportPath,
           autoBackupEnabled: state.autoBackupEnabled,
+          snapshotEnabled: state.snapshotEnabled,
+          snapshotPath: state.snapshotPath,
+          snapshotSync: state.snapshotSync,
           ripFormat: state.ripFormat,
           ripOutputDir: state.ripOutputDir,
           ripDevice: state.ripDevice,
@@ -1307,6 +1322,13 @@ export const useStore = create<AppState>()(
           ) {
             p.fields = DEFAULT_FIELDS;
           }
+        }
+        // v25 (#274): ライブラリのテキストスナップショット。既定はオフ・出力先なし・同期なし。
+        if (version < 25 && persisted && typeof persisted === "object") {
+          const p = persisted as Record<string, unknown>;
+          if (typeof p.snapshotEnabled !== "boolean") p.snapshotEnabled = false;
+          if (typeof p.snapshotPath !== "string") p.snapshotPath = null;
+          if (p.snapshotSync !== "none" && p.snapshotSync !== "git") p.snapshotSync = "none";
         }
         return persisted as PersistedSettings;
       },

@@ -394,6 +394,38 @@ export async function vacuumLibrary(): Promise<void> {
   return invoke("vacuum_library");
 }
 
+// === ライブラリのテキストスナップショット (#274) ===
+
+/// スナップショット書き出し後の同期方法。"none" はフォルダへ書くだけ、
+/// "git" は書き出し後に commit し、upstream があれば push する。
+export type SnapshotSyncMode = "none" | "git";
+
+export interface SnapshotResult {
+  /// 自動実行で前回の試行 (失敗も含む) から30分未満だったため何もしなかった。
+  skipped: boolean;
+  filesWritten: number;
+  filesDeleted: number;
+  filesUnchanged: number;
+  tracks: number;
+  artists: number;
+  playlists: number;
+  /// コミットした場合の短縮ハッシュ。
+  committed: string | null;
+  pushed: boolean;
+  /// GitHub リポジトリの公開範囲 (gh で判定できたときだけ。例 "PRIVATE")。
+  visibility: string | null;
+}
+
+/// ライブラリをチャンク分割 JSON として `root` へ書き出し、`sync` で同期する
+/// (docs/library-snapshot/design.md)。`auto` のときは前回の試行 (失敗も含む) から30分未満ならスキップする。
+export async function exportLibrarySnapshot(
+  root: string,
+  sync: SnapshotSyncMode,
+  auto: boolean,
+): Promise<SnapshotResult> {
+  return invoke("export_library_snapshot", { root, sync, auto });
+}
+
 /// 指定トラックをライブラリから削除する。実際に消えた曲数を返す。
 /// `deleteFiles` が true のときは実ファイルも削除するが、ゴミ箱へは送れないため
 /// ライブラリルート配下のファイルに限られる (ルート外が混ざると何も消さずに失敗する)。

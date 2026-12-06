@@ -89,6 +89,36 @@ Restoring replaces your library and cannot be undone (a confirmation dialog is s
 Some state — tokens, for instance — is only read at startup, so **you must restart the app after restoring**.
 :::
 
+## Library text snapshot
+
+You can write the library's contents (tracks, albums, playlists, analysis values, tags) to a folder as JSON files split for easy searching.
+The format is easy to read with `grep`, `jq` or an AI agent, and changes show up as small diffs. This is separate from the `library.db`
+backup and cannot be restored from (it is for reading the contents and following their history).
+
+Turn on **テキストスナップショット (Text snapshot)** under **Settings → ライブラリ (Library)** and pick an output folder;
+the snapshot is written whenever the iTunes-compatible XML [auto-export](../import/) succeeds (skipped if the last one was less than 30 minutes ago).
+**今すぐ書き出す (Write now)** writes it manually at any time.
+
+- The folder gets `index.json` (the catalogue), `README.md` (how to read it), `artists/` and `playlists/`.
+  The app manages the contents of `artists/` and `playlists/`, so files for things removed from the library are removed too. Other files are left alone.
+- File paths (which can include your user name) are not written.
+- Choose an empty folder or one used only for the snapshot. If the folder holds other JSON files (from another app, for example) you get an error and nothing is written.
+- With the sync method **なし (None)** the app only writes to the folder. Pick a OneDrive / Google Drive sync folder to get it into the cloud.
+
+### Saving to a private GitHub repository
+
+With the sync method **git**, the app commits the changes after writing and pushes if the branch has an upstream.
+
+1. Create a **private** repository on GitHub (for example `my-library-snapshot`).
+2. Clone it locally (for example `gh repo clone <you>/my-library-snapshot`). Pushing uses your git credentials,
+   so set them up with `gh auth setup-git` or similar (the app does not hold any token).
+3. Choose the cloned folder as the output folder and set the sync method to **git**.
+
+:::caution
+If the output folder is not a git repository you get an error (the app does not create repositories).
+When the `gh` command is available, the app checks the repository's visibility before pushing and **never pushes to a public repository**.
+:::
+
 ## Shortcuts (desktop)
 
 The Windows installer **does not create a desktop shortcut by default**.
