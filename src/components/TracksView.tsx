@@ -29,6 +29,8 @@ import * as trackActions from "../lib/trackActions";
 import { trackApi } from "../lib/trackActionsApi";
 import { AddGenreTagDialog } from "./AddGenreTagDialog";
 import { useTrackActionRunner } from "../hooks/useTrackActionRunner";
+import { copiedTitlesMessage, titlesClipboardText } from "../lib/inlineEdit";
+import { writeClipboardText } from "../lib/clipboard";
 
 interface CtxMenu {
   x: number;
@@ -404,6 +406,16 @@ export function TracksView({ onTracksChanged, onEditTrack, onConvert }: TracksVi
           revealPath={ctxTrack.fileExists ? ctxTrack.locationPath : null}
           relocateTrack={ctxTrack}
           deleteCount={1}
+          // カード表示にはインライン編集が無い (曲名の編集は List / Albums の曲一覧か Get Info で)。
+          onEditTitle={null}
+          onCopyTitle={() => {
+            const t = ctxTrack;
+            closeMenu();
+            void run("copyTitle", async () => {
+              await writeClipboardText(titlesClipboardText([t]));
+              pushToast("success", copiedTitlesMessage(1));
+            });
+          }}
           onClose={closeMenu}
           onPlay={() => { void playTrack(contextMenu.track, contextMenu.index); closeMenu(); }}
           onSetRating={handleSetRating}

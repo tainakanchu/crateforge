@@ -597,7 +597,8 @@ pub fn preview_delete_tracks(
 /// DB・ファイルの削除は [`crate::library::delete::remove_tracks`] (ファイルも消すのは
 /// `delete_files` が true のときだけ。ライブラリルート外のファイルが 1 件でもあれば何も消さない)。
 /// 削除した曲が再生中 / キューに積まれていれば、再生を止めキューから外す。
-#[tauri::command]
+/// DB・ファイル操作と AudioPlayer のロック待ちがあるので async (メインスレッド外) で実行する。
+#[tauri::command(async)]
 pub fn delete_tracks(
     app: AppHandle,
     track_ids: Vec<i64>,

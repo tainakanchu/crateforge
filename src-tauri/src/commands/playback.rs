@@ -126,9 +126,17 @@ pub async fn seek(app: AppHandle, position_ms: u64) -> Result<(), String> {
 }
 
 /// 有効な再生先の再生状態 (Cast 中は Cast の位置 / 再生中 / 音量)。
+///
+/// フロントが 250ms ごとにポーリングする。`AudioPlayer` のロックは出力の開き直し
+/// (スリープ復帰後の `replace_output`) や曲のオープン / シークで数秒握られることがあり、
+/// 同期コマンド (メインスレッド実行) のままだと WebView ごと固まるため async で実行する。
+/// ロック待ちで async ランタイムのワーカー (Cast の通信なども載っている) を塞がないよう、
+/// 本体はブロッキング用スレッドで実行する。
 #[tauri::command]
-pub fn get_playback_state(app: AppHandle) -> Result<PlaybackState, String> {
-    Ok(coordinator(&app).get_state())
+pub async fn get_playback_state(app: AppHandle) -> Result<PlaybackState, String> {
+    tauri::async_runtime::spawn_blocking(move || coordinator(&app).get_state())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // 読み取りのみ。ライブラリ変更のたびに呼ばれるのでメインスレッドで実行しない。
@@ -140,6 +148,12 @@ pub fn get_recent_tracks(app: AppHandle, limit: Option<i64>) -> Result<Vec<Track
 }
 
 // ===== Queue / next / prev / shuffle / repeat / volume =====
+//
+// `AudioPlayer` のロックを取るコマンドはすべて `#[tauri::command(async)]` にする。
+// 同期コマンドはメインスレッドで実行されるので、ロック待ちが UI フリーズに直結する
+// (`get_playback_state` の説明を参照)。メインスレッドで直列化されなくなるが、
+// フロントはキュー操作を await してから次を呼ぶ。await せずに並べるのはマウント時の
+// 音量 / shuffle / repeat / ReplayGain の push (Promise.allSettled) だけで、これらは互いに独立。
 
 /// キュー (再生順 / 現在位置) が変わったことをフロントへ通知する Tauri イベント名。
 /// Up Next はこれと `playback-advanced` を購読して取り直す (1 秒ポーリングの代替)。
@@ -152,7 +166,7 @@ pub(crate) fn emit_queue_changed(app: &AppHandle) {
     let _ = app.emit(QUEUE_CHANGED_EVENT, ());
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_queue(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -167,7 +181,7 @@ pub fn set_queue(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn enqueue_track(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -209,7 +223,7 @@ pub fn enqueue_tracks_next(
 }
 
 /// 「次に再生」: 現在再生中の曲の直後に track_id を割り込ませる。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn enqueue_track_next(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -225,7 +239,7 @@ pub fn enqueue_track_next(
 
 /// Up Next (再生順) 上の指定位置の曲をキューから取り除く。
 /// 再生中の曲 (現在位置) は取り除けず false を返す。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_queue_at(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -243,7 +257,7 @@ pub fn remove_queue_at(
 
 /// Up Next (再生順) 上の曲を並び替える。from・to とも現在位置より後ろのみ許可。
 /// 不可な場合は false を返す。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn move_queue_item(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -260,7 +274,7 @@ pub fn move_queue_item(
     Ok(moved)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_queue(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -409,7 +423,7 @@ pub async fn play_prev(app: AppHandle) -> Result<Option<i64>, String> {
     Ok(target)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_shuffle(
     app: AppHandle,
     player: tauri::State<'_, Mutex<AudioPlayer>>,
@@ -421,7 +435,7 @@ pub fn set_shuffle(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_repeat(
     player: tauri::State<'_, Mutex<AudioPlayer>>,
     mode: String,
@@ -442,7 +456,7 @@ pub async fn set_volume(app: AppHandle, volume: f32) -> Result<(), String> {
     Ok(coordinator(&app).set_volume(volume).await?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_replaygain(
     player: tauri::State<'_, Mutex<AudioPlayer>>,
     enabled: bool,

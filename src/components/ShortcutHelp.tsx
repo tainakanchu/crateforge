@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { command, commandKeys } from "../commands/registry";
+import { MENU_ACCELERATORS } from "../lib/contextMenuKeys";
 
 interface Shortcut {
   keys: string[];
@@ -10,7 +11,7 @@ interface Group {
   items: Shortcut[];
 }
 
-// 実装済みショートカットの一覧（App.tsx / TrackTable.tsx と対応）。
+// 実装済みショートカットの一覧（App.tsx / TrackTable.tsx / AlbumsView.tsx / TrackContextMenu.tsx と対応）。
 const GROUPS: Group[] = [
   {
     title: "再生",
@@ -69,6 +70,12 @@ const GROUPS: Group[] = [
       { keys: ["Shift", "↑"], label: "選択範囲を拡張 (↓ / PageUp / PageDown / Home / End も同じ)" },
       { keys: ["Ctrl", "A"], label: "すべて選択 (一覧の全曲)" },
       { keys: ["Ctrl", "I"], label: "選択した曲を編集" },
+      { keys: ["F2"], label: "カーソルの曲の曲名をその場で編集 (Enter で保存 / Esc で取り消し)" },
+      {
+        keys: ["Tab"],
+        label: "編集中: 保存して右の編集できる列へ (Shift+Tab で左へ。端の列では留まる)",
+      },
+      { keys: ["Ctrl", "C"], label: "選択した曲の曲名をコピー (表示順・改行区切り)" },
       { keys: ["Delete"], label: "選択した曲をライブラリから削除（確認あり）" },
       {
         keys: ["Alt", "↑"],
@@ -89,6 +96,25 @@ const GROUPS: Group[] = [
           "コンテキストメニューでレーティング設定（Shift+1〜5 で 0.5〜4.5、Rating 行で ←/→ は 0.5 星ずつ）",
       },
     ],
+  },
+  {
+    title: "Albums 表示",
+    items: [
+      { keys: ["←", "→", "↑", "↓"], label: "アルバムのカードを移動 (Home / End で先頭 / 末尾)" },
+      { keys: ["Enter"], label: "カード: 曲一覧の展開 / 閉じる・曲: その曲から再生" },
+      { keys: ["↓"], label: "展開中のカードの行から曲一覧へ (↑ ↓ で曲を選択、Shift で範囲)" },
+      { keys: ["Esc"], label: "曲一覧からカードへ戻る" },
+      { keys: ["Ctrl", "A"], label: "展開中のアルバムの全曲を選択 (曲一覧で)" },
+      { keys: ["F2"], label: "曲名をその場で編集 (曲一覧で)" },
+      { keys: ["Ctrl", "C"], label: "選択した曲の曲名をコピー (曲一覧で)" },
+      { keys: ["Delete"], label: "選択した曲をライブラリから削除 (曲一覧で・確認あり)" },
+      { keys: ["≣"], label: "コンテキストメニュー (曲 / カード)" },
+    ],
+  },
+  {
+    title: "コンテキストメニュー",
+    // キーと項目名は lib/contextMenuKeys.ts の表から (メニューの表示・キー操作と同じ定義)。
+    items: MENU_ACCELERATORS.map((a) => ({ keys: [a.hint], label: a.label })),
   },
   {
     title: "選曲ワークベンチ",

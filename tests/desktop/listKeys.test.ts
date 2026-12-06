@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
-import { isListKeyEvent } from "../../src/lib/listKeys.ts";
+import { isListKeyEvent, listShortcutOf } from "../../src/lib/listKeys.ts";
 import type { ListKeyContext } from "../../src/lib/listKeys.ts";
 
 const base: ListKeyContext = { targetTag: "BODY", targetEditable: false, modalOpen: false };
@@ -23,4 +23,23 @@ test("入力欄・セレクト・編集中の要素では扱わない (文字入
 test("モーダルが開いているときは扱わない", () => {
   assert.equal(on({ modalOpen: true }), false);
   assert.equal(on({ modalOpen: true, targetTag: "BUTTON" }), false);
+});
+
+test("編集系ショートカット: F2 は編集、Ctrl/Cmd+C はコピー (文字の選択中は通常のコピー)", () => {
+  const ev = (key: string, m: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
+    key,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...m,
+  });
+  assert.equal(listShortcutOf(ev("F2"), false), "edit");
+  assert.equal(listShortcutOf(ev("F2", { shiftKey: true }), false), null);
+  assert.equal(listShortcutOf(ev("c", { ctrlKey: true }), false), "copy");
+  assert.equal(listShortcutOf(ev("C", { metaKey: true }), false), "copy");
+  assert.equal(listShortcutOf(ev("c", { ctrlKey: true }), true), null);
+  // Ctrl+Shift+C は Crate に追加
+  assert.equal(listShortcutOf(ev("C", { ctrlKey: true, shiftKey: true }), false), null);
+  assert.equal(listShortcutOf(ev("c"), false), null);
 });

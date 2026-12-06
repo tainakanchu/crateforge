@@ -5,6 +5,7 @@ import * as libraryApi from "../api/library";
 import { useStore } from "../store/useStore";
 import { AUDIO_EXTENSIONS } from "../lib/audioExtensions";
 import { Icon, Stars } from "./Icon";
+import { menuAcceleratorOf, resolveMenuAccelerator } from "../lib/contextMenuKeys";
 import type { Playlist, Track } from "../types";
 
 interface TrackContextMenuProps {
@@ -31,6 +32,10 @@ interface TrackContextMenuProps {
   relocateTrack: Track | null;
   /** 「ライブラリから削除…」の対象曲数（選択件数。1 以上で項目を出す） */
   deleteCount: number;
+  /** 「曲名を編集」(単曲のときだけ渡す。null なら項目を出さない)。一覧の曲名セルをインライン編集する。 */
+  onEditTitle: (() => void) | null;
+  /** 「曲名をコピー」: 対象曲の曲名を改行区切りでクリップボードへ。 */
+  onCopyTitle: () => void;
   onClose: () => void;
   onPlay: () => void;
   onSetRating: (stars: number) => void;
@@ -123,6 +128,8 @@ export function TrackContextMenu({
   revealPath,
   relocateTrack,
   deleteCount,
+  onEditTitle,
+  onCopyTitle,
   onClose,
   onPlay,
   onSetRating,
@@ -166,6 +173,8 @@ export function TrackContextMenu({
   const navIds = useMemo(() => {
     // 「プレイリストに追加…」は Crate に追加の直下 (D5: 長いメニューの下に隠れないように)。
     const ids = ["play", "rating", "crate", "playlist", "playnext", "queue", "analyze", "similar", "convert", "convertReplace", "info"];
+    if (onEditTitle) ids.push("editTitle");
+    ids.push("copyTitle");
     // ファイルが無い曲では「表示」できないので、キーボード移動の対象からも外す。
     if (revealPath) ids.push("reveal");
     if (relocateTrack) ids.push("relocate");
@@ -175,7 +184,7 @@ export function TrackContextMenu({
     ids.push("addtag");
     for (const t of genreTags) ids.push(`tag:${t}`);
     return ids;
-  }, [revealPath, relocateTrack, showRemoveFromPlaylist, deleteCount, recentPlaylists, genreTags]);
+  }, [revealPath, relocateTrack, showRemoveFromPlaylist, deleteCount, recentPlaylists, genreTags, onEditTitle]);
 
   const idxOf = useCallback((id: string) => navIds.indexOf(id), [navIds]);
   const activeId = navIds[activeIndex] ?? navIds[0];
@@ -238,6 +247,8 @@ export function TrackContextMenu({
       if (id === "convert") return runAndClose(onConvert)();
       if (id === "convertReplace") return runAndClose(onConvertReplace)();
       if (id === "info") return runAndClose(onGetInfo)();
+      if (id === "editTitle") return onEditTitle ? runAndClose(onEditTitle)() : undefined;
+      if (id === "copyTitle") return runAndClose(onCopyTitle)();
       if (id === "remove") return runAndClose(onRemoveFromPlaylist)();
       if (id === "reveal") return runAndClose(onReveal)();
       if (id === "relocate") return runAndClose(onRelocate)();
@@ -251,7 +262,7 @@ export function TrackContextMenu({
         return runAndClose(() => onRemoveTag(id.slice(4)))();
       }
     },
-    [runAndClose, onPlay, onAddToCrate, onPlayNext, onEnqueue, onAnalyze, onFindSimilar, onConvert, onConvertReplace, onGetInfo, onRemoveFromPlaylist, onReveal, onRelocate, onDelete, onAddTag, onAddToPlaylist, onRemoveTag],
+    [runAndClose, onPlay, onAddToCrate, onPlayNext, onEnqueue, onAnalyze, onFindSimilar, onConvert, onConvertReplace, onGetInfo, onEditTitle, onCopyTitle, onRemoveFromPlaylist, onReveal, onRelocate, onDelete, onAddTag, onAddToPlaylist, onRemoveTag],
   );
 
   // フライアウトの位置を「プレイリストに追加…」項目の現在位置に合わせる。
@@ -362,7 +373,17 @@ export function TrackContextMenu({
           e.preventDefault();
           onClose();
           return;
-        default:
+        default: {
+          // アクセラレータキー (lib/contextMenuKeys.ts)。クリックと同じ動作 (メニューを閉じる)。
+          // 出ている項目のキーだけが効く。サブメニュー表示中は上で return 済み (文字は絞り込みへ)。
+          const accel = resolveMenuAccelerator(e, navIds);
+          if (accel) {
+            e.preventDefault();
+            setActiveIndex(idxOf(accel));
+            if (accel === "playlist") openSubmenu();
+            else activateId(accel);
+            return;
+          }
           if (/^[0-5]$/.test(e.key)) {
             e.preventDefault();
             applyRating(Number(e.key));
@@ -376,9 +397,10 @@ export function TrackContextMenu({
               onClose();
             }
           }
+        }
       }
     },
-    [submenuOpen, subNavIds, safeSub, navIds, activeId, ratingValue, runAndClose, onAddToPlaylist, closeSubmenu, openSubmenu, applyRating, activateId, onClose],
+    [submenuOpen, subNavIds, safeSub, navIds, idxOf, activeId, ratingValue, runAndClose, onAddToPlaylist, closeSubmenu, openSubmenu, applyRating, activateId, onClose],
   );
 
   // メニュー (とサブメニュー) の外を押したら閉じる。Esc はフォーカスがメニュー外に
@@ -474,6 +496,7 @@ export function TrackContextMenu({
 
       <div {...itemProps("play")} onClick={runAndClose(onPlay)}>
         <Icon name="play" size={14} /> 再生
+        <Accel id="play" />
       </div>
 
       {/* レーティング（A） */}
@@ -493,6 +516,7 @@ export function TrackContextMenu({
 
       <div {...itemProps("crate")} onClick={runAndClose(onAddToCrate)}>
         <Icon name="layers" size={14} /> Crate に追加
+        <Accel id="crate" />
       </div>
       {/* プレイリストへ追加（B：サブメニュー）。よく使うので Crate の直下に置く (D5)。 */}
       <div
@@ -505,33 +529,51 @@ export function TrackContextMenu({
       >
         <Icon name="folderPlus" size={14} />
         <span className="ell">プレイリストに追加…</span>
+        <Accel id="playlist" />
         <Icon name="chevronR" size={14} className="ctx-sub-caret" />
       </div>
       <div {...itemProps("playnext")} onClick={runAndClose(onPlayNext)}>
         <Icon name="next" size={14} /> 次に再生
+        <Accel id="playnext" />
       </div>
       <div {...itemProps("queue")} onClick={runAndClose(onEnqueue)}>
         <Icon name="queue" size={14} /> キューに追加
+        <Accel id="queue" />
       </div>
       <div {...itemProps("analyze")} onClick={runAndClose(onAnalyze)}>
         <Icon name="sliders" size={14} /> 解析 (BPM / Key / Energy)
+        <Accel id="analyze" />
       </div>
       <div {...itemProps("similar")} onClick={runAndClose(onFindSimilar)}>
         <Icon name="layers" size={14} /> 似た曲を探す
+        <Accel id="similar" />
       </div>
       <div {...itemProps("convert")} onClick={runAndClose(onConvert)}>
         <Icon name="settings" size={14} /> 形式を変換…
+        <Accel id="convert" />
       </div>
       <div {...itemProps("convertReplace")} onClick={runAndClose(onConvertReplace)}>
         <Icon name="settings" size={14} /> 変換して置き換え…
       </div>
       <div {...itemProps("info")} onClick={runAndClose(onGetInfo)}>
         <Icon name="info" size={14} /> 情報を見る / 編集
+        <Accel id="info" />
+      </div>
+      {onEditTitle && (
+        <div {...itemProps("editTitle")} onClick={runAndClose(onEditTitle)}>
+          <Icon name="edit" size={14} /> 曲名を編集
+          <Accel id="editTitle" />
+        </div>
+      )}
+      <div {...itemProps("copyTitle")} onClick={runAndClose(onCopyTitle)}>
+        <Icon name="copy" size={14} /> 曲名をコピー
+        <Accel id="copyTitle" />
       </div>
       {/* Finder / エクスプローラーで表示（単曲・ファイルがある場合のみ有効） */}
       {revealPath ? (
         <div {...itemProps("reveal")} onClick={runAndClose(onReveal)}>
           <Icon name="folderOpen" size={14} /> {REVEAL_LABEL}
+          <Accel id="reveal" />
         </div>
       ) : (
         <div className="context-menu-item disabled" title="ファイルが見つかりません">
@@ -556,6 +598,7 @@ export function TrackContextMenu({
       {showRemoveFromPlaylist && (
         <div {...itemProps("remove")} onClick={runAndClose(onRemoveFromPlaylist)}>
           <Icon name="minus" size={14} /> このプレイリストから外す
+          <Accel id="remove" />
         </div>
       )}
 
@@ -573,6 +616,7 @@ export function TrackContextMenu({
               ライブラリから削除…
               {deleteCount > 1 ? `（${deleteCount} 曲）` : ""}
             </span>
+            <Accel id="delete" />
           </div>
         </>
       )}
@@ -601,6 +645,7 @@ export function TrackContextMenu({
       <div className="context-menu-section">ジャンルタグ</div>
       <div {...itemProps("addtag")} onClick={runAndClose(onAddTag)}>
         <Icon name="plus" size={14} /> タグを追加…
+        <Accel id="addtag" />
       </div>
       {genreTags.map((tag) => (
         <div
@@ -663,4 +708,14 @@ export function TrackContextMenu({
         )}
     </div>
   );
+}
+
+/** 項目の右端に出すアクセラレータキーの表記 (lib/contextMenuKeys.ts の表から)。 */
+function Accel({ id }: { id: string }) {
+  const a = menuAcceleratorOf(id);
+  return a ? (
+    <span className="ctx-accel" aria-hidden>
+      {a.hint}
+    </span>
+  ) : null;
 }

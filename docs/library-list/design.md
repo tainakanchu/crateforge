@@ -192,6 +192,9 @@ data_version は変わらないので、**書き込みの直後でも覚えた�
   `useKeyedCache` + `src/lib/keyedCache.ts` (展開行の遅延取得キャッシュ。一覧が切り替わったら捨て、
   ライブラリが変わったら「次に使うとき取り直す」。切り替え前に始めた取得の結果は覚えない。
   `tests/desktop/keyedCache.test.ts`)。
+- AlbumsView のキーボード操作 (カードのフォーカス移動・展開した曲一覧への出入り) は
+  `src/lib/albumGridKeys.ts` (`tests/desktop/albumGridKeys.test.ts`)。カードの仮想行は `gridLayout().rowOfItem`。
+  受ける条件は曲の一覧と同じ `isListKeyEvent` (仕様は `docs/ui-spec.md` 3.10)。
 - 未取得の行・カードは同じ高さのプレースホルダ (`.cb-row.ph` / `PlaceholderCard`)。カード下のラベル行は
   CSS で高さを固定し、行の高さの見積もりと実測を一致させる (スクロール範囲が実測で伸び縮みしない)。
 - ストアの `tracks` は **メモリ上の一覧 (Inbox / 最近再生した曲) 専用**。ライブラリ・プレイリスト・

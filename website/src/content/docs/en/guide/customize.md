@@ -22,7 +22,7 @@ You can fine-tune the track table and the right rail to match how you work. Sett
 
 - **Row height** — adjust within 32–64px with a slider.
 - **Artwork (cover) size** — choose from none / small (20px) / medium (28px).
-- **List / Albums / Tracks view** — switch with the segment in the toolbar. Albums groups the same album into a single card, and clicking it expands the in-album track list in place. Tracks is an art wall with one card per track.
+- **List / Albums / Tracks view** — switch with the segment in the toolbar. Albums groups the same album into a single card, and clicking it expands the in-album track list in place (also keyboard-operable; see "Albums view" below). Tracks is an art wall with one card per track.
 - **Show / hide the right rail** — hide it with a toggle (drag its left edge to resize, double-click to reset to the default).
   When the window is narrower than 1200px the right rail collapses automatically and comes back when you widen it (you can still open it with the toggle).
 
@@ -171,6 +171,44 @@ Press `?` (or the `?` button at the bottom of the sidebar) to show the shortcut 
 | `Alt` + `↓` | Move the selected tracks down one (while a playlist is shown in Playlist Order) |
 | Drag and drop | Drag rows: reorder within a playlist / add to a sidebar playlist or the Crate |
 | `≣` (application key) | Context menu (shown relative to the focused row) |
+| `F2` | Edit the title of the cursor track in place (`Enter` saves / `Esc` cancels / clicking elsewhere saves) |
+| `Tab` / `Shift` + `Tab` | While editing: save and move to the next / previous editable column in the row (stays at the last one) |
+| `Ctrl` + `C` | Copy the titles of the selected tracks (list order, one per line; normal copy when text is selected) |
+
+**Columns you can edit in place** are title, artist, album, album artist, year, track number and BPM (only the visible ones;
+rating, genre, time, plays, dates etc. are skipped by `Tab`). You can also start from right-click → "曲名を編集" (Edit title, single track).
+Saving writes both the library and the audio file's tags, the same as Get Info. Nothing is saved when the value is unchanged or the
+title is left empty. Year, track number and BPM take whole numbers (empty clears them).
+
+### Albums view
+
+| Key | Action |
+|---|---|
+| `←` / `→` / `↑` / `↓` | Move between album cards (`Home` / `End` for the first / last) |
+| `Enter` | Card: expand / collapse its track list. Track: play from that track |
+| `↓` (on the row of the expanded card) | Enter the track list. `↑` / `↓` select a track, `Shift` extends the range |
+| `Esc` | Return from the track list to the card (`↑` on the first track too) |
+| `Ctrl` + `A` | Select every track of the expanded album (in the track list) |
+| `F2` | Edit the title in place (in the track list) |
+| `Ctrl` + `C` | Copy the titles of the selected tracks (in the track list) |
+| `Delete` | Delete the selected tracks from the library (in the track list; asks first) |
+| `≣` (application key) | Context menu (track / card) |
+
+### Context menu
+
+While the right-click menu is open, press the key shown at the right of an item to run it (case-insensitive).
+`0`–`5` (`Shift` + `1`–`5` for half stars) still set the rating.
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| `P` | Play | `I` | Get Info / Edit |
+| `C` | Add to Crate | `E` | Edit title |
+| `L` | Add to playlist… (submenu) | `Y` | Copy title |
+| `N` | Play next | `F` | Show in Finder / Explorer / file manager |
+| `Q` | Add to queue | `R` | Remove from this playlist (while a playlist is shown) |
+| `A` | Analyze | `Delete` | Delete from library… |
+| `S` | Find similar | `T` | Add genre tag… |
+| `V` | Convert format… | | |
 
 ### Curation workbench (right rail)
 
