@@ -10,7 +10,8 @@ use crate::commands::library::open_db;
 use crate::library_snapshot::{self, SnapshotResult, SnapshotSync};
 
 /// ライブラリのスナップショットを `root` へ書き出し、`sync` ("none" | "git") で同期する。
-/// `auto` のときは前回成功から 30 分未満ならスキップして `skipped: true` を返す。
+/// `auto` のときは前回の試行 (失敗も含む) から 30 分未満、または別の書き出しの実行中ならスキップして
+/// `skipped: true` を返す。
 #[tauri::command(async)]
 pub fn export_library_snapshot(
     app: AppHandle,

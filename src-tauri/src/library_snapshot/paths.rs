@@ -37,7 +37,15 @@ pub fn sanitize_name(name: &str) -> String {
         return "_".to_string();
     }
     if is_windows_reserved(&out) {
-        out.push('_');
+        // 予約名はステム (最初のドットより前) で判定されるので、ステムの直後に `_` を入れる
+        // (`CON` → `CON_`、`Aux.Mix` → `Aux_.Mix`)。
+        let stem_end = out.find('.').unwrap_or(out.len());
+        let stem_end = out[..stem_end].trim_end().len();
+        out.insert(stem_end, '_');
+        if out.len() > MAX_NAME_BYTES {
+            // 1 バイト増えて上限を超えたら末尾を詰める (ステムは 4 文字以下なので壊れない)。
+            out = truncate_utf8(&out, MAX_NAME_BYTES);
+        }
     }
     out
 }
@@ -112,7 +120,9 @@ mod tests {
         assert_eq!(sanitize_name("lpt9"), "lpt9_");
         assert_eq!(sanitize_name("COM0"), "COM0");
         assert_eq!(sanitize_name("CONSOLE"), "CONSOLE");
-        assert_eq!(sanitize_name("Aux.Mix"), "Aux.Mix_");
+        assert_eq!(sanitize_name("Aux.Mix"), "Aux_.Mix");
+        assert_eq!(sanitize_name("con.txt.json"), "con_.txt.json");
+        assert_eq!(sanitize_name("NUL .x"), "NUL_ .x");
     }
 
     #[test]

@@ -23,6 +23,13 @@ test("前回の未 push 分だけ送った場合", () => {
   assert.equal(formatSnapshotResult({ ...base, pushed: true }), "スナップショット: push 済み");
 });
 
+test("公開範囲を判定できなかったことを添える", () => {
+  assert.equal(
+    formatSnapshotResult({ ...base, filesWritten: 1, committed: "abc1234", pushed: true, visibilityUnknown: true }),
+    "スナップショット: 1 件更新・コミット abc1234（push 済み）・公開範囲を確認できませんでした",
+  );
+});
+
 test("スキップ", () => {
   assert.match(formatSnapshotResult({ ...base, skipped: true }), /スキップ/);
 });

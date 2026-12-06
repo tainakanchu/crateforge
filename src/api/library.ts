@@ -412,8 +412,10 @@ export interface SnapshotResult {
   /// コミットした場合の短縮ハッシュ。
   committed: string | null;
   pushed: boolean;
-  /// GitHub リポジトリの公開範囲 (gh で判定できたときだけ。例 "PRIVATE")。
+  /// GitHub リポジトリの公開範囲 (gh か GitHub API で判定できたときだけ。例 "PRIVATE")。
   visibility: string | null;
+  /// push したが公開範囲を判定できなかった。
+  visibilityUnknown: boolean;
 }
 
 /// ライブラリをチャンク分割 JSON として `root` へ書き出し、`sync` で同期する

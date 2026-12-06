@@ -92,16 +92,22 @@ Some state — tokens, for instance — is only read at startup, so **you must r
 ## Library text snapshot
 
 You can write the library's contents (tracks, albums, playlists, analysis values, tags) to a folder as JSON files split for easy searching.
-The format is easy to read with `grep`, `jq` or an AI agent, and changes show up as small diffs. This is separate from the `library.db`
-backup and cannot be restored from (it is for reading the contents and following their history).
+The format is easy to read with `grep`, `jq` or an AI agent, and changes show up as small diffs.
+
+:::note
+The text snapshot **does not replace the `library.db` backup**. It is a readable copy you can search, with history,
+and it cannot be restored from. To get your library back, use the `library.db` backup above.
+:::
 
 Turn on **テキストスナップショット (Text snapshot)** under **Settings → ライブラリ (Library)** and pick an output folder;
-the snapshot is written whenever the iTunes-compatible XML [auto-export](../import/) succeeds (skipped if the last one was less than 30 minutes ago).
+the snapshot is written whenever the iTunes-compatible XML [auto-export](../import/) succeeds and when the app starts
+(skipped if the last attempt was less than 30 minutes ago; after a failure it is not retried for 30 minutes either).
 **今すぐ書き出す (Write now)** writes it manually at any time.
 
 - The folder gets `index.json` (the catalogue), `README.md` (how to read it), `artists/` and `playlists/`.
   The app manages the contents of `artists/` and `playlists/`, so files for things removed from the library are removed too. Other files are left alone.
-- File paths (which can include your user name) are not written.
+- File paths (which can include your user name) are not written. The values of smart playlist "location" conditions are hidden too.
+- Play counts, skip counts, last played dates and file sizes are not written (they would change the files every time you listen).
 - Choose an empty folder or one used only for the snapshot. If the folder holds other JSON files (from another app, for example) you get an error and nothing is written.
 - With the sync method **なし (None)** the app only writes to the folder. Pick a OneDrive / Google Drive sync folder to get it into the cloud.
 
@@ -112,11 +118,16 @@ With the sync method **git**, the app commits the changes after writing and push
 1. Create a **private** repository on GitHub (for example `my-library-snapshot`).
 2. Clone it locally (for example `gh repo clone <you>/my-library-snapshot`). Pushing uses your git credentials,
    so set them up with `gh auth setup-git` or similar (the app does not hold any token).
-3. Choose the cloned folder as the output folder and set the sync method to **git**.
+3. Choose the cloned folder (the top folder of the repository) as the output folder and set the sync method to **git**.
+
+- Only `README.md`, `index.json`, `artists/` and `playlists/` are committed. A subfolder of a repository cannot be the output folder.
+- Write to one repository from **one PC only**. If another PC also writes to it, pushes are rejected
+  (bring the changes in with `git pull --rebase` in that case).
 
 :::caution
 If the output folder is not a git repository you get an error (the app does not create repositories).
-When the `gh` command is available, the app checks the repository's visibility before pushing and **never pushes to a public repository**.
+Before pushing, the app checks the GitHub repository's visibility (with the `gh` command, or the GitHub API if `gh` is not available) and **never pushes to a public repository**.
+If it cannot check, it pushes and shows "公開範囲を確認できませんでした" (could not check the visibility).
 :::
 
 ## Shortcuts (desktop)

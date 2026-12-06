@@ -1032,7 +1032,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
                 <Row
                   title="テキストスナップショット"
-                  info="自動エクスポートが成功したとき、ライブラリの内容 (曲・アルバム・プレイリスト・解析値・タグ) を検索しやすい JSON に分けてフォルダへ書き出します（30分未満の間隔ではスキップ）。ファイルパスは含めません。git を選ぶと書き出し後にコミットし、upstream があれば push します（GitHub の公開リポジトリには push しません）。"
+                  info="自動エクスポートが成功したときと起動時に、ライブラリの内容 (曲・アルバム・プレイリスト・解析値・タグ) を検索しやすい JSON に分けてフォルダへ書き出します（30分未満の間隔ではスキップ）。読むための複製で、復元には library.db のバックアップを使います。ファイルパスは含めません。git を選ぶと書き出し後にコミットし、upstream があれば push します（GitHub の公開リポジトリには push しません）。"
                 >
                   <Toggle on={snapshotEnabled} onClick={handleToggleSnapshot} />
                 </Row>
@@ -1049,7 +1049,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                 {(snapshotEnabled || snapshotPath) && (
                   <Row
                     title="スナップショットの同期"
-                    info="git: 出力先にはプライベートリポジトリを clone したフォルダを指定します。認証は git の資格情報 (gh auth setup-git など) を使います。"
+                    info="git: 出力先にはプライベートリポジトリを clone したフォルダ (リポジトリのトップ) を指定します。1 つのリポジトリには 1 台の PC から書き込みます。認証は git の資格情報 (gh auth setup-git など) を使います。"
                   >
                     <select
                       value={snapshotSync}

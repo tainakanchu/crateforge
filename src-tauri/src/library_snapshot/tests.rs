@@ -6,6 +6,19 @@ use std::process::Command;
 use super::*;
 use crate::db::Database;
 
+/// `export` はプロセス内で同時に 1 つしか走らない (実行中の手動呼び出しはエラー) ので、
+/// 並列に走るテスト同士は順番に呼ぶ。glob import の `super::export` をこの関数で隠す。
+fn export(
+    db: &Database,
+    root: &Path,
+    sync: SnapshotSync,
+    auto: bool,
+) -> Result<SnapshotResult, String> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    super::export(db, root, sync, auto)
+}
+
 /// 曲・解析・タグ・プレイリストを持つ小さなライブラリ。
 fn sample_db() -> Database {
     let db = Database::open_memory().unwrap();
@@ -36,7 +49,12 @@ fn sample_db() -> Database {
                (20, 'P020', NULL, 'Gigs', 1, 2, NULL),
                (21, 'P021', 'P020', '2026/01 Club', 0, 3, NULL),
                (30, 'P030', NULL, 'Housey', 0, 4,
-                '{\"matchAll\":true,\"rules\":[{\"field\":\"genre\",\"op\":\"is\",\"value\":\"House\"}]}');
+                '{\"matchAll\":true,\"rules\":[{\"field\":\"genre\",\"op\":\"is\",\"value\":\"House\"}]}'),
+               (31, 'P031', NULL, 'ByPlace', 0, 5,
+                '{\"matchAll\":false,\"rules\":[{\"field\":\"location\",\"op\":\"contains\",\"value\":\"/home/secretuser/Music\"}],
+                  \"groups\":[{\"matchAll\":true,\"rules\":[{\"field\":\"genre\",\"op\":\"is\",\"value\":\"IDM\"}],
+                    \"groups\":[{\"matchAll\":true,\"rules\":[{\"field\":\"location\",\"op\":\"startsWith\",\"value\":\"D:\\\\SecretDJ\"}]}]}]}'),
+               (32, 'P032', NULL, 'Broken', 0, 6, 'not json {');
              INSERT INTO playlist_tracks (playlist_id, track_id, sort_index) VALUES
                (10, 3, 0), (10, 1, 1), (21, 4, 0);",
         )
@@ -68,7 +86,7 @@ fn builds_expected_layout_and_counts() {
     let snap = build(&db).unwrap();
     assert_eq!(snap.tracks, 5);
     assert_eq!(snap.artists, 3); // Ann, Bob, Various Artists
-    assert_eq!(snap.playlists, 3); // フォルダは数えない
+    assert_eq!(snap.playlists, 5); // フォルダは数えない
     let paths = paths_of(&snap);
     assert!(paths.contains(&"README.md".to_string()));
     assert!(paths.contains(&"index.json".to_string()));
@@ -127,6 +145,12 @@ fn artist_file_content() {
     assert_eq!(two["missing"], true);
     assert!(two.get("rating").is_none());
     assert!(two.get("play_count").is_none());
+    // 再生回数・スキップ回数・最終再生・ファイルサイズは出さない (聴くたびに差分が出るため)。
+    assert!(one.get("play_count").is_none());
+    assert!(!text.contains("play_count"));
+    assert!(!text.contains("skip_count"));
+    assert!(!text.contains("last_played"));
+    assert!(!text.contains("file_size_bytes"));
     assert_eq!(two["comments"], "nice");
     // 2 枚目のアルバム: 別表記のアーティストは曲側に残る。
     let second = &ann["albums"][1];
@@ -147,7 +171,9 @@ fn no_paths_or_internal_ids_in_output() {
     for (path, bytes) in &snap.files {
         let text = std::str::from_utf8(bytes).unwrap();
         assert!(!text.contains("secretuser"), "{path} leaks a file path");
-        assert!(!text.contains("location"), "{path}");
+        assert!(!text.contains("location_raw"), "{path}");
+        assert!(!text.contains("location_path"), "{path}");
+        assert!(!text.contains("SecretDJ"), "{path}");
         assert!(!text.contains("track_id"), "{path}");
         assert!(!text.contains("vector"), "{path}");
         assert!(!text.contains("peaks"), "{path}");
@@ -188,6 +214,25 @@ fn playlists_include_static_and_smart_members() {
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(sorted, vec!["One", "Two"]);
+}
+
+#[test]
+fn smart_criteria_location_values_are_redacted() {
+    let db = sample_db();
+    let snap = build(&db).unwrap();
+    let text = file(&snap, "playlists/ByPlace.json");
+    assert!(!text.contains("secretuser"), "{text}");
+    assert!(!text.contains("SecretDJ"), "{text}");
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    let c = &v["playlists"][0]["smart_criteria"];
+    assert_eq!(c["rules"][0]["field"], "location");
+    assert_eq!(c["rules"][0]["value"], "<redacted>");
+    assert_eq!(c["groups"][0]["rules"][0]["value"], "IDM"); // location 以外はそのまま
+    assert_eq!(c["groups"][0]["groups"][0]["rules"][0]["value"], "<redacted>");
+    // パースできない条件は出さない。
+    let broken: serde_json::Value =
+        serde_json::from_str(file(&snap, "playlists/Broken.json")).unwrap();
+    assert!(broken["playlists"][0].get("smart_criteria").is_none());
 }
 
 #[test]
@@ -403,6 +448,7 @@ fn git_sync_commits_and_pushes() {
     let hash = r.committed.clone().expect("committed");
     assert!(r.pushed, "{r:?}");
     assert_eq!(r.visibility, None); // GitHub ではない
+    assert!(r.visibility_unknown);
     assert_eq!(
         sh_git(&remote, &["log", "-1", "--format=%s", "main"]),
         "snapshot: 5 tracks / 3 artists"
@@ -423,35 +469,114 @@ fn git_sync_commits_and_pushes() {
     assert_eq!(sh_git(&remote, &["rev-list", "--count", "main"]), "2");
 }
 
+fn init_repo(work: &Path) {
+    sh_git(work, &["init", "-q", "-b", "main"]);
+    sh_git(work, &["config", "user.name", "Test"]);
+    sh_git(work, &["config", "user.email", "test@example.com"]);
+}
+
 #[test]
-fn git_sync_without_upstream_commits_only() {
+fn git_sync_without_upstream_commits_only_snapshot_paths() {
     if !has_git() {
         eprintln!("git not found; skipping");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path();
-    sh_git(work, &["init", "-q", "-b", "main"]);
-    sh_git(work, &["config", "user.name", "Test"]);
-    sh_git(work, &["config", "user.email", "test@example.com"]);
-    sh_git(work, &["config", "commit.gpgsign", "false"]);
-    // root がリポジトリのサブフォルダでも動き、外のファイルはコミットしない。
-    std::fs::write(work.join("outside.txt"), "x").unwrap();
-    let root = work.join("snapshot");
-    std::fs::create_dir_all(&root).unwrap();
+    init_repo(work);
+    std::fs::write(work.join(".gitignore"), "*.bak\n").unwrap();
     let db = sample_db();
-    let r = export(&db, &root, SnapshotSync::Git, false).unwrap();
+    let r = export(&db, work, SnapshotSync::Git, false).unwrap();
     assert!(r.committed.is_some());
     assert!(!r.pushed);
+    assert!(!r.visibility_unknown); // push していない
+    // 2 回目以降、root にほかのファイルがあってもコミットしない (ステージ済みのものも含む)。
+    std::fs::write(work.join("outside.txt"), "x").unwrap();
+    std::fs::write(work.join("staged.txt"), "y").unwrap();
+    sh_git(work, &["add", "staged.txt"]);
+    db.conn.execute("UPDATE tracks SET rating = 20 WHERE track_id = 4", []).unwrap();
+    let r2 = export(&db, work, SnapshotSync::Git, false).unwrap();
+    assert!(r2.committed.is_some());
     let files = sh_git(work, &["ls-tree", "-r", "--name-only", "HEAD"]);
-    assert!(files.contains("snapshot/index.json"));
+    assert!(files.contains("index.json"));
+    assert!(files.contains("README.md"));
     assert!(!files.contains("outside.txt"));
+    assert!(!files.contains("staged.txt"));
+    assert!(!files.contains(".gitignore"));
+}
+
+#[test]
+fn git_sync_rejects_subfolder_of_repo() {
+    if !has_git() {
+        eprintln!("git not found; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    init_repo(dir.path());
+    let sub = dir.path().join("snapshot");
+    std::fs::create_dir_all(&sub).unwrap();
+    let err = export(&sample_db(), &sub, SnapshotSync::Git, false).unwrap_err();
+    assert!(err.contains("トップのフォルダ"), "{err}");
+    assert!(!sub.join("index.json").exists());
+}
+
+#[test]
+fn git_sync_detached_head_does_nothing() {
+    if !has_git() {
+        eprintln!("git not found; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path();
+    init_repo(work);
+    let db = sample_db();
+    export(&db, work, SnapshotSync::Git, false).unwrap();
+    let head = sh_git(work, &["rev-parse", "HEAD"]);
+    sh_git(work, &["checkout", "-q", "--detach"]);
+    db.conn.execute("UPDATE tracks SET rating = 40 WHERE track_id = 4", []).unwrap();
+    let r = export(&db, work, SnapshotSync::Git, false).unwrap();
+    assert_eq!(r.committed, None);
+    assert!(!r.pushed);
+    assert_eq!(sh_git(work, &["rev-parse", "HEAD"]), head);
+    assert!(r.files_written > 0); // 書き出し自体はする
+}
+
+#[test]
+fn git_push_rejected_by_remote_changes_suggests_rebase() {
+    if !has_git() {
+        eprintln!("git not found; skipping");
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let remote = base.path().join("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    sh_git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+    let remote_str = remote.to_string_lossy().to_string();
+    sh_git(base.path(), &["clone", "-q", &remote_str, "work"]);
+    let work = base.path().join("work");
+    sh_git(&work, &["config", "user.name", "Test"]);
+    sh_git(&work, &["config", "user.email", "test@example.com"]);
+    let db = sample_db();
+    assert!(export(&db, &work, SnapshotSync::Git, false).unwrap().pushed);
+
+    // 別の clone からリモートに変更を積む。
+    sh_git(base.path(), &["clone", "-q", &remote_str, "other"]);
+    let other = base.path().join("other");
+    sh_git(&other, &["config", "user.name", "Other"]);
+    sh_git(&other, &["config", "user.email", "other@example.com"]);
+    std::fs::write(other.join("NOTE.txt"), "x").unwrap();
+    sh_git(&other, &["add", "NOTE.txt"]);
+    sh_git(&other, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "other"]);
+    sh_git(&other, &["push", "-q"]);
+
+    db.conn.execute("UPDATE tracks SET rating = 60 WHERE track_id = 4", []).unwrap();
+    let err = export(&db, &work, SnapshotSync::Git, false).unwrap_err();
+    assert!(err.contains("git pull --rebase"), "{err}");
 }
 
 // ---------------------------------------------------------------------------
 // 失敗時のスロットル・出力先の安全策
 // ---------------------------------------------------------------------------
-
 #[test]
 fn auto_failure_is_throttled_too() {
     let db = sample_db();
@@ -517,4 +642,69 @@ fn accepts_fresh_clone_like_root() {
     let empty = tempfile::tempdir().unwrap();
     assert!(export(&db, empty.path(), SnapshotSync::None, false).is_ok());
     assert!(export(&db, &empty.path().join("new"), SnapshotSync::None, false).is_ok());
+}
+
+#[test]
+fn rejects_first_run_root_with_other_files() {
+    let db = sample_db();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join("README.md"), "# mine\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "x").unwrap();
+    let err = export(&db, root, SnapshotSync::None, false).unwrap_err();
+    assert!(err.contains("crateforge 以外のファイル"), "{err}");
+    assert!(!root.join("index.json").exists());
+    assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "# mine\n");
+}
+
+/// 書き出しが途中で止まり index.json が無い・壊れている状態でも、README のマーカーがあれば続きから書ける。
+#[test]
+fn interrupted_write_is_recoverable_with_readme_marker() {
+    let db = sample_db();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    export(&db, root, SnapshotSync::None, false).unwrap();
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+    assert_eq!(readme.lines().next(), Some(README_MARKER));
+
+    // index.json が無く artists だけ残っている。
+    std::fs::remove_file(root.join("index.json")).unwrap();
+    std::fs::write(root.join(".index.json.tmp"), "partial").unwrap();
+    std::fs::write(root.join("artists/.left.json.tmp"), "partial").unwrap();
+    let r = export(&db, root, SnapshotSync::None, false).unwrap();
+    assert_eq!(r.files_written, 1); // index.json だけ
+    assert!(!root.join(".index.json.tmp").exists());
+    assert!(!root.join("artists/.left.json.tmp").exists());
+
+    // index.json が壊れていてもマーカーがあれば通る。
+    std::fs::write(root.join("index.json"), "{ broken").unwrap();
+    let r = export(&db, root, SnapshotSync::None, false).unwrap();
+    assert_eq!(r.files_written, 1);
+    assert!(std::fs::read_to_string(root.join("index.json")).unwrap().contains("\"generator\": \"crateforge\""));
+
+    // マーカーも index.json も無く artists に .json があるのは拒否 (従来どおり)。
+    std::fs::remove_file(root.join("index.json")).unwrap();
+    std::fs::write(root.join("README.md"), "# someone\n").unwrap();
+    assert!(export(&db, root, SnapshotSync::None, false).is_err());
+}
+
+#[test]
+fn writes_leave_no_temp_files() {
+    let db = sample_db();
+    let dir = tempfile::tempdir().unwrap();
+    export(&db, dir.path(), SnapshotSync::None, false).unwrap();
+    fn walk(p: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(p).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                walk(&e.path(), out);
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut names = Vec::new();
+    walk(dir.path(), &mut names);
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
 }
