@@ -58,9 +58,12 @@ Crateforge は **ローカル HTTP API サーバー** を内蔵しています�
 同期（取り寄せ・書き戻し）は解析値をタグとして保存しないよう、必ず `?effectiveBpm=false` を付けて要求します。
 
 タグにアーティスト / アルバムが無い曲は、フォルダ名などで補わず空のまま扱います（曲名はファイル名で補います）。
-`GET /api/artists` はそのような曲を `artist: ""` の 1 件に、`GET /api/albums` は `album: ""` の 1 件にまとめて末尾に返します
+`GET /api/artists` はそのような曲を `artist: ""` の 1 件にまとめて末尾に返します。
+`GET /api/albums` はアルバムの無い曲を、**アーティストごと**（アーティストも無い曲は**ファイルの親フォルダごと**）の
+`album: ""` の行に分けて末尾に返します。その行には `albumKey` が付き（フォルダごとの行には親フォルダの `folderPath` も付きます）、
+`GET /api/tracks?albumKey=<albumKey>` でその行の曲だけを取得できます
 （「不明なアーティスト」「不明なアルバム」といった表示名はクライアント側で付けてください）。
-その曲は `GET /api/tracks?artist=`（空）／ `GET /api/tracks?album=&albumExact=true` で取得できます。
+アーティストの無い曲は `GET /api/tracks?artist=`（空）、アルバムの無い曲全部は `GET /api/tracks?album=&albumExact=true` でも取得できます。
 
 クエリの真偽値は `true` / `false` のほか `1` / `0` も受け付けます。
 クライアントが `Accept-Encoding: gzip` を送ると、大きな JSON 応答（全曲一覧など）は gzip 圧縮して返します。

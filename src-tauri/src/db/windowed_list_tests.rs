@@ -308,8 +308,9 @@ fn windowed_list_albums_count_matches_pages_in_every_scope() {
             }
         }
     }
-    // ライブラリ全体: First / Second / Solo(Bob) / Solo(Cid) / Mix / Kilo / Third / 不明。
-    assert_eq!(db.count_albums(AlbumScope::default()).unwrap(), 8);
+    // ライブラリ全体: First / Second / Solo(Bob) / Solo(Cid) / Mix / Kilo / Third /
+    // 不明 (Bob の unka:bob と、アーティストも無い曲の unkd:。#281)。
+    assert_eq!(db.count_albums(AlbumScope::default()).unwrap(), 9);
     // プレイリスト 10 の曲 (7, 1, 13, 4, 12, 3, 9, 6。重複は 1 曲として数える)。
     let in_playlist = AlbumScope {
         query: None,

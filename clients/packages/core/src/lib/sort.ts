@@ -18,7 +18,13 @@ export function compareNamesUnknownLast<T>(nameOf: (x: T) => string): (a: T, b: 
 }
 
 /** アルバム並べ替えに必要な最小キー。year は代表年（MIN 推奨, 無ければ null）。 */
-export type AlbumSortKey = { album: string; albumArtist: string | null; year?: number | null };
+export type AlbumSortKey = {
+  album: string;
+  albumArtist: string | null;
+  year?: number | null;
+  /** 不明なアルバムの行の束ねキー（/api/albums の albumKey。#281）。同じ見出しどうしの順を決める。 */
+  albumKey?: string;
+};
 
 /**
  * アルバムの共通ソート比較。順序は「アルバムアーティスト → アルバム名 → 年(昇順)」。
@@ -47,10 +53,22 @@ export function compareAlbums(a: AlbumSortKey, b: AlbumSortKey): number {
 /**
  * アルバム一覧（mobile / TV 共通）の並び順。名前の自然順（不明なアルバムは末尾）で、
  * 同名のアルバムどうしは compareAlbums（アルバムアーティスト → アルバム名 → 年）で決める。
+ * 不明なアルバム（アーティストごと / フォルダごと。#281）は、アーティストのある行をアーティスト名順に
+ * 先に、アーティストの無い（フォルダごとの）行を後ろに置き、最後は束ねキーで安定させる
+ * （サーバーの /api/albums と同じ並び）。
  */
 export const compareAlbumsByName: (a: AlbumSortKey, b: AlbumSortKey) => number = (() => {
   const byName = compareNamesUnknownLast((a: AlbumSortKey) => a.album);
-  return (a, b) => byName(a, b) || compareAlbums(a, b);
+  const noArtistLast = (a: AlbumSortKey, b: AlbumSortKey) => {
+    if (a.album.trim() || b.album.trim()) return 0;
+    return Number(!a.albumArtist) - Number(!b.albumArtist);
+  };
+  const byKey = (a: AlbumSortKey, b: AlbumSortKey) => {
+    const ak = a.albumKey ?? "";
+    const bk = b.albumKey ?? "";
+    return ak === bk ? 0 : ak < bk ? -1 : 1;
+  };
+  return (a, b) => byName(a, b) || noArtistLast(a, b) || compareAlbums(a, b) || byKey(a, b);
 })();
 
 /** disc 番号 → トラック番号 の収録順比較（番号なしは 0 扱い）。 */

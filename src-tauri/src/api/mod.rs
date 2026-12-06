@@ -1768,6 +1768,85 @@ mod tests {
         assert_eq!(t["album"], Value::Null);
     }
 
+    // ===== 不明なアルバム (#281): アーティストごと / フォルダごとに分け、albumKey で引ける =====
+    #[tokio::test]
+    async fn case_unknown_album_split_by_artist_and_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(dir.path()).unwrap();
+        seed(&db);
+        db.conn
+            .execute_batch(
+                r"INSERT INTO tracks (track_id, persistent_id, name, artist, album_artist, album, location_path, file_exists)
+                 VALUES (90, '000000000000005A', 'A1', 'Aoi', NULL, NULL, '/m/aoi/1.mp3', 1),
+                        (91, '000000000000005B', 'A2', 'aoi', '', '  ', '/m/aoi/2.mp3', 1),
+                        (92, '000000000000005C', 'K1', 'Kumo', NULL, '', '/m/kumo/1.mp3', 1),
+                        (93, '000000000000005D', 'F1', NULL, NULL, NULL, 'C:\Rips\Disc\1.mp3', 1),
+                        (94, '000000000000005E', 'F2', '', NULL, '', 'c:/rips/DISC/2.mp3', 1),
+                        (95, '000000000000005F', 'F3', NULL, NULL, NULL, 'C:\Rips\Other\1.mp3', 1);",
+            )
+            .unwrap();
+        let app = router(ApiState {
+            app_data_dir: dir.path().to_path_buf(),
+            app: None,
+            tokens: crate::devices::ValidTokens::default(),
+            pairings: crate::pairing::PairingRegistry::default(),
+            cast_tickets: Default::default(),
+            held_changes: Default::default(),
+        });
+        let ids = |body: &Value| -> Vec<i64> {
+            let mut ids: Vec<i64> = body
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["trackId"].as_i64().unwrap())
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        let (status, body) = req(app.clone(), "GET", "/api/albums", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let unknown: Vec<&Value> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["album"] == "")
+            .collect();
+        let keys: Vec<&str> = unknown.iter().map(|a| a["albumKey"].as_str().unwrap()).collect();
+        assert_eq!(keys, vec!["unka:aoi", "unka:kumo", "unkd:c:/rips/disc", "unkd:c:/rips/other"]);
+        assert_eq!(unknown[0]["trackCount"], 2);
+        assert_eq!(unknown[1]["albumArtist"], "Kumo");
+        assert_eq!(unknown[2]["albumArtist"], Value::Null);
+        assert_eq!(unknown[2]["folderPath"], r"C:\Rips\Disc");
+        assert_eq!(unknown[2]["trackCount"], 2);
+        // 名前のあるアルバムには albumKey は付かない (album 名で引く従来の契約のまま)。
+        let named = body.as_array().unwrap().iter().find(|a| a["album"] != "").unwrap();
+        assert!(named.get("albumKey").is_none());
+        // 不明なアルバムは末尾にまとまる。
+        assert!(body.as_array().unwrap().iter().rev().take(4).all(|a| a["album"] == ""));
+
+        // albumKey でその行の曲だけ (album / albumExact は見ない)。
+        let (status, body) =
+            req(app.clone(), "GET", "/api/tracks?albumKey=unka%3Aaoi", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&body), vec![90, 91]);
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?album=&albumExact=true&albumKey=unkd%3Ac%3A%2Frips%2Fdisc",
+            None,
+        )
+        .await;
+        assert_eq!(ids(&body), vec![93, 94]);
+        // キーの大文字小文字は問わない。q と併用するとその中で検索する。
+        let (_, body) = req(app.clone(), "GET", "/api/tracks?albumKey=unka%3AAoi&q=A2", None).await;
+        assert_eq!(ids(&body), vec![91]);
+
+        // 古いクライアント: album=&albumExact=true は従来どおり不明なアルバムの曲を全部返す。
+        let (_, body) = req(app, "GET", "/api/tracks?album=&albumExact=true", None).await;
+        assert_eq!(ids(&body), vec![90, 91, 92, 93, 94, 95]);
+    }
+
     // ===== 追加: analyzed フィルタ =====
     #[tokio::test]
     async fn case_tracks_analyzed_filter() {

@@ -12,7 +12,10 @@ import {
   byDiscTrack,
   albumLabel,
   trackArtistKey,
-  filterAlbumTracks,
+  filterAlbumTracksByKey,
+  albumArtistName,
+  folderNameOf,
+  isUnknownDirAlbumKey,
   trackAlbumArtistKey,
   useConnection,
   usePlayer,
@@ -29,7 +32,7 @@ import { Loading, ErrorView, EmptyView } from "@/components/StateViews";
 import { useAlbumTracks, useArtistTracks } from "@/features/browse/hooks";
 import { showTrackMenu } from "@/features/playback/trackMenu";
 import { usePullToRefresh } from "@/hooks/use-refresh";
-import { nameFromParams } from "@/lib/albumHref";
+import { albumKeyFromParams, nameFromParams } from "@/lib/albumHref";
 
 export default function AlbumScreen() {
   const router = useRouter();
@@ -39,12 +42,16 @@ export default function AlbumScreen() {
     noAlbum?: string;
     artist?: string;
     grouping?: string;
+    key?: string;
   }>();
   // 「アーティストの不明なアルバム」モード: 指定アーティストの album が空の曲を集めて表示する
   // （アーティスト詳細のアルバム一覧から来る。artist="" は不明なアーティスト）。
   const isNoAlbum = params.noAlbum === "1";
   // 名前は unknown=1 なら "" (= ライブラリ全体の不明なアルバム)、無ければ null。
   const albumParam = nameFromParams(params);
+  // 不明なアルバムの行の束ねキー（アーティストごと unka: / フォルダごと unkd:。#281）。
+  // 無ければ従来どおり不明なアルバム全体（古いホスト・曲から開いたとき）。
+  const albumKey = albumKeyFromParams(params);
   const album = albumParam ?? "";
   const artist = params.artist ? decodeURIComponent(params.artist) : "";
   const grouping: ArtistGrouping = params.grouping === "albumArtist" ? "albumArtist" : "artist";
@@ -54,7 +61,7 @@ export default function AlbumScreen() {
   // 通常はアルバム名（完全一致）で取得。一覧と同じ粒度にするため albumArtist では絞らない（round-2 M1）。
   // 不明なアルバム（album=""）も albumExact で album が空の曲を引ける。
   // アーティストの不明なアルバムはアーティストの曲から album 空を抽出する。
-  const albumQuery = useAlbumTracks(isNoAlbum ? null : albumParam);
+  const albumQuery = useAlbumTracks(isNoAlbum ? null : albumParam, { albumKey });
   const artistQuery = useArtistTracks(isNoAlbum ? artist : null, { grouping });
   const query = isNoAlbum ? artistQuery : albumQuery;
   const { refreshing, onRefresh } = usePullToRefresh(query.refetch);
@@ -77,12 +84,21 @@ export default function AlbumScreen() {
         .filter((t) => nameOf(t) === artist && !t.album)
         .sort(byDiscTrack);
     }
-    return filterAlbumTracks(
+    return filterAlbumTracksByKey(
       Object.values(entries).map((e) => e.track),
       album,
+      albumKey,
     ).sort(byDiscTrack);
-  }, [client, entries, album, isNoAlbum, artist, grouping]);
+  }, [client, entries, album, albumKey, isNoAlbum, artist, grouping]);
   const tracks = client ? onlineTracks : offlineTracks;
+
+  // 不明なアルバムの行の見出し: アーティストごとはアーティスト名、フォルダごとはフォルダ名（#281）。
+  const subtitle =
+    albumKey && tracks.length > 0
+      ? isUnknownDirAlbumKey(albumKey)
+        ? folderNameOf(tracks[0].locationPath)
+        : albumArtistName(tracks[0])
+      : "";
 
   const onPressTrack = (index: number) => {
     usePlayer.getState().setQueue(tracks, index);
@@ -112,6 +128,11 @@ export default function AlbumScreen() {
           <Text style={styles.title} numberOfLines={2}>
             {title}
           </Text>
+          {subtitle ? (
+            <Text style={styles.count} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          ) : null}
           {tracks.length > 0 ? <Text style={styles.count}>{tracks.length}曲</Text> : null}
         </View>
       </View>

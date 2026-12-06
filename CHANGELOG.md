@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### 仕様変更
+- **アルバムタグの無い曲を 1 つの「不明なアルバム」にまとめない**: これまでアルバムタグの無い曲はライブラリ全体で 1 枚の「不明なアルバム」になり、数千曲のアルバムができていた。アーティストのある曲は**アーティストごと**の「不明なアルバム」（Artists 表示で展開したときと同じまとまり）、アーティストも無い曲は**ファイルの親フォルダごと**の「不明なアルバム」（サブタイトルにフォルダ名）に分ける。デスクトップのアルバム表示（ライブラリ・プレイリスト・検索・Inbox・最近再生した曲）、モバイル・TV のアルバム一覧、ダウンロード済みのアルバム一覧で同じ分け方になる。API: `GET /api/albums` は不明なアルバムをアーティストごと / フォルダごとの `album: ""` の行で返し、行に `albumKey`（フォルダごとの行は `folderPath` も）を付ける。`GET /api/tracks?albumKey=` でその行の曲だけを引ける。古いクライアントの `?album=&albumExact=true` は従来どおりアルバムの無い曲を全部返す。 (#281)
+
+### English
+
+#### Spec changes
+- **Tracks without an album tag are no longer lumped into one "Unknown Album"**: previously every track without an album tag ended up in a single library-wide "Unknown Album", which could hold thousands of tracks. Tracks with an artist now get an "Unknown Album" **per artist** (the same grouping as expanding that artist in the Artists view), and tracks without an artist either get one **per parent folder of the file** (with the folder name as the subtitle). The desktop album view (library, playlists, search, Inbox, recently played), the mobile / TV album lists and the downloaded-albums list all group the same way. API: `GET /api/albums` returns the unknown albums as per-artist / per-folder `album: ""` entries with an `albumKey` (and `folderPath` for folder entries), and `GET /api/tracks?albumKey=` returns just that entry's tracks. Older clients' `?album=&albumExact=true` still returns every track without an album. (#281)
+
 ## [v0.23.1] - 2026-11-23
 
 ### 日本語

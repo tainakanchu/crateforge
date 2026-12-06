@@ -9,6 +9,7 @@ import { ARTIST_SORT_FIELDS } from "../types";
 import type { AlbumRow, ArtistRow, SortField, Track } from "../types";
 import { EmptyState } from "./EmptyState";
 import { albumLabel, artistLabel } from "../lib/unknownLabels";
+import { dirName, isUnknownDirAlbumKey, parentDirOf } from "../lib/albumKey";
 import {
   GRID_GAP as GAP,
   GRID_META_H as META_H,
@@ -52,6 +53,11 @@ const artistKeyOf = (a: ArtistRow) => a.name;
 /// アーティスト全件ぶん確保し、見えている範囲だけを取得する (docs/library-list/design.md)。
 /// 展開するとそのアーティストのアルバム (`get_artist_albums`)、さらに展開すると
 /// アルバムの曲 (`get_album_tracks`) を遅延取得する。
+/// フォルダごとの不明なアルバム (unkd:) なら、代表曲のパスから親フォルダを返す。
+function unknownFolder(al: AlbumRow): string | null {
+  return isUnknownDirAlbumKey(al.albumKey) ? parentDirOf(al.coverLocationPath) : null;
+}
+
 export function ArtistsView({ reloadKey }: ArtistsViewProps) {
   const { playback, crate, addToCrate, sortField, sortOrder } = useStore();
   const pushToast = useStore((s) => s.pushToast);
@@ -528,7 +534,11 @@ function ArtistExpansion({
                       <ArtworkImg path={al.coverFileExists ? al.coverLocationPath : null} size={38} />
                     </div>
                     <div className="art-alb-meta">
-                      <div className="t">{albumLabel(al.album)}</div>
+                      {/* 不明なアーティストの不明なアルバムはフォルダごとに分かれる (#281)。フォルダ名を添える。 */}
+                      <div className="t" title={unknownFolder(al) ?? undefined}>
+                        {albumLabel(al.album)}
+                        {unknownFolder(al) ? ` (${dirName(unknownFolder(al))})` : ""}
+                      </div>
                       <div className="s">
                         {al.year != null ? `${al.year} · ` : ""}
                         {al.trackCount} 曲

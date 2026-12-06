@@ -2,6 +2,7 @@
 // `GET /api/tracks?album=` は部分一致なので、"Dawn" が "Dawn (Remixes)" も拾ってしまう。
 // ここで album 名の完全一致（+ 任意で albumArtist）に絞る。
 
+import { albumKeyOf } from "./albumKey";
 import type { Track } from "./types";
 
 /** 比較用の正規化（前後空白のみ除去。大文字小文字・記号は区別する = DB の GROUP BY album と同じ粒度）。 */
@@ -28,4 +29,18 @@ export function filterAlbumTracks(
     const aa = norm(t.albumArtist);
     return aa === "" || aa === wantArtist;
   });
+}
+
+/**
+ * アルバム詳細の絞り込み。albumKey（不明なアルバムの unka: / unkd:。#281）があればキーが一致する
+ * 曲だけ、無ければ album 名の完全一致（[filterAlbumTracks]）。
+ * 古いホストは `?albumKey=` を無視して album が空の曲を全部返すので、ここで必ず絞り直す。
+ */
+export function filterAlbumTracksByKey(
+  tracks: Track[],
+  album: string,
+  albumKey?: string | null,
+): Track[] {
+  if (!albumKey) return filterAlbumTracks(tracks, album);
+  return tracks.filter((t) => albumKeyOf(t) === albumKey);
 }

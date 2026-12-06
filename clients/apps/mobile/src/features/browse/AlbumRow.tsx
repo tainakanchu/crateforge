@@ -6,7 +6,7 @@
 import { Pressable, Text, View, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
-import { type Album, albumLabel, useConnection, useDownloads } from "@crateforge/core";
+import { type Album, albumLabel, albumSubtitle, useConnection, useDownloads } from "@crateforge/core";
 import { PALETTE } from "@/constants/brand";
 import LayeredArtwork from "@/components/LayeredArtwork";
 
@@ -44,7 +44,8 @@ export default function AlbumRow({ album, onPress }: AlbumRowProps) {
           {albumLabel(album.album)}
         </Text>
         <Text style={styles.meta} numberOfLines={1}>
-          {album.albumArtist ? `${album.albumArtist} ・ ` : ""}
+          {/* フォルダごとの不明なアルバム（#281）はアーティストの代わりにフォルダ名。 */}
+          {albumSubtitle(album) ? `${albumSubtitle(album)} ・ ` : ""}
           {album.trackCount}曲
         </Text>
       </View>

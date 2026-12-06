@@ -16,6 +16,14 @@ import { ANALYZED_BPM_TITLE, effectiveBpm } from "../lib/bpm";
 import { splitGenre } from "../lib/genre";
 import { albumLabel } from "../lib/unknownLabels";
 import {
+  albumArtistName,
+  albumKeyOf as trackAlbumKeyOf,
+  dirName,
+  isNoAlbum,
+  isUnknownDirAlbumKey,
+  parentDirOf,
+} from "../lib/albumKey";
+import {
   GRID_GAP as GAP,
   GRID_META_H as META_H,
   GRID_PAD_X as PAD_X,
@@ -66,6 +74,9 @@ interface AlbumVM {
   trackCount: number;
   coverTrackId: number | null;
   coverPath: string | null; // file_exists でなければ null
+  /// フォルダごとの不明なアルバム (unkd:) の親フォルダ (表示用。それ以外は null)。
+  /// カードのサブタイトルにはフォルダ名、ツールチップにはフルパスを出す (#281)。
+  folderPath: string | null;
   totalTimeMs: number;
   // ソート/表示に使うアルバム粒度の集約値。サーバ集約 (AlbumRow) と同じ意味になるよう
   // クライアント束ねでも year=MIN(非 null), dateAdded=MAX, rating=MAX, playCount=SUM で揃える。
@@ -103,11 +114,22 @@ interface TitleEditState {
 
 
 
+/// フォルダごとの不明なアルバム (unkd:) なら代表曲のパスから親フォルダを返す (同じグループの曲は
+/// 同じフォルダなので、どの曲から取っても同じ)。
+function unknownFolderOf(key: string, path: string | null): string | null {
+  return isUnknownDirAlbumKey(key) ? parentDirOf(path) : null;
+}
+
+/// カードのサブタイトル (アルバムアーティスト。フォルダごとの不明なアルバムはフォルダ名)。
+function albumSubtitle(vm: AlbumVM): string {
+  return vm.albumArtist || dirName(vm.folderPath);
+}
+
 // サーバ集約の AlbumRow を描画用 AlbumVM へ。曲は展開時に遅延取得するので tracks=null。
 function albumRowToVM(r: AlbumRow): AlbumVM {
   return {
     key: r.albumKey,
-    // 不明なアルバム (unk:) は空文字のまま持ち、描画時に albumLabel でラベル付けする
+    // 不明なアルバム (unka: / unkd:) は空文字のまま持ち、描画時に albumLabel でラベル付けする
     // (空のままにするとソートで方向によらず末尾へ置ける)。
     album: r.album,
     albumArtist: r.albumArtist,
@@ -115,6 +137,7 @@ function albumRowToVM(r: AlbumRow): AlbumVM {
     trackCount: r.trackCount,
     coverTrackId: r.coverTrackId,
     coverPath: r.coverFileExists ? r.coverLocationPath : null,
+    folderPath: unknownFolderOf(r.albumKey, r.coverLocationPath),
     totalTimeMs: r.totalTimeMs,
     year: r.year,
     dateAdded: r.dateAdded,
@@ -199,30 +222,33 @@ function albumComparator(
 }
 
 // メモリ上の一覧 (Inbox / 最近再生した曲) の曲をクライアント側でアルバム単位に束ねる。
-// 束ねキーの優先順位はサーバの ALBUM_KEY_EXPR と一致させる (album 空を先に判定):
-//   album 空    → unk:                   (タグにアルバムが無い曲をまとめた 1 つの「不明なアルバム」)
+// 束ねキーはサーバの ALBUM_KEY_EXPR と同じ (lib/albumKey の albumKeyOf。tests/vectors/album-key.json):
+//   album 空    → unka:<アーティスト> / アーティストも空なら unkd:<親フォルダ> (#281)
 //   compilation → cmp:<album>            (アルバムアーティストが違っても album だけで束ねる)
-//   それ以外    → al:<albumArtist|artist>␟<album>
+//   それ以外    → al:<albumArtist|artist>\u001f<album>
 // アルバム内は disc→track 順 (multi-disc を正しく並べる)。
 // 束ね後はサーバ集約 (ORDER BY) と同じ規則でグリッド順にソートする。
 function groupAlbums(tracks: Track[], sortField: SortField, sortOrder: SortOrder): AlbumVM[] {
   const map = new Map<string, { vm: AlbumVM; cover: Track | null }>();
   for (const t of tracks) {
-    const albumName = (t.album || "").trim();
-    const isCmp = t.compilation === true;
-    const key = !albumName
-      ? "unk:"
-      : isCmp
-        ? `cmp:${albumName.toLowerCase()}`
-        : `al:${(t.albumArtist || t.artist || "").toLowerCase()}␟${albumName.toLowerCase()}`;
+    const noAlbum = isNoAlbum(t);
+    const albumName = noAlbum ? "" : (t.album || "").trim();
+    const isCmp = t.compilation === true && !noAlbum;
+    const key = trackAlbumKeyOf(t);
     let entry = map.get(key);
     if (!entry) {
       entry = {
         vm: {
           key,
           album: albumName,
-          albumArtist: isCmp && albumName ? "Various Artists" : t.albumArtist || t.artist || "",
-          isCompilation: isCmp && !!albumName,
+          // 不明なアルバムはそのアーティスト (フォルダごとの unkd: は空。見出しはフォルダ名)。
+          albumArtist: noAlbum
+            ? albumArtistName(t)
+            : isCmp
+              ? "Various Artists"
+              : t.albumArtist || t.artist || "",
+          isCompilation: isCmp,
+          folderPath: null,
           trackCount: 0,
           coverTrackId: null,
           coverPath: null,
@@ -267,11 +293,7 @@ function groupAlbums(tracks: Track[], sortField: SortField, sortOrder: SortOrder
     vm.playCount = ts.reduce((s, t) => s + (t.playCount ?? 0), 0);
     vm.coverTrackId = cover?.trackId ?? null;
     vm.coverPath = cover && cover.fileExists ? cover.locationPath : null;
-    if (key === "unk:") {
-      // 不明なアルバムは寄せ集め: アーティストが 1 人ならその名前、複数なら空 (サーバ集約と同じ)。
-      const artists = new Set(ts.map((t) => (t.albumArtist || t.artist || "").trim().toLowerCase()));
-      if (artists.size > 1) vm.albumArtist = "";
-    }
+    vm.folderPath = unknownFolderOf(key, cover?.locationPath ?? null);
     out.push(vm);
   }
   out.sort(albumComparator(sortField, sortOrder));
@@ -1125,13 +1147,15 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                           }}
                           onContextMenu={(e) => openAlbumMenu(e, al)}
                           title={
-                            al.albumArtist
-                              ? `${albumLabel(al.album)} — ${al.albumArtist}`
-                              : albumLabel(al.album)
+                            al.folderPath
+                              ? `${albumLabel(al.album)} — ${al.folderPath}`
+                              : al.albumArtist
+                                ? `${albumLabel(al.album)} — ${al.albumArtist}`
+                                : albumLabel(al.album)
                           }
                         >
                           <div className="cj">{albumLabel(al.album)}</div>
-                          <div className="la">{al.albumArtist}</div>
+                          <div className="la">{albumSubtitle(al)}</div>
                           {showSortLine && <div className="ls cb-dim">{sortLabel ?? "—"}</div>}
                         </div>
                       </div>
@@ -1329,8 +1353,8 @@ function AlbumExpansion({
       <div className="cov-exp-head">
         <div className="cov-exp-title">
           <span className="t">{albumLabel(vm.album)}</span>
-          <span className="s">
-            {[vm.albumArtist, `${tracks.length} tracks`, totalMs > 0 ? formatTotalTime(totalMs) : ""]
+          <span className="s" title={vm.folderPath ?? undefined}>
+            {[albumSubtitle(vm), `${tracks.length} tracks`, totalMs > 0 ? formatTotalTime(totalMs) : ""]
               .filter(Boolean)
               .join(" · ")}
           </span>
