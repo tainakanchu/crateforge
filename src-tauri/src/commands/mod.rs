@@ -17,6 +17,7 @@ pub mod playback_persist;
 pub mod playlists;
 pub mod ripping;
 pub mod rules;
+pub mod snapshot;
 pub mod smtc;
 pub mod sync;
 pub mod updater;

@@ -14,6 +14,7 @@ mod importer;
 mod library;
 mod itunes_xml;
 mod library_match;
+mod library_snapshot;
 mod logging;
 mod mdns;
 mod metadata;
@@ -325,6 +326,7 @@ pub fn run() {
             commands::backup::restore_library,
             commands::backup::check_library_integrity,
             commands::backup::vacuum_library,
+            commands::snapshot::export_library_snapshot,
             commands::library::delete_tracks,
             commands::library::preview_delete_tracks,
             commands::library::reveal_in_file_manager,

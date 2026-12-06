@@ -105,6 +105,17 @@ function reconcilePlayerState(
 
 /** `library-changed` をまとめる窓 (ms)。 */
 const LIBRARY_CHANGED_WINDOW_MS = 300;
+/// ライブラリのテキストスナップショット (#274) を auto で走らせ、結果を待たない。
+/// 前回の試行から30分未満ならバックエンド側でスキップされる。失敗はトーストで知らせる。
+function startAutoSnapshot() {
+  const { snapshotEnabled, snapshotPath, snapshotSync } = useStore.getState();
+  if (!snapshotEnabled || !snapshotPath) return;
+  libraryApi.exportLibrarySnapshot(snapshotPath, snapshotSync, true).catch((e) => {
+    console.error("library snapshot failed:", e);
+    useStore.getState().pushToast("error", `ライブラリのスナップショットに失敗しました: ${e}`);
+  });
+}
+
 export default function App() {
   const {
     viewMode,
@@ -788,6 +799,9 @@ export default function App() {
           console.error("auto-backup failed:", e);
         }
       }
+      // ライブラリのテキストスナップショット (#274)。待たずに投げる (git push を待って
+      // 自動エクスポートの実行中状態を占有しない)。終了時の書き出しでは走らせない。
+      startAutoSnapshot();
     } catch (e) {
       console.error("auto-export failed:", e);
       useStore.getState().pushToast("error", "ライブラリの自動保存に失敗しました");
@@ -796,6 +810,12 @@ export default function App() {
   }, []);
   // ref を最新の実装で更新する。
   runAutoExportCallbackRef.current = runAutoExport;
+
+  // 起動時に 1 回、スナップショットを auto で走らせる (前回の終了間際の変更の取りこぼし対策。
+  // 30 分のスロットルはそのまま効く)。
+  useEffect(() => {
+    startAutoSnapshot();
+  }, []);
 
   // 内蔵 API 経由の変更（プレイリスト作成・曲追加/削除）を即時反映する。
   // API を連続で叩かれると通知が続けて届くので、先頭 + 末尾の 2 回にまとめて取り直す

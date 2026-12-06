@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **ライブラリのテキストスナップショット**: ライブラリの内容（曲・アルバム・プレイリスト・解析値・タグ）を、検索しやすいチャンク分割 JSON（`index.json` + `artists/<bb>/<アーティスト>.json` + `playlists/<フォルダ>/<名前>.json`）としてフォルダへ書き出せるようにした。library.db のバックアップを置き換えるものではなく、履歴つきで検索できる「読める複製」（復元はできない）。設定 → ライブラリで有効にすると iTunes XML の自動エクスポート成功時とアプリの起動時に書き出す（前回の試行から 30 分間はスキップ）ほか、「今すぐ書き出す」で手動実行できる。内容が同じならファイルを書き換えない。ファイルパス・スマートプレイリストの場所の条件の値・再生回数・スキップ回数・最終再生日時・ファイルサイズは含めない。crateforge 以外のファイルがあるフォルダには書き出さない。同期方法に git を選ぶと、書き出し後にスナップショットのファイルだけをコミットし upstream があれば push する（GitHub の公開リポジトリには push しない）。プライベートリポジトリを clone したフォルダを指定すれば GitHub に保存できる（1 つのリポジトリには 1 台の PC から書き込む）。iTunes XML の自動エクスポートと library.db のバックアップは変更していない。 (#274)
+
+### English
+
+#### Desktop
+- **Library text snapshot**: the library's contents (tracks, albums, playlists, analysis values, tags) can be written to a folder as search-friendly chunked JSON (`index.json` + `artists/<bb>/<artist>.json` + `playlists/<folder>/<name>.json`). It does not replace the library.db backup: it is a readable copy you can search, with history (it cannot be restored from). When enabled under Settings → Library it is written after each successful iTunes XML auto-export and when the app starts (skipped for 30 minutes after the last attempt), and "Write now" runs it manually. Files whose content has not changed are not rewritten. File paths, the values of smart playlist location conditions, play counts, skip counts, last played dates and file sizes are not included. It refuses to write into a folder that holds files not made by crateforge. With the git sync method the app commits only the snapshot files after writing and pushes when the branch has an upstream (it never pushes to a public GitHub repository), so pointing it at a clone of a private repository keeps it on GitHub (write to one repository from one PC). The iTunes XML auto-export and the library.db backup are unchanged. (#274)
+
 ## [v0.23.1] - 2026-11-23
 
 ### 日本語
