@@ -1,0 +1,11 @@
+{
+  "identifier": "assist",
+  "description": "DJ アシストのミニ画面 (label \"assist\"、#280)。イベント受信・ウィンドウのドラッグ/閉じる・曲名のコピーだけ",
+  "windows": ["assist"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "clipboard-manager:allow-write-text"
+  ]
+}

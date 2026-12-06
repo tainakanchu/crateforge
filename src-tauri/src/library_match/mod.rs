@@ -172,6 +172,24 @@ impl MatchIndex {
         &self.rows[index]
     }
 
+    /// 曲名だけで引く (アーティスト・長さは見ない)。
+    /// `(正規化した曲名が一致した行, 括弧書きを外して初めて一致した行)` を索引順で返す。
+    /// アーティストが取れない / 表記が違う取得元 (DJ ソフトの配信など) の照合に使う。
+    pub fn find_by_title(&self, title: &str) -> (Vec<usize>, Vec<usize>) {
+        let t = normalize(title);
+        if t.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let exact: Vec<usize> = self.by_title.get(&t).cloned().unwrap_or_default();
+        let base = normalize(&strip_trailing_brackets(title));
+        let loose = self
+            .by_base_title
+            .get(&base)
+            .map(|v| v.iter().copied().filter(|i| !exact.contains(i)).collect())
+            .unwrap_or_default();
+        (exact, loose)
+    }
+
     /// クエリに一致する既存曲を確からしい順に最大 [`MAX_HITS`] 件返す。
     pub fn find(&self, q: &MatchQuery) -> Vec<MatchHit> {
         let title = normalize(q.title);

@@ -45,6 +45,7 @@ It exposes a REST API for reading and writing the library, analysis data, and pl
 - `GET /api/tracks/{trackId}/stream` — audio streaming (`?native=true` serves device-playable formats as-is / `?original=true` original bytes / `?fmt=aac&br=192` AAC transcode)
 - `GET /api/tracks/{trackId}/analysis` — analysis results (null if not analyzed)
 - `GET /api/tracks/{trackId}/similar` — similar tracks
+- `GET /api/now-playing` — the DJ assist's current track (source, matched `trackId`, candidates) and this session's history
 - `GET /api/stats` / `GET /api/genres` / `GET /api/albums`
 - `GET /api/playlists` / `GET /api/playlists/{id}` (includes the smart criteria `smartCriteria`) / `GET /api/playlists/{id}/tracks`
   (for smart playlists, `trackCount` is the live-evaluated count)

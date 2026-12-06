@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **DJ アシスト（ミニ画面）**: 別の DJ ソフトで今かけている曲をもとに、次にかけられそうな曲を出す小さなウィンドウ（常に手前・枠なし）を追加。今の曲は Traktor / Mixxx の配信機能（Icecast、`127.0.0.1:8010`、既定オフ）で受け取るか、ミニ画面で手動で選ぶ。ライブラリの曲に特定し（候補が複数なら選び直せる）、このセッションでかけた曲を除いて、Key・BPM の差・理由つきで提案する。`GET /api/now-playing` でも読める。 (#280)
+
+### English
+
+#### Desktop
+- **DJ assist (mini window)**: a small always-on-top, frameless window that suggests what to play next based on the track playing in another DJ app. The current track comes from Traktor / Mixxx broadcasting (fake Icecast on `127.0.0.1:8010`, off by default) or is picked manually. It is matched to a library track (pick among candidates when ambiguous), and suggestions exclude tracks already played this session and show key, BPM difference and reasons. Also readable via `GET /api/now-playing`. (#280)
+
 ## [v0.23.1] - 2026-11-23
 
 ### 日本語

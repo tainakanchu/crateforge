@@ -39,7 +39,8 @@ export type CommandId =
   | "newPlaylist"
   | "newSmartPlaylist"
   | "newFolder"
-  | "openRules";
+  | "openRules"
+  | "openAssist";
 
 const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
   importFiles: { label: "ファイルを追加…", icon: "filePlus" },
@@ -58,6 +59,7 @@ const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
   newSmartPlaylist: { label: "新規スマートプレイリスト", icon: "sliders" },
   newFolder: { label: "新規フォルダ", icon: "folderPlus" },
   openRules: { label: "Rules でスマートプレイリストを定義…", icon: "layers" },
+  openAssist: { label: "DJ アシストを開く", icon: "sparkle" },
 };
 
 export function command(id: CommandId): CommandMeta {
