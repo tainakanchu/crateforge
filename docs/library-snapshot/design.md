@@ -149,8 +149,13 @@ artists は名前順、playlists はパス順。
   - 公開範囲の確認: push 先 URL (`git remote get-url --push <remote>`) が GitHub (`github.com` / `ssh.github.com`、
     https / ssh / scp 形式) なら、`gh repo view <owner/repo> --json visibility -q .visibility` で確認し、
     gh で判定できなければ未認証で `https://api.github.com/repos/<owner>/<repo>` を叩く (200 で `"private": false` なら公開)。
-    公開なら push せずエラーにする。未認証では非公開リポジトリは 404 になるので、404・通信失敗などは判定不能として push を続け、
-    戻り値 `visibilityUnknown: true` を返す (GitHub 以外の push 先も同じ)。フロントは結果のトーストに「公開範囲を確認できませんでした」と出す。
+    公開なら push せずエラーにする。未認証では非公開リポジトリは 404 になるので、404 は「公開ではない」として push を続け、
+    戻り値 `visibilityUnknown: true` を返す。フロントは結果のトーストに「公開範囲を確認できませんでした」と出す。
+    - 公開でないと確かめられなかったとき (gh で判定できず、API が 403 のレート制限・タイムアウト・通信失敗など 200 / 404 以外) は
+      push しない (fail closed)。コミットはローカルに残し、「公開範囲を確認できなかったため push しませんでした」エラーにする。
+      次回、確認できたときに先行コミットごと push する。
+    - push 先を GitHub と判定できないとき (GitHub 以外のホスト、`~/.ssh/config` の Host エイリアス `git@gh-personal:me/repo` など) は
+      確認せずに push し、`visibilityUnknown: true` を返す。エイリアスは解決しないので、公開リポジトリへ向けていても止められない。
   - push がリモートの変更で拒否された (non-fast-forward) ときは、エラーに「リモートに別の変更があります。git pull --rebase で取り込んでください」を添える。
 - 排他: 書き出し全体をプロセス内の Mutex で 1 つずつにする。実行中に呼ばれたら、auto はスキップ (`skipped: true`)、
   手動は「スナップショットを書き出し中です」エラー。

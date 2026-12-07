@@ -3693,18 +3693,15 @@ fn plan_for_roots(
     state: &ApiState,
     roots: &[PathBuf],
 ) -> Result<Vec<crate::models::ImportPlanItem>, ApiError> {
-    let db = state.db()?;
-    let items = crate::importer::plan_import(&db, roots, |_, _| {})?;
-    if items.len() > IMPORT_MAX_FILES {
-        return Err(ApiError::new(
+    // 上限はタグを読む前に確かめる (ドライブ全体などを指定されても、走査を打ち切ってすぐ 400 を返す)。
+    let files = crate::importer::collect_audio_files_capped(roots, IMPORT_MAX_FILES).map_err(|_| {
+        ApiError::new(
             StatusCode::BAD_REQUEST,
-            format!(
-                "too many files ({} found, max {IMPORT_MAX_FILES} per request)",
-                items.len()
-            ),
-        ));
-    }
-    Ok(items)
+            format!("too many files (max {IMPORT_MAX_FILES} per request)"),
+        )
+    })?;
+    let db = state.db()?;
+    Ok(crate::importer::plan_import_files(&db, &files, |_, _| {})?)
 }
 
 /// `POST /api/import/plan` — 取り込み前の計画。フォルダを展開して各ファイルのタグを読み、

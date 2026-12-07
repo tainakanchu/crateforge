@@ -48,7 +48,7 @@ import { useTrackActionRunner } from "../hooks/useTrackActionRunner";
 import { LoadRetry } from "./LoadRetry";
 import { InlineEditInput } from "./InlineEditInput";
 import type { InlineSubmitHow } from "./InlineEditInput";
-import { isAlbumNavKey, moveAlbumFocus, sliceRange } from "../lib/albumGridKeys";
+import { acceptsAlbumKey, isAlbumNavKey, moveAlbumFocus, sliceRange } from "../lib/albumGridKeys";
 import type { AlbumFocus } from "../lib/albumGridKeys";
 import { isListKeyEvent, listShortcutOf } from "../lib/listKeys";
 import { copiedTitlesMessage, parseInlineEdit, titlesClipboardText } from "../lib/inlineEdit";
@@ -102,6 +102,13 @@ interface CoversCtxMenu {
   /// どこから開いたか (カード = アルバム全曲 / 展開した曲一覧の行)。「曲名を編集」は曲の行から 1 曲のときだけ。
   source: "album" | "track";
 }
+
+/// 開いているメニュー・ポップオーバー (右クリックメニュー、サイドバーのメニュー、Menu、スクリム付きのポップオーバー)。
+/// これが出ているあいだ、Albums のキー操作は止める (キーはそのメニューのもの)。
+const POPUP_SELECTOR = '.context-menu, [role="menu"], .cb-scrim';
+/// Enter で自分の動作をする要素 (その上の Enter は Albums で取らない)。
+const INTERACTIVE_SELECTOR =
+  'button, a[href], summary, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="tab"], [role="option"]';
 
 /// 展開した曲一覧の曲名のインライン編集 (F2 / 右クリック「曲名を編集」)。
 interface TitleEditState {
@@ -736,6 +743,22 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
     });
   }, [expandedKey]);
 
+  // 編集中に展開行がスクロールで画面外へ出て入力欄ごと外れたら、編集の状態も片付ける
+  // (戻ってきたときに空の編集欄が開き直らないように)。一度表示されてから外れたときだけ。
+  const expandRowShown =
+    layout.expandRow >= 0 && rowVirtualizer.getVirtualItems().some((v) => v.index === layout.expandRow);
+  const titleEditShownRef = useRef(false);
+  useEffect(() => {
+    if (!titleEdit) {
+      titleEditShownRef.current = false;
+    } else if (expandRowShown) {
+      titleEditShownRef.current = true;
+    } else if (titleEditShownRef.current) {
+      titleEditShownRef.current = false;
+      setTitleEdit(null);
+    }
+  }, [titleEdit, expandRowShown]);
+
   /// 展開中のアルバムの曲のうち選択中のもの (アルバムの曲順)。無ければ fallback の 1 曲。
   const albumSelection = useCallback(
     (ts: Track[], fallback: Track | undefined): Track[] => {
@@ -852,7 +875,8 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
   }, []);
 
   // キー操作 (window の capture で受ける: App の Enter「選択した曲を再生」より先に取り、
-  // カードの Enter が曲の再生に化けないよう止める)。受ける条件は曲の一覧と同じ isListKeyEvent。
+  // カードの Enter が曲の再生に化けないよう止める)。受ける条件は曲の一覧と同じ isListKeyEvent に加えて、
+  // capture で先に取るぶん、ほかのメニューやビューの外の要素のキーを奪わないよう acceptsAlbumKey で絞る。
   const cardElement = (index: number) =>
     parentRef.current?.querySelector<HTMLElement>(`[data-album-index="${index}"] .cb-card`) ?? null;
   const trackElement = (index: number) =>
@@ -867,6 +891,14 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
       modalOpen: document.querySelector(".modal-overlay") !== null,
     });
     if (!accepted || list.count === 0) return;
+    const inScope = acceptsAlbumKey(e.key, {
+      popupOpen: document.querySelector(POPUP_SELECTOR) !== null,
+      inView: !!target && parentRef.current?.contains(target) === true,
+      unfocused: !target || target === document.body || target === document.documentElement,
+      interactive:
+        !!target && typeof target.closest === "function" && target.closest(INTERACTIVE_SELECTOR) !== null,
+    });
+    if (!inScope) return;
     const cmd = e.ctrlKey || e.metaKey;
     const ts = expandedTracks ?? [];
     const trackFocus =

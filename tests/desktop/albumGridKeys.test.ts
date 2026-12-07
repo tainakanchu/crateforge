@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { moveAlbumFocus, moveGridIndex, sliceRange } from "../../src/lib/albumGridKeys.ts";
-import type { AlbumGridContext } from "../../src/lib/albumGridKeys.ts";
+import { acceptsAlbumKey, moveAlbumFocus, moveGridIndex, sliceRange } from "../../src/lib/albumGridKeys.ts";
+import type { AlbumGridContext, AlbumKeyTarget } from "../../src/lib/albumGridKeys.ts";
 
 test("グリッド: ← → は 1 枚、↑ ↓ は 1 行、Home / End、端では動かない", () => {
   // 10 枚・4 列: 行 0 = 0..3, 行 1 = 4..7, 行 2 = 8..9
@@ -80,4 +80,37 @@ test("sliceRange: 順不同・両端を含む・配列に収める", () => {
   assert.deepEqual(sliceRange(xs, 2, 0), ["a", "b", "c"]);
   assert.deepEqual(sliceRange(xs, 1, 9), ["b", "c", "d"]);
   assert.deepEqual(sliceRange([], 0, 1), []);
+});
+
+test("acceptsAlbumKey: メニューが開いているあいだ・ビューの外の要素のキーは奪わない", () => {
+  const at = (over: Partial<AlbumKeyTarget> = {}): AlbumKeyTarget => ({
+    popupOpen: false,
+    inView: false,
+    unfocused: false,
+    interactive: false,
+    ...over,
+  });
+  const keys = ["ArrowDown", "Home", "Enter", "Escape", "Delete", "F2", "c", "ContextMenu"];
+  // メニュー・ポップオーバーが開いていれば、どのキーも扱わない (ビューの中でも)。
+  for (const k of keys) {
+    assert.equal(acceptsAlbumKey(k, at({ popupOpen: true, inView: true })), false, k);
+    assert.equal(acceptsAlbumKey(k, at({ popupOpen: true, unfocused: true })), false, k);
+  }
+  // ビューの中 / フォーカスなし: どのキーも扱う。
+  for (const k of keys) {
+    assert.equal(acceptsAlbumKey(k, at({ inView: true })), true, k);
+    assert.equal(acceptsAlbumKey(k, at({ unfocused: true })), true, k);
+  }
+  // ビューの中でも、ボタンの上の Enter はそのボタンに任せる (ほかのキーは扱う)。
+  assert.equal(acceptsAlbumKey("Enter", at({ inView: true, interactive: true })), false);
+  assert.equal(acceptsAlbumKey("ArrowDown", at({ inView: true, interactive: true })), true);
+  assert.equal(acceptsAlbumKey("Delete", at({ inView: true, interactive: true })), true);
+  // ビューの外の要素 (サイドバー・ツールバーのボタンなど): カーソル移動のキーだけ。
+  for (const k of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]) {
+    assert.equal(acceptsAlbumKey(k, at({ interactive: true })), true, k);
+  }
+  for (const k of ["Enter", "Escape", "Delete", "F2", "c", "a", "ContextMenu", "F10"]) {
+    assert.equal(acceptsAlbumKey(k, at({ interactive: true })), false, k);
+    assert.equal(acceptsAlbumKey(k, at()), false, k);
+  }
 });

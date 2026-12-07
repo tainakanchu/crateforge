@@ -4,6 +4,8 @@ import {
   copiedTitlesMessage,
   editableColumns,
   initialEditValue,
+  isImeKeyEvent,
+  shouldCommitOnBlur,
   nextEditableColumn,
   parseInlineEdit,
   titlesClipboardText,
@@ -73,4 +75,17 @@ test("曲名のコピー: 渡した順に改行区切り、トーストの文言
   assert.equal(titlesClipboardText([{ name: "A" }, { name: null }, { name: "C" }]), "A\n\nC");
   assert.equal(copiedTitlesMessage(1), "曲名をコピーしました");
   assert.equal(copiedTitlesMessage(3), "3 曲の曲名をコピーしました");
+});
+
+test("blur の確定: ウィンドウの中のフォーカス移動だけ (非アクティブになった blur は確定しない)", () => {
+  assert.equal(shouldCommitOnBlur(true), true);
+  assert.equal(shouldCommitOnBlur(false), false);
+});
+
+test("IME の変換に使われているキー (isComposing か keyCode 229)", () => {
+  assert.equal(isImeKeyEvent({ isComposing: true, keyCode: 13 }), true);
+  // WebKit: 変換を確定する Enter は isComposing = false / keyCode 229 で届く。
+  assert.equal(isImeKeyEvent({ isComposing: false, keyCode: 229 }), true);
+  assert.equal(isImeKeyEvent({ isComposing: false, keyCode: 13 }), false);
+  assert.equal(isImeKeyEvent({}), false);
 });

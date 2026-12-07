@@ -580,6 +580,21 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
     if (cellEdit && editRowTrack && editRowTrack.trackId !== cellEdit.trackId) setCellEdit(null);
   }, [cellEdit, editRowTrack]);
   useEffect(() => setCellEdit(null), [list.key]);
+  // 編集中の行がスクロールで画面外へ出て入力欄ごと外れたら、編集の状態も片付ける
+  // (戻ってきたときに空の編集欄が開き直らないように)。一度表示されてから外れたときだけ
+  // (F2 で画面外の行へスクロールする途中では閉じない)。
+  const editRowShown = cellEdit ? virtualItems.some((v) => v.index === cellEdit.index) : false;
+  const editShownRef = useRef(false);
+  useEffect(() => {
+    if (!cellEdit) {
+      editShownRef.current = false;
+    } else if (editRowShown) {
+      editShownRef.current = true;
+    } else if (editShownRef.current) {
+      editShownRef.current = false;
+      setCellEdit(null);
+    }
+  }, [cellEdit, editRowShown]);
 
   /// 選択中の曲 (or 渡した ID) の曲名を、一覧の表示順で改行区切りにしてクリップボードへ。
   const copyTitles = useCallback(

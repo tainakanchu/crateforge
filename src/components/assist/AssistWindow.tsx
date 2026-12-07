@@ -17,6 +17,7 @@ import type { Track } from "../../types";
 import { isTauri } from "../../lib/env";
 import { writeClipboardText } from "../../lib/clipboard";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
+import { isImeKeyEvent } from "../../lib/inlineEdit";
 import { energyArrow, formatAgo, formatBpmDiff, suggestionReasons } from "../../lib/assistReasons";
 import { Icon } from "../Icon";
 import "./assist.css";
@@ -89,7 +90,11 @@ export function AssistWindow() {
 
   useEffect(() => {
     if (!isTauri) return;
-    np.getState().then(setSnap, (e) => setError(String(e)));
+    // 取得より先に `now-playing-changed` が届いていたら、そちら (新しい方) を残す。
+    np.getState().then(
+      (s) => setSnap((cur) => cur ?? s),
+      (e) => setError(String(e)),
+    );
   }, []);
   useTauriEvent(() => np.onNowPlayingChanged(setSnap), []);
 
@@ -457,6 +462,8 @@ function ManualSearch({ onPick, onClose }: { onPick: (id: number) => void; onClo
         placeholder="曲名・アーティストで検索"
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
+          // IME 変換中の Enter / Esc は変換に使う (確定の Enter で先頭の候補を選ばない)。
+          if (isImeKeyEvent(e.nativeEvent)) return;
           if (e.key === "Escape") onClose();
           if (e.key === "Enter" && hits[0]) onPick(hits[0].trackId);
         }}

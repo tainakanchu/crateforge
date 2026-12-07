@@ -134,6 +134,7 @@ The response has the counts `imported` / `skipped` / `replaced` / `failed` and p
 - `paths` must be absolute, up to 1000 per request, and a request handles up to 20,000 files. Relative paths, paths that do not exist and an empty array are `400`.
 - The same song on a different album (same artist, title and length) is a `probable` match and is not imported by default. To keep whole albums together, check the matches with `/api/import/plan` first, then use `duplicates: "import"` or `items`.
 - The request does not respond until the import has finished. Split large imports by folder.
+- The loopback-only endpoints (import and "Convert and replace") also respond `403` when `Host` is not `localhost` / `127.0.0.1` / `[::1]`, or when the request carries an `Origin` that is not a loopback origin. Call them as `http://127.0.0.1:<port>` or `http://localhost:<port>`.
 
 ### Playlists
 

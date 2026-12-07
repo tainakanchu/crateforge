@@ -42,6 +42,8 @@ const STATE_PORT: &str = "now_playing_icecast_port";
 const MAX_HISTORY: usize = 500;
 /// Snapshot に載せる履歴の件数。
 const SNAPSHOT_HISTORY: usize = 30;
+/// 同じポートで待ち受けを作り直すとき、bind が「使用中」で失敗しても待ってやり直す上限。
+const REBIND_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,6 +128,10 @@ struct Inner {
 #[derive(Clone)]
 pub struct NowPlayingService {
     inner: Arc<Mutex<Inner>>,
+    /// 待ち受けの作り直し (設定の保存 → 古いサーバーを止める → 新しく bind) を 1 つずつにする。
+    /// 並べて走ると、後の bind が「使用中」で失敗して先に立った正常なサーバーを捨ててしまう。
+    /// `inner` より先に取る (`inner` を握ったままこれを取らない)。
+    apply: Arc<Mutex<()>>,
     env: Arc<dyn Env>,
 }
 
@@ -146,8 +152,13 @@ impl NowPlayingService {
                 port: DEFAULT_PORT,
                 ..Default::default()
             })),
+            apply: Arc::new(Mutex::new(())),
             env,
         }
+    }
+
+    fn lock_apply(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.apply.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -198,7 +209,9 @@ impl NowPlayingService {
     }
 
     /// 取得元から届いた artist / title。同じ値の再送は無視する。
-    pub fn on_raw(&self, info: TrackInfo, source: Source, via: Option<&'static str>) {
+    pub fn on_raw(&self, mut info: TrackInfo, source: Source, via: Option<&'static str>) {
+        // ネットワークから来た値なので、履歴に積む前に長さを切り詰める。
+        info.clamp();
         if info.is_empty() {
             return;
         }
@@ -338,11 +351,13 @@ impl NowPlayingService {
         if port == 0 {
             return Err("ポート番号が不正です".into());
         }
+        // 保存と適用をまとめて直列にする (保存した設定と動いているサーバーが食い違わないように)。
+        let _apply = self.lock_apply();
         let db = self.env.open_db()?;
         db.set_state(STATE_ENABLED, if enabled { "1" } else { "0" })
             .and_then(|_| db.set_state(STATE_PORT, &port.to_string()))
             .map_err(|e| e.to_string())?;
-        Ok(self.apply_icecast(enabled, port))
+        Ok(self.apply_icecast_serialized(enabled, port))
     }
 
     /// 保存済みの設定で待ち受けを始める (起動時)。
@@ -360,14 +375,26 @@ impl NowPlayingService {
     }
 
     fn apply_icecast(&self, enabled: bool, port: u16) -> Snapshot {
-        // 古いサーバーはロックの外で止める (止まるまで最大 POLL 待つ)。
+        let _apply = self.lock_apply();
+        self.apply_icecast_serialized(enabled, port)
+    }
+
+    /// [`Self::apply`] を握った状態で呼ぶ。
+    fn apply_icecast_serialized(&self, enabled: bool, port: u16) -> Snapshot {
+        // 古いサーバーは状態のロックの外で止める (止まるまで最大 POLL 待つ)。
         let old = {
             let mut inner = self.lock();
+            // 同じ設定でもう待ち受けているなら作り直さない (配信中の接続を切らない)。
+            if enabled && inner.enabled && inner.port == port && inner.server.is_some() {
+                return self.emit_locked(&inner);
+            }
             inner.enabled = enabled;
             inner.port = port;
             inner.error = None;
             inner.server.take()
         };
+        // 今まで使っていたポートを使い直すか (止めた直後は bind が「使用中」になることがある)。
+        let reuses_port = old.as_ref().is_some_and(|s| s.local_addr().port() == port);
         if let Some(s) = old {
             s.stop();
         }
@@ -378,7 +405,21 @@ impl NowPlayingService {
             let on_track: icecast::OnTrack = Arc::new(move |info, via| {
                 this.on_raw(info, Source::Icecast, Some(via));
             });
-            match IcecastServer::start(&format!("{BIND_HOST}:{port}"), on_track) {
+            let bind = format!("{BIND_HOST}:{port}");
+            let deadline = std::time::Instant::now() + REBIND_WAIT;
+            let res = loop {
+                match IcecastServer::start(&bind, on_track.clone()) {
+                    Err(e)
+                        if reuses_port
+                            && e.kind() == std::io::ErrorKind::AddrInUse
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    res => break res,
+                }
+            };
+            match res {
                 Ok(s) => started = Some(s),
                 Err(e) => {
                     crate::logging::write_line(
@@ -389,10 +430,15 @@ impl NowPlayingService {
                 }
             }
         }
-        let mut inner = self.lock();
-        inner.server = started;
-        inner.error = error;
-        self.emit_locked(&inner)
+        let (snap, prev) = {
+            let mut inner = self.lock();
+            let prev = std::mem::replace(&mut inner.server, started);
+            inner.error = error;
+            (self.emit_locked(&inner), prev)
+        };
+        // 直列化しているので普通は None。残っていても、止める (スレッドの join) のは状態のロックの外で。
+        drop(prev);
+        snap
     }
 
     /// 実際に待ち受けているアドレス (テスト用)。
@@ -403,6 +449,7 @@ impl NowPlayingService {
 
     /// 終了時に待ち受けを止める。
     pub fn shutdown(&self) {
+        let _apply = self.lock_apply();
         let old = self.lock().server.take();
         if let Some(s) = old {
             s.stop();
@@ -550,6 +597,87 @@ mod tests {
         assert_eq!(cur.source, Source::Manual);
         assert_eq!(cur.title, "Near");
         assert!(svc.set_manual(999).is_err());
+    }
+
+    /// オン/オフを並べて適用しても (毎回本当に作り直す)、設定と待ち受けの状態が食い違わない。
+    #[test]
+    fn concurrent_apply_stays_consistent() {
+        let (svc, _rx, _env) = service();
+        for _ in 0..5 {
+            // ポート 0 = 毎回 OS が空きポートを選ぶ (他のテストとポートを取り合わない)。
+            let threads: Vec<_> = (0..8)
+                .map(|i| {
+                    let svc = svc.clone();
+                    std::thread::spawn(move || svc.apply_icecast(i % 2 == 0, 0))
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            let s = svc.snapshot();
+            assert_eq!(s.icecast.running, s.icecast.enabled, "{:?}", s.icecast.error);
+            assert!(s.icecast.error.is_none(), "{:?}", s.icecast.error);
+            let s = svc.apply_icecast(true, 0);
+            assert!(s.icecast.running, "{:?}", s.icecast.error);
+        }
+        svc.shutdown();
+        assert!(!svc.snapshot().icecast.running);
+    }
+
+    /// 同じ設定の適用は作り直さない (配信中の接続を切らない)。設定が変われば、同じポートでも作り直せる。
+    #[test]
+    fn reapply_keeps_server_and_restart_reuses_port() {
+        let (svc, _rx, _env) = service();
+        svc.apply_icecast(true, 0);
+        let addr = svc.icecast_addr().unwrap();
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        c.write_all(b"SOURCE /live HTTP/1.0\r\n\r\n").unwrap();
+        // 応答ヘッダ (空行まで) を読み切る。
+        let mut resp = Vec::new();
+        let mut one = [0u8; 1];
+        while !resp.ends_with(b"\r\n\r\n") {
+            c.read_exact(&mut one).unwrap();
+            resp.push(one[0]);
+        }
+        assert!(resp.starts_with(b"HTTP/1.0 200"));
+        // 同じ設定: 同じサーバーのまま、配信の接続も生きている。
+        let s = svc.apply_icecast(true, 0);
+        assert!(s.icecast.running);
+        assert_eq!(svc.icecast_addr().unwrap(), addr);
+        c.set_read_timeout(Some(Duration::from_millis(600))).unwrap();
+        let r = c.read(&mut one);
+        assert!(
+            matches!(&r, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+            "source connection was closed: {r:?}"
+        );
+        // 設定が変わる (0 → 実際のポート番号): 止めて、同じポートで待ち受け直す。
+        let s = svc.apply_icecast(true, addr.port());
+        assert!(s.icecast.running, "{:?}", s.icecast.error);
+        assert_eq!(svc.icecast_addr().unwrap(), addr);
+        // 古いサーバーの接続は閉じられる。
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let r = c.read(&mut one);
+        assert!(
+            !matches!(&r, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+            "old source connection still open: {r:?}"
+        );
+        svc.shutdown();
+    }
+
+    /// ネットワークから来た長すぎる値は切り詰める。提案の件数は頭打ち (桁あふれしない)。
+    #[test]
+    fn long_fields_are_clamped_and_limit_is_bounded() {
+        let (svc, rx, _env) = service();
+        svc.on_raw(info(&"a".repeat(100_000), &"t".repeat(100_000)), Source::Icecast, None);
+        let cur = rx.recv().unwrap().current.unwrap();
+        assert_eq!(cur.artist.len(), ogg::MAX_FIELD_CHARS);
+        assert_eq!(cur.title.len(), ogg::MAX_FIELD_CHARS);
+        svc.set_manual(1).unwrap();
+        let opts = SuggestOpts {
+            limit: usize::MAX,
+            ..Default::default()
+        };
+        assert_eq!(ids(&svc.suggestions(&opts).unwrap()), vec![2, 3, 5, 6, 4]);
     }
 
     /// 結合テスト: Icecast の SOURCE 接続に Ogg Vorbis (コメント付き) を流すと、

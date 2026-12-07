@@ -205,6 +205,79 @@ fn is_loopback_only_path(path: &str) -> bool {
         || path == "/api/import/plan"
 }
 
+/// `host[:port]` (Host ヘッダ / URI の authority) がこの PC 自身を指す名前か
+/// (`127.0.0.0/8`・`localhost`・`[::1]`。ポートは任意)。
+fn is_loopback_authority(authority: &str) -> bool {
+    let authority = authority.trim();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        // IPv6 リテラル: `[::1]` / `[::1]:8080`
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !(after.is_empty() || is_port_suffix(after)) {
+            return false;
+        }
+        return addr
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+            Some(_) => return false,
+            None => authority,
+        }
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `:<数字>` か。
+fn is_port_suffix(s: &str) -> bool {
+    s.strip_prefix(':')
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Origin ヘッダがこの PC 自身のオリジン (`http(s)://<ループバックの名前>[:port]`) か。
+fn is_loopback_origin(origin: &str) -> bool {
+    let origin = origin.trim();
+    let rest = ["http://", "https://"].iter().find_map(|scheme| {
+        origin
+            .get(..scheme.len())
+            .filter(|p| p.eq_ignore_ascii_case(scheme))
+            .map(|_| &origin[scheme.len()..])
+    });
+    rest.is_some_and(|authority| !authority.contains('/') && is_loopback_authority(authority))
+}
+
+/// ループバック専用パスへのリクエストが、ブラウザ経由の DNS リバインディング / 他サイトからの
+/// 送信でないことを確かめる。接続元が 127.0.0.1 でも、悪意のあるページが自分のドメインを
+/// 127.0.0.1 に向け直せばブラウザはこの API へ届くので、接続元の IP だけでは足りない。
+/// - Host (HTTP/2 では URI の authority) がループバックの名前でなければ拒否。
+///   Host が無いリクエスト (HTTP/1.0・プロセス内のテスト) はブラウザからではないので通す。
+/// - Origin が付いていて、ループバックのオリジンでなければ拒否 (`null` も拒否)。
+fn is_same_machine_request<B>(req: &axum::http::Request<B>) -> bool {
+    use axum::http::header::{HOST, ORIGIN};
+    let headers = req.headers();
+    if headers.get_all(HOST).iter().count() > 1 || headers.get_all(ORIGIN).iter().count() > 1 {
+        return false;
+    }
+    let host_ok = match headers.get(HOST) {
+        Some(v) => v.to_str().is_ok_and(is_loopback_authority),
+        None => req
+            .uri()
+            .authority()
+            .is_none_or(|a| is_loopback_authority(a.as_str())),
+    };
+    let origin_ok = match headers.get(ORIGIN) {
+        Some(v) => v.to_str().is_ok_and(is_loopback_origin),
+        None => true,
+    };
+    host_ok && origin_ok
+}
+
 /// `/api/cast/media/{ticket}` 形式 (区切りを含まない 1 セグメント) か判定する。
 fn is_cast_media_path(path: &str) -> bool {
     path.strip_prefix("/api/cast/media/")
@@ -399,6 +472,11 @@ async fn auth_guard(
         .unwrap_or_else(|| std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
 
     if peer_ip.is_loopback() {
+        // ループバック専用パスは、接続元だけでなく Host / Origin もこの PC 自身のものに限る
+        // (DNS リバインディング対策。ほかのパスの扱いは変えない)。
+        if is_loopback_only_path(req.uri().path()) && !is_same_machine_request(&req) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
         return next.run(req).await;
     }
 
@@ -5164,6 +5242,79 @@ mod tests {
         assert!(is_loopback_only_path("/api/import"));
         assert!(is_loopback_only_path("/api/import/plan"));
         assert!(!is_loopback_only_path("/api/imports"));
+    }
+
+    /// ループバック専用パスは、接続元がこの PC でも Host / Origin が外のものなら 403
+    /// (DNS リバインディング対策)。ほかのパスは Host / Origin を見ない。
+    #[tokio::test]
+    async fn case_loopback_only_paths_reject_foreign_host_and_origin() {
+        let (dir, app) = setup();
+        let body = json!({ "paths": [dir.path().to_string_lossy()] });
+        let post = |headers: Vec<(&'static str, &'static str)>, uri: &'static str| {
+            let (app, body) = (app.clone(), body.clone());
+            async move { req_with_headers(app, "POST", uri, &headers, Some(body)).await.0 }
+        };
+        for uri in ["/api/import/plan", "/api/import"] {
+            // 外の名前の Host (リバインディング) / 外のオリジンは拒否。
+            for headers in [
+                vec![("host", "evil.example:8080")],
+                vec![("host", "evil.example")],
+                vec![("host", "192.168.1.10:8080")],
+                vec![("host", "127.0.0.1.evil.example")],
+                vec![("host", "localhost.evil.example:80")],
+                vec![("host", "127.0.0.1:8080"), ("origin", "https://evil.example")],
+                vec![("host", "localhost:8080"), ("origin", "null")],
+                vec![("origin", "http://evil.example")],
+            ] {
+                assert_eq!(post(headers.clone(), uri).await, StatusCode::FORBIDDEN, "{uri} {headers:?}");
+            }
+            // この PC 自身の名前は通す (Host 無しも)。
+            for headers in [
+                vec![],
+                vec![("host", "127.0.0.1:8080")],
+                vec![("host", "127.0.0.1")],
+                vec![("host", "LocalHost:8080")],
+                vec![("host", "[::1]:8080")],
+                vec![("host", "localhost:8080"), ("origin", "http://localhost:8080")],
+                vec![("host", "127.0.0.1:8080"), ("origin", "http://127.0.0.1:5173")],
+                vec![("host", "[::1]:8080"), ("origin", "http://[::1]:8080")],
+            ] {
+                assert_eq!(post(headers.clone(), uri).await, StatusCode::OK, "{uri} {headers:?}");
+            }
+        }
+        // convert-replace も同じ (状態の取得: 無いジョブは 404、外の Host は 403)。
+        let get = |headers: Vec<(&'static str, &'static str)>| {
+            let app = app.clone();
+            async move {
+                req_with_headers(app, "GET", "/api/convert-replace/nope", &headers, None).await.0
+            }
+        };
+        assert_eq!(get(vec![("host", "evil.example")]).await, StatusCode::FORBIDDEN);
+        assert_eq!(get(vec![("host", "127.0.0.1:8080")]).await, StatusCode::NOT_FOUND);
+        // ほかのパスは従来どおり。
+        let (status, _) = req_with_headers(
+            app.clone(),
+            "GET",
+            "/api/health",
+            &[("host", "evil.example"), ("origin", "https://evil.example")],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        assert!(is_loopback_authority("127.0.0.1"));
+        assert!(is_loopback_authority("127.5.6.7:1"));
+        assert!(is_loopback_authority("localhost."));
+        assert!(is_loopback_authority("[::1]"));
+        assert!(!is_loopback_authority(""));
+        assert!(!is_loopback_authority("[::1]x"));
+        assert!(!is_loopback_authority("[::2]:80"));
+        assert!(!is_loopback_authority("localhost:"));
+        assert!(!is_loopback_authority("user@localhost"));
+        assert!(!is_loopback_origin("http://localhost:80/path"));
+        assert!(!is_loopback_origin("ftp://localhost"));
+        assert!(!is_loopback_origin("tauri://localhost"));
+        assert!(is_loopback_origin("HTTP://localhost"));
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@
 //! - アプリはリポジトリを作らない (`<root>` が git リポジトリのトップでなければエラー)。
 //! - 認証はユーザーの git の資格情報に任せる (トークンをアプリで持たない)。対話プロンプトは出さない。
 //! - push 前に push 先が GitHub なら公開範囲を確認し (gh → 未認証の GitHub API)、公開なら push しない。
+//!   公開でないと確かめられなかったとき (レート制限・タイムアウト・通信失敗) も push しない。
 //! - 1 つのリポジトリには 1 台の PC から書き込む前提 (pull / merge はしない)。
 //! - 子プロセスには [`CHILD_TIMEOUT`] のタイムアウトを付け、超えたら kill する。
 
@@ -27,7 +28,8 @@ pub struct GitOutcome {
     pub pushed: bool,
     /// 判定した GitHub リポジトリの公開範囲 ("PRIVATE" / "PUBLIC" / "INTERNAL")。判定しなかった / できなかったら None。
     pub visibility: Option<String>,
-    /// push したが公開範囲を判定できなかった (GitHub 以外の push 先、gh も API も答えなかった)。
+    /// push したが公開範囲を判定できなかった (GitHub と分からない push 先、または未認証の API が 404 で
+    /// 「公開ではない」としか分からなかった)。
     pub visibility_unknown: bool,
 }
 
@@ -202,43 +204,97 @@ fn visibility_via_gh(root: &Path, repo: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// 未認証の GitHub API で公開範囲を調べる。200 で `"private": false` なら "PUBLIC"。
-/// 未認証では非公開リポジトリは 404 になるので、それ以外 (404・通信失敗・レート制限) は判定不能 (None)。
-fn visibility_via_api(repo: &str) -> Option<String> {
+/// 未認証の GitHub API の答え。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiVisibility {
+    /// 200 で `"private": false`。
+    Public,
+    /// 200 で `"private": true` (未認証では通常起きない)。
+    Private,
+    /// 404。未認証から見えない = 公開ではない (非公開か、存在しない)。
+    NotFound,
+    /// それ以外 (403 のレート制限・タイムアウト・通信失敗など)。公開かどうか分からない。
+    Unknown,
+}
+
+/// 未認証の GitHub API で公開範囲を調べる。
+fn visibility_via_api(repo: &str) -> ApiVisibility {
     let url = format!("https://api.github.com/repos/{repo}");
     // このコマンドは同期関数なので、専用スレッドに小さなランタイムを立てて待つ
     // (呼び出し元が tokio のランタイム上かどうかに依存しない)。
-    std::thread::spawn(move || -> Option<String> {
-        let rt = tokio::runtime::Builder::new_current_thread()
+    std::thread::spawn(move || -> ApiVisibility {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .ok()?;
+        else {
+            return ApiVisibility::Unknown;
+        };
         rt.block_on(async move {
-            let client = reqwest::Client::builder()
+            let Ok(client) = reqwest::Client::builder()
                 .user_agent("Crateforge")
                 .timeout(Duration::from_secs(15))
                 .build()
-                .ok()?;
-            let resp = client
+            else {
+                return ApiVisibility::Unknown;
+            };
+            let Ok(resp) = client
                 .get(&url)
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
-                .ok()?;
-            if resp.status() != reqwest::StatusCode::OK {
-                return None;
-            }
-            let v: serde_json::Value = resp.json().await.ok()?;
-            match v.get("private").and_then(|p| p.as_bool()) {
-                Some(false) => Some("PUBLIC".to_string()),
-                Some(true) => Some("PRIVATE".to_string()),
-                None => None,
+            else {
+                return ApiVisibility::Unknown;
+            };
+            match resp.status() {
+                reqwest::StatusCode::NOT_FOUND => ApiVisibility::NotFound,
+                reqwest::StatusCode::OK => {
+                    let private = resp
+                        .json::<serde_json::Value>()
+                        .await
+                        .ok()
+                        .and_then(|v| v.get("private").and_then(|p| p.as_bool()));
+                    match private {
+                        Some(false) => ApiVisibility::Public,
+                        Some(true) => ApiVisibility::Private,
+                        None => ApiVisibility::Unknown,
+                    }
+                }
+                _ => ApiVisibility::Unknown,
             }
         })
     })
     .join()
-    .ok()
-    .flatten()
+    .unwrap_or(ApiVisibility::Unknown)
+}
+
+/// GitHub の push 先へ push してよいかの判定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PushCheck {
+    /// push してよい。`visibility` は判定できた公開範囲 (404 で「公開ではない」とだけ分かったときは None)。
+    Allow { visibility: Option<String> },
+    /// 公開リポジトリ。push しない。
+    DenyPublic,
+    /// 公開でないと確かめられなかった。push しない。
+    DenyUnknown,
+}
+
+/// gh の答え (`gh` が無い・失敗なら None) と、未認証 API の答え (gh で分からなかったときだけ呼ぶ) から判定する。
+/// 公開でないと分かったとき (gh が PUBLIC 以外を返した / API が private / API が 404) だけ push を許す。
+fn check_github_push(gh: Option<String>, api: impl FnOnce() -> ApiVisibility) -> PushCheck {
+    match gh {
+        Some(v) if v.eq_ignore_ascii_case("public") => PushCheck::DenyPublic,
+        Some(v) => PushCheck::Allow {
+            visibility: Some(v),
+        },
+        None => match api() {
+            ApiVisibility::Public => PushCheck::DenyPublic,
+            ApiVisibility::Private => PushCheck::Allow {
+                visibility: Some("PRIVATE".to_string()),
+            },
+            ApiVisibility::NotFound => PushCheck::Allow { visibility: None },
+            ApiVisibility::Unknown => PushCheck::DenyUnknown,
+        },
+    }
 }
 
 /// push の失敗メッセージ。リモートに別の変更がある (non-fast-forward) ときは取り込み方を添える。
@@ -336,18 +392,23 @@ pub fn sync(root: &Path, message: &str) -> Result<GitOutcome, String> {
     }
 
     // プライバシー保護: GitHub の公開リポジトリへは push しない。push 先 URL (pushurl 優先) で判定する。
+    // 公開でないと確かめられなかったとき (レート制限・タイムアウト・通信失敗) も push しない。
+    // GitHub と分からない push 先 (他のホスト、ssh の Host エイリアス) は確認せずに push する。
     let push_url = git_ok(root, &["remote", "get-url", "--push", &remote]).unwrap_or_default();
     if let Some(repo) = parse_github_repo(&push_url) {
-        outcome.visibility =
-            visibility_via_gh(root, &repo).or_else(|| visibility_via_api(&repo));
-        if outcome
-            .visibility
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("public"))
-        {
-            return Err(format!(
-                "{repo} は公開リポジトリのため push しませんでした。プライベートリポジトリを使ってください"
-            ));
+        match check_github_push(visibility_via_gh(root, &repo), || visibility_via_api(&repo)) {
+            PushCheck::Allow { visibility } => outcome.visibility = visibility,
+            PushCheck::DenyPublic => {
+                return Err(format!(
+                    "{repo} は公開リポジトリのため push しませんでした。プライベートリポジトリを使ってください"
+                ));
+            }
+            PushCheck::DenyUnknown => {
+                return Err(format!(
+                    "{repo} の公開範囲を確認できなかったため push しませんでした (変更はローカルにコミット済みで、次回確認できたときに push します)。\
+                     ネットワークを確認するか、gh (GitHub CLI) をインストールして gh auth login してください"
+                ));
+            }
         }
     }
     outcome.visibility_unknown = outcome.visibility.is_none();
@@ -366,7 +427,7 @@ pub fn sync(root: &Path, message: &str) -> Result<GitOutcome, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_github_repo, push_error};
+    use super::{check_github_push, parse_github_repo, push_error, ApiVisibility, PushCheck};
 
     #[test]
     fn parses_github_urls() {
@@ -396,6 +457,33 @@ mod tests {
         assert_eq!(parse_github_repo("https://github.com/me"), None);
         assert_eq!(parse_github_repo("https://github.example.com/me/r"), None);
         assert_eq!(parse_github_repo("file:///srv/github.com/me/r"), None);
+    }
+
+    #[test]
+    fn github_push_is_allowed_only_when_known_not_public() {
+        let never = || -> ApiVisibility { panic!("gh が答えたら API は呼ばない") };
+        assert_eq!(
+            check_github_push(Some("PRIVATE".into()), never),
+            PushCheck::Allow { visibility: Some("PRIVATE".into()) }
+        );
+        assert_eq!(
+            check_github_push(Some("INTERNAL".into()), never),
+            PushCheck::Allow { visibility: Some("INTERNAL".into()) }
+        );
+        assert_eq!(check_github_push(Some("Public".into()), never), PushCheck::DenyPublic);
+        // gh で分からないときは未認証 API。
+        assert_eq!(check_github_push(None, || ApiVisibility::Public), PushCheck::DenyPublic);
+        assert_eq!(
+            check_github_push(None, || ApiVisibility::Private),
+            PushCheck::Allow { visibility: Some("PRIVATE".into()) }
+        );
+        // 404 = 未認証から見えない = 公開ではない。
+        assert_eq!(
+            check_github_push(None, || ApiVisibility::NotFound),
+            PushCheck::Allow { visibility: None }
+        );
+        // レート制限・タイムアウト・通信失敗: 確かめられないので push しない。
+        assert_eq!(check_github_push(None, || ApiVisibility::Unknown), PushCheck::DenyUnknown);
     }
 
     #[test]

@@ -102,6 +102,27 @@ export function parseInlineEdit(
   return { kind: "save", edit: { [col]: input } };
 }
 
+// ---- 入力欄のイベントの解釈 ----
+
+/**
+ * 入力欄の blur を確定 (保存して閉じる) として扱うか。
+ * ウィンドウが非アクティブになっただけの blur (別のアプリへ切り替えた・別のウィンドウを押した。
+ * このとき `document.hasFocus()` は false) では確定しない: 書きかけの値を保存せず、欄も閉じない
+ * (ウィンドウへ戻ると同じ欄にフォーカスが戻り、続きを打てる)。
+ * ウィンドウの中でフォーカスが移った blur (別の行のクリックなど) は確定する。
+ */
+export function shouldCommitOnBlur(documentHasFocus: boolean): boolean {
+  return documentHasFocus;
+}
+
+/**
+ * IME の変換に使われているキーか (変換の確定の Enter・取り消しの Esc を、編集の確定・取り消しにしない)。
+ * WebKit (macOS) は変換を確定する Enter の keydown を isComposing = false で届けるので、keyCode 229 も見る。
+ */
+export function isImeKeyEvent(e: { isComposing?: boolean; keyCode?: number }): boolean {
+  return e.isComposing === true || e.keyCode === 229;
+}
+
 // ---- 曲名のコピー ----
 
 /** クリップボードに入れる文字列 (曲名を渡した順に改行でつなぐ。曲名が無い曲は空行)。 */
