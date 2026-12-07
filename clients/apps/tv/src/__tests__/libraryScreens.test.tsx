@@ -13,8 +13,15 @@ jest.mock("@/components/focus", () => {
   const React = require("react");
   const { View } = require("react-native");
   return {
-    Focusable: ({ children, accessibilityLabel }: { children: ReactNode; accessibilityLabel?: string }) =>
-      React.createElement(View, { accessibilityLabel, accessible: true }, children),
+    Focusable: ({
+      children,
+      accessibilityLabel,
+      onSelect,
+    }: {
+      children: ReactNode;
+      accessibilityLabel?: string;
+      onSelect?: () => void;
+    }) => React.createElement(View, { accessibilityLabel, accessible: true, onPress: onSelect }, children),
   };
 });
 
@@ -116,6 +123,37 @@ describe("TV アルバム一覧: 同名のアルバム", () => {
       "Greatest Hits, ABBA ・ 1曲",
       "Greatest Hits, Queen ・ 1曲",
     ]);
+  });
+});
+
+describe("TV アルバム一覧: 不明なアルバムの分割（#281）", () => {
+  test("アーティストごと / フォルダごとの行が末尾に並び、詳細は albumKey でその行の曲だけ", async () => {
+    const urls = mockApi({
+      "/api/albums": [
+        { album: "", albumArtist: null, trackCount: 2, sampleTrackId: 7, albumKey: "unkd:c:/rips/disc", folderPath: "C:\\Rips\\Disc" },
+        { album: "", albumArtist: "Kumo", trackCount: 1, sampleTrackId: 8, albumKey: "unka:kumo" },
+        album("Blue", "Aoi", 1),
+      ],
+      // 古いホストのように不明なアルバムの曲を全部返しても、キーで絞る。
+      "/api/tracks": [
+        { trackId: 11, id: 11, name: "Folder Song", album: null, artist: null, albumArtist: null, compilation: false, locationPath: "C:\\Rips\\Disc\\1.mp3" },
+        { trackId: 12, id: 12, name: "Kumo Song", album: "", artist: "Kumo", albumArtist: null, compilation: false, locationPath: "C:\\Rips\\Disc\\2.mp3" },
+      ],
+    });
+    const screen = await renderScreen(<AlbumsScreen />);
+    await waitFor(() => expect(screen.getByText("Blue")).toBeTruthy());
+    expect(screen.getAllByLabelText(/曲$/).map((el) => String(el.props.accessibilityLabel))).toEqual([
+      "Blue, Aoi ・ 1曲",
+      "不明なアルバム, Kumo ・ 1曲",
+      "不明なアルバム, Disc ・ 2曲",
+    ]);
+
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText("不明なアルバム, Disc ・ 2曲"));
+    });
+    await waitFor(() => expect(screen.getByText("Folder Song")).toBeTruthy());
+    expect(screen.queryByText("Kumo Song")).toBeNull();
+    expect(urls.some((u) => u.includes("albumKey=unkd%3Ac%3A%2Frips%2Fdisc"))).toBe(true);
   });
 });
 

@@ -46,6 +46,13 @@ pub struct AlbumInfo {
     pub album_artist: Option<String>,
     pub track_count: i64,
     pub sample_track_id: i64,
+    /// 不明なアルバム (album が空) の行だけに付く束ねキー (`unka:<アーティスト>` / `unkd:<フォルダ>`)。
+    /// `/api/tracks?albumKey=` に渡すとその行の曲だけを引ける (#281)。名前のあるアルバムは付かない。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_key: Option<String>,
+    /// フォルダごとの不明なアルバム (`unkd:`) の親フォルダ (表示用。パスの表記のまま)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<String>,
 }
 
 /// `/api/artists` で返す、ライブラリ内の distinct なアーティスト 1 件分の情報。
@@ -93,29 +100,53 @@ macro_rules! album_artist_or_artist_expr {
         "coalesce(nullif(trim(album_artist),''), artist, '')"
     };
 }
-/// 2. [`ALBUM_ARTIST_OR_NONBLANK_ARTIST_EXPR`]: artist も空白のみなら無効。どちらも無ければ `''`。
-///    アーティスト表示名 (ARTIST_NAME_EXPR) と legacy `/api/albums` の distinct 数え上げ用。
+/// 2. `album_artist_or_nonblank_artist_expr!()`: artist も空白のみなら無効。どちらも無ければ `''`。
+///    アーティスト表示名 (ARTIST_NAME_EXPR。不明なアルバムの `unka:` キーもこれ) 用。
 macro_rules! album_artist_or_nonblank_artist_expr {
     () => {
         "coalesce(nullif(trim(album_artist),''), nullif(trim(artist),''), '')"
     };
 }
 const ALBUM_ARTIST_OR_ARTIST_EXPR: &str = album_artist_or_artist_expr!();
-const ALBUM_ARTIST_OR_NONBLANK_ARTIST_EXPR: &str = album_artist_or_nonblank_artist_expr!();
 /// 3. 2 と同じだが、どちらも無ければ **NULL** (`MAX` / `COUNT(DISTINCT)` が数えない)。
 const ALBUM_ARTIST_OR_NONBLANK_ARTIST_OR_NULL_EXPR: &str =
     "coalesce(nullif(trim(album_artist),''), nullif(trim(artist),''))";
 
+/// アーティスト表示名の算出式 (中身)。[`ARTIST_NAME_EXPR`] と、ALBUM_KEY_EXPR の
+/// 不明なアルバムの分岐 (`unka:`) で同じ式を使うため、concat! に埋められるマクロにしておく。
+macro_rules! artist_name_expr {
+    () => {
+        concat!(
+            "CASE \
+  WHEN compilation = 1 THEN 'Various Artists' \
+  ELSE ",
+            album_artist_or_nonblank_artist_expr!(),
+            " \
+END"
+        )
+    };
+}
+
 /// アルバム束ねキーの算出式。get_albums の GROUP BY と get_album_tracks の WHERE で同一に使う。
-/// - album が空/NULL → `unk:` (タグにアルバムが無い曲をまとめた 1 つの「不明なアルバム」)
+/// - album が空/NULL (= 「不明なアルバム」。#281):
+///   - アーティスト表示名 ([`ARTIST_NAME_EXPR`]) がある → `unka:<lower(アーティスト名)>`
+///     (アーティストごとの不明なアルバム。アーティスト展開のまとまりと同じ)
+///   - アーティストも無い → `unkd:<親フォルダ>` ([`album_dir_key`]。パスが無い曲は `unkd:` 1 つ)
 /// - compilation=1  → `cmp:<album>` のみ (アーティストが曲ごとに違っても1枚に束ねる)
 /// - それ以外       → `al:<albumArtist||artist>␟<album>` (char(31)=ユニットセパレータ区切り)
 ///
-/// アーティスト展開 (get_artist_albums) では「そのアーティストの不明なアルバム」を
-/// 区別するため、`unk:` を [`UNKNOWN_ALBUM_OF_ARTIST_PREFIX`]`<アーティスト名>` に読み替えて返す。
+/// クライアント側の束ね (`src/lib/albumKey.ts`・`clients/packages/core/src/lib/albumKey.ts`) は
+/// この式と同じ規則で、`tests/vectors/album-key.json` で一致を確かめる。
+/// SQLite の `trim` は空白 (U+0020) だけ、`lower` は ASCII だけを畳む点もそろえること。
 const ALBUM_KEY_EXPR: &str = concat!(
     "CASE \
-  WHEN album IS NULL OR trim(album) = '' THEN 'unk:' \
+  WHEN album IS NULL OR trim(album) = '' THEN \
+    CASE WHEN (",
+    artist_name_expr!(),
+    ") <> '' THEN 'unka:' || lower(",
+    artist_name_expr!(),
+    ") \
+         ELSE 'unkd:' || album_dir_key(location_path) END \
   WHEN compilation = 1 THEN 'cmp:' || lower(trim(album)) \
   ELSE 'al:' || lower(trim(",
     album_artist_or_artist_expr!(),
@@ -131,19 +162,41 @@ END"
 /// どちらも無い曲は空文字の 1 グループ (= 「不明なアーティスト」。ラベルは表示側で付ける。
 /// 実在の "Unknown Artist" という名前のアーティストと混ざらないよう文字列は埋めない)。
 /// ALBUM_KEY_EXPR の `al:` 分岐と同じ優先順 (album_artist → artist) を保つこと。
-const ARTIST_NAME_EXPR: &str = concat!(
-    "CASE \
-  WHEN compilation = 1 THEN 'Various Artists' \
-  ELSE ",
-    album_artist_or_nonblank_artist_expr!(),
-    " \
-END"
-);
+const ARTIST_NAME_EXPR: &str = artist_name_expr!();
 
-/// get_artist_albums が返す「そのアーティストの不明なアルバム」の album_key の接頭辞。
-/// 続く文字列はアーティスト名 (get_artists の表示名)。get_album_tracks はこのキーを
-/// 「アルバムが空 かつ そのアーティスト」で引く。
+/// 不明なアルバムの album_key の接頭辞 (#281)。
+/// - `unka:<アーティスト名>`: アルバムが空 かつ そのアーティスト (ARTIST_NAME_EXPR の束ね方)。
+///   ALBUM_KEY_EXPR は小文字にした名前で作るが、get_album_tracks は大文字小文字を無視して引く
+///   (以前の get_artist_albums が返した表示名そのままのキーも引ける)。名前が空の `unka:` は
+///   旧版のキーで、「アルバムもアーティストも空の曲」全部を引く。
+/// - `unkd:<親フォルダ>`: アルバムもアーティストも空の曲を、ファイルの親フォルダごとに分ける。
+/// - `unk:`: 旧版のキー (アルバムが空の曲すべて)。今は作らないが、引けるように残す。
 const UNKNOWN_ALBUM_OF_ARTIST_PREFIX: &str = "unka:";
+const LEGACY_UNKNOWN_ALBUM_KEY: &str = "unk:";
+
+/// 不明なアルバムをフォルダで分けるときのキー (`unkd:` の後ろ)。`location_path` の親フォルダを、
+/// Windows の区切り (`\`) を `/` に、ASCII の大文字を小文字にそろえて返す
+/// (`C:\Music\X` と `c:/music/x` は同じフォルダ)。パスが無い・区切りが無いときは空文字。
+/// SQL からは `album_dir_key(location_path)` (`db::register_functions` で登録) で使う。
+/// TS 版 (`albumDirKey`) と同じ規則にすること (`tests/vectors/album-key.json`)。
+pub(crate) fn album_dir_key(location_path: &str) -> String {
+    let normalized = location_path.replace('\\', "/").to_ascii_lowercase();
+    match normalized.rfind('/') {
+        Some(0) => "/".to_string(),
+        Some(i) => normalized[..i].to_string(),
+        None => String::new(),
+    }
+}
+
+/// 表示用の親フォルダ (大文字小文字・区切りはパスのまま)。区切りが無ければ None。
+/// `/api/albums` の `folderPath` (フォルダで分けた不明なアルバムの見出し) に使う。
+pub(crate) fn parent_dir_display(location_path: &str) -> Option<String> {
+    match location_path.rfind(['/', '\\']) {
+        Some(0) => Some(location_path[..1].to_string()),
+        Some(i) => Some(location_path[..i].to_string()),
+        None => None,
+    }
+}
 
 /// 大文字小文字のゆれを畳んだアーティスト束ねキー (ALBUM_KEY_EXPR の lower(...) と同じ方針)。
 /// 表示名は ARTIST_NAME_EXPR 側で trim 済みなので lower() だけで足りる。
@@ -345,6 +398,7 @@ fn album_agg_sql(base_where: &str, filter: &str, order_by: &str, tail: &str) -> 
               SELECT *,
                 ({key}) AS album_key,
                 ({artist}) AS artist_key,
+                ({artist_name}) AS artist_name,
                 ROW_NUMBER() OVER (
                   PARTITION BY ({key})
                   ORDER BY file_exists DESC, (disc_number IS NULL), disc_number,
@@ -356,19 +410,18 @@ fn album_agg_sql(base_where: &str, filter: &str, order_by: &str, tail: &str) -> 
             SELECT * FROM (
             SELECT
               album_key,
-              -- 不明なアルバム (unk:) は空文字。ラベル (「不明なアルバム」) は表示側で付ける。
+              -- 不明なアルバム (unka: / unkd:) は空文字。ラベル (「不明なアルバム」) は表示側で付ける。
               coalesce(MAX(nullif(trim(album),'')), '')                         AS album,
-              CASE WHEN album_key = 'unk:'
-                     -- 不明なアルバムは寄せ集めなので Various Artists とは呼ばない
-                     -- (アーティストが 1 人ならその名前、複数なら空)。
-                     THEN CASE WHEN COUNT(DISTINCT lower(trim({aa_or_artist}))) = 1
-                               THEN coalesce(MAX({aa_nonblank_or_null}), '')
-                               ELSE '' END
+              -- 不明なアルバム: アーティストごと (unka:) はそのアーティスト名、
+              -- フォルダごと (unkd:) はアーティストが無いので空 (表示側でフォルダ名を出す)。
+              -- (大文字小文字のゆれは代表曲 rn=1 の表記)
+              CASE WHEN album_key LIKE 'unka:%' THEN MAX(CASE WHEN rn=1 THEN artist_name END)
+                   WHEN album_key LIKE 'unkd:%' THEN ''
                    WHEN MAX(compilation) = 1
                      OR COUNT(DISTINCT lower(trim({aa_or_artist}))) > 1
                    THEN 'Various Artists'
                    ELSE MAX({aa_or_artist}) END AS album_artist,
-              MAX(compilation)                                                   AS is_compilation,
+              CASE WHEN album_key LIKE 'unk%' THEN 0 ELSE MAX(compilation) END   AS is_compilation,
               COUNT(*)                                                           AS track_count,
               MAX(CASE WHEN rn=1 THEN track_id END)                              AS cover_track_id,
               MAX(CASE WHEN rn=1 THEN location_path END)                         AS cover_location_path,
@@ -388,8 +441,8 @@ fn album_agg_sql(base_where: &str, filter: &str, order_by: &str, tail: &str) -> 
             {tail}",
         key = ALBUM_KEY_EXPR,
         artist = artist_key_expr(),
+        artist_name = ARTIST_NAME_EXPR,
         aa_or_artist = ALBUM_ARTIST_OR_ARTIST_EXPR,
-        aa_nonblank_or_null = ALBUM_ARTIST_OR_NONBLANK_ARTIST_OR_NULL_EXPR,
     )
 }
 
@@ -1423,7 +1476,7 @@ impl Database {
     }
 
     /// 検索の字体ゆれ吸収レベル (設定 `search_fold_level`)。
-    pub(super) fn search_fold_level(&self) -> crate::text_fold::FoldLevel {
+    pub(crate) fn search_fold_level(&self) -> crate::text_fold::FoldLevel {
         crate::text_fold::FoldLevel::from_state(
             self.get_state("search_fold_level")
                 .ok()
@@ -1902,39 +1955,59 @@ impl Database {
         Ok(out)
     }
 
-    /// ライブラリ内の distinct なアルバム一覧を album 名 (NOCASE) 昇順で返す。
-    /// album が NULL/空白のみ の曲は `album: ""` の 1 件 (= 「不明なアルバム」。ラベルは
-    /// クライアントが付ける) にまとめ、名前順によらず末尾に置く。その曲は
-    /// `/api/tracks?album=&albumExact=true` で引ける。
+    /// ライブラリ内の distinct なアルバム一覧を album 名 (NOCASE) 昇順で返す (`GET /api/albums`)。
+    /// 名前のあるアルバムは album 名で束ねる (アーティストが違う同名アルバムも 1 件。
+    /// モバイル・TV がコンピ / DJ ミックスを 1 枚で出すための API 契約)。
+    ///
+    /// album が NULL/空白のみ の曲 (= 「不明なアルバム」。ラベルはクライアントが付ける) は
+    /// デスクトップの ALBUM_KEY_EXPR と同じく、アーティストごと (`unka:`) / アーティストも無ければ
+    /// 親フォルダごと (`unkd:`) に分けて `album: ""` の複数行で返し、名前順によらず末尾に置く
+    /// (その中はアーティスト名順、フォルダごとの行はさらに後ろ)。#281。
+    /// - 不明なアルバムの行には `album_key` が付き、`/api/tracks?albumKey=` でその行の曲だけを引ける。
+    ///   アーティストごとの行は `album_artist` がそのアーティスト、フォルダごとの行は `album_artist` が
+    ///   None で `folder_path` (親フォルダ。表示用) が付く。
+    /// - 古いクライアントの `/api/tracks?album=&albumExact=true` は、従来どおり不明なアルバムの曲を全部返す。
+    ///
     /// `sample_track_id` はアルバム内最小 track_id (代表曲)。
     pub fn get_albums_legacy(&self) -> Result<Vec<AlbumInfo>> {
         let mut stmt = self.conn.prepare(&format!(
-            // 代表アーティスト: album_artist (空なら artist) が曲ごとに複数ある / コンピなら
-            // "Various Artists" (MAX だとコンピが特定アーティストのアルバムに見えた: E5)。
-            // 不明なアルバムは寄せ集めなので、複数アーティストなら Various Artists ではなく NULL。
-            // その判定ではアーティスト無しの曲も 1 値として数える (COUNT(DISTINCT) は NULL を数えないため
-            // '' に寄せる)。数えないと「タグ無し + Aoi Tanaka」が Aoi Tanaka のアルバムに見える。
-            "SELECT coalesce(nullif(trim(album),''), '') AS album_name,
-                    CASE WHEN coalesce(nullif(trim(album),''), '') = '' THEN
-                           CASE WHEN COUNT(DISTINCT lower(trim({aa_nonblank}))) > 1
-                                THEN NULL
-                                ELSE MAX({aa_nonblank_or_null}) END
+            // 名前のあるアルバムの代表アーティスト: album_artist (空なら artist) が曲ごとに複数ある /
+            // コンピなら "Various Artists" (MAX だとコンピが特定アーティストのアルバムに見えた: E5)。
+            "WITH base AS (
+               SELECT track_id, album, compilation, location_path,
+                      CASE WHEN album IS NULL OR trim(album) = '' THEN ({key}) ELSE '' END AS unk_key,
+                      ({artist_name}) AS artist_name,
+                      ({aa_nonblank_or_null}) AS aa
+               FROM tracks
+             )
+             SELECT coalesce(nullif(trim(MAX(album)),''), '') AS album_name,
+                    CASE WHEN unk_key LIKE 'unka:%' THEN MAX(artist_name)
+                         WHEN unk_key <> '' THEN NULL
                          WHEN MAX(compilation) = 1
-                           OR COUNT(DISTINCT lower(trim({aa_nonblank_or_null}))) > 1
+                           OR COUNT(DISTINCT lower(trim(aa))) > 1
                          THEN 'Various Artists'
-                         ELSE MAX({aa_nonblank_or_null}) END,
-                    COUNT(*), MIN(track_id) FROM tracks
-             GROUP BY CASE WHEN coalesce(nullif(trim(album),''), '') = '' THEN '' ELSE album END
-             ORDER BY (album_name = ''), album_name COLLATE NOCASE",
-            aa_nonblank = ALBUM_ARTIST_OR_NONBLANK_ARTIST_EXPR,
+                         ELSE MAX(aa) END AS album_artist,
+                    COUNT(*), MIN(track_id),
+                    unk_key,
+                    CASE WHEN unk_key LIKE 'unkd:%' THEN MIN(location_path) END
+             FROM base
+             GROUP BY CASE WHEN unk_key <> '' THEN unk_key ELSE 'al:' || album END
+             ORDER BY (album_name = ''), album_name COLLATE NOCASE,
+                      (unk_key LIKE 'unkd:%'), album_artist COLLATE NOCASE, unk_key",
+            key = ALBUM_KEY_EXPR,
+            artist_name = ARTIST_NAME_EXPR,
             aa_nonblank_or_null = ALBUM_ARTIST_OR_NONBLANK_ARTIST_OR_NULL_EXPR,
         ))?;
         let rows = stmt.query_map([], |r| {
+            let unk_key: String = r.get(4)?;
+            let sample_path: Option<String> = r.get(5)?;
             Ok(AlbumInfo {
                 album: r.get(0)?,
                 album_artist: r.get(1)?,
                 track_count: r.get(2)?,
                 sample_track_id: r.get(3)?,
+                folder_path: sample_path.as_deref().and_then(parent_dir_display),
+                album_key: (!unk_key.is_empty()).then_some(unk_key),
             })
         })?;
         rows.collect()
@@ -2021,9 +2094,9 @@ impl Database {
     /// `name` は get_artists が返した表示名。突き合わせは ARTIST_NAME_EXPR を lower() した
     /// キー同士なので、大文字小文字のゆれがあっても同じグループに当たる。
     ///
-    /// アルバムが空の曲は「そのアーティストの不明なアルバム」1 枚にまとめ、album_key を
-    /// `unka:<name>` にして返す (Albums ビュー全体の `unk:` と区別し、get_album_tracks が
-    /// そのアーティストの曲だけを引けるようにする)。
+    /// アルバムが空の曲は ALBUM_KEY_EXPR のとおり「そのアーティストの不明なアルバム」
+    /// (`unka:<name>`) 1 枚にまとまる。不明なアーティスト (`name` が空) の曲は、
+    /// ライブラリ全体のアルバム一覧と同じくフォルダごと (`unkd:<フォルダ>`) に分かれる。
     pub fn get_artist_albums(&self, name: &str) -> Result<Vec<AlbumRow>> {
         let sql = album_agg_sql(
             "1=1",
@@ -2033,22 +2106,17 @@ impl Database {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![name], row_to_album_row)?;
-        rows.map(|r| {
-            r.map(|mut row| {
-                if row.album_key == "unk:" {
-                    row.album_key = format!("{UNKNOWN_ALBUM_OF_ARTIST_PREFIX}{name}");
-                }
-                row
-            })
-        })
-        .collect()
+        rows.collect()
     }
 
     /// album_key に属するトラック一覧をディスク→トラック順で返す。
     /// 同一の ALBUM_KEY_EXPR で WHERE するため get_albums と完全に一致する。
     ///
-    /// `unka:<アーティスト名>` (get_artist_albums の不明なアルバム) は「アルバムが空 かつ
-    /// そのアーティスト (ARTIST_NAME_EXPR の束ね方)」の曲を返す。
+    /// 不明なアルバムのキー (#281):
+    /// - `unka:<アーティスト名>` は「アルバムが空 かつ そのアーティスト (ARTIST_NAME_EXPR の束ね方)」
+    ///   の曲を返す (名前の大文字小文字は問わない。名前が空なら旧版のキーで、アーティストも空の曲全部)。
+    /// - `unkd:<フォルダ>` は ALBUM_KEY_EXPR と完全一致で引く。
+    /// - 旧版の `unk:` は「アルバムが空の曲」全部を返す (古いクライアントの互換)。
     /// ライブラリ全体を対象にした [`Self::get_album_tracks_scoped`] の省略形 (テスト用)。
     #[cfg(test)]
     pub fn get_album_tracks(&self, album_key: &str) -> Result<Vec<Track>> {
@@ -2064,19 +2132,28 @@ impl Database {
     ) -> Result<Vec<Track>> {
         use rusqlite::types::Value;
         let (where_sql, mut bind) = self.album_scope_where(scope)?;
+        const ORDER: &str = "ORDER BY (disc_number IS NULL), disc_number,
+                          (track_number IS NULL), track_number, track_id";
+        const NO_ALBUM: &str = "(album IS NULL OR trim(album) = '')";
         if let Some(artist) = album_key.strip_prefix(UNKNOWN_ALBUM_OF_ARTIST_PREFIX) {
             let sql = format!(
                 "SELECT {TRACK_COLUMNS}
                  FROM (
-                   SELECT *, ({key}) AS album_key, ({artist_key}) AS artist_key FROM tracks
+                   SELECT *, ({artist_key}) AS artist_key FROM tracks
                    WHERE {where_sql}
-                 ) WHERE album_key = 'unk:' AND artist_key = lower(trim(?))
-                 ORDER BY (disc_number IS NULL), disc_number,
-                          (track_number IS NULL), track_number, track_id",
-                key = ALBUM_KEY_EXPR,
+                 ) WHERE {NO_ALBUM} AND artist_key = lower(trim(?))
+                 {ORDER}",
                 artist_key = artist_key_expr(),
             );
             bind.push(Value::Text(artist.to_string()));
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(bind.iter()), row_to_track)?;
+            return rows.collect();
+        }
+        if album_key == LEGACY_UNKNOWN_ALBUM_KEY {
+            let sql = format!(
+                "SELECT {TRACK_COLUMNS} FROM tracks WHERE ({where_sql}) AND {NO_ALBUM} {ORDER}"
+            );
             let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(bind.iter()), row_to_track)?;
             return rows.collect();
@@ -2589,7 +2666,7 @@ mod tests {
 
     use super::{
         album_order_by, artist_order_by, common_dir_prefix, compute_search_text, merge_tag,
-        remove_tag, split_genre_tags,
+        parent_dir_display, remove_tag, split_genre_tags, AlbumScope, ALBUM_KEY_EXPR,
     };
     use crate::db::Database;
 
@@ -4042,80 +4119,197 @@ mod tests {
         assert_eq!(db.get_artist_albums("").unwrap().len(), 2);
     }
 
-    /// アルバムが空の曲は Albums ビューで 1 つの「不明なアルバム」(album_key = unk:、
-    /// album = "") にまとまり、アーティスト展開では「そのアーティストの不明なアルバム」
-    /// (unka:<name>) として、そのアーティストの曲だけが引ける。
+    /// 不明なアルバム (#281): アルバムが空の曲は、アーティストごと (`unka:<名前>`) に分かれ、
+    /// アーティストも無い曲は親フォルダごと (`unkd:<フォルダ>`)、パスも無い曲は `unkd:` 1 つ。
+    /// アーティスト展開 (get_artist_albums) も同じまとまり・同じキーになる。
     #[test]
-    fn unknown_album_groups_into_one_and_scopes_per_artist() {
+    fn unknown_album_groups_per_artist_and_folder() {
         let db = Database::open_memory().unwrap();
         insert_artist_fixture(&db, 1, Some("Alpha"), None, None, 0);
-        insert_artist_fixture(&db, 2, Some("Alpha"), None, Some("  "), 0);
+        insert_artist_fixture(&db, 2, Some("alpha "), None, Some("  "), 0);
         insert_artist_fixture(&db, 3, Some("Beta"), None, None, 0);
         insert_artist_fixture(&db, 4, None, None, None, 0);
         insert_artist_fixture(&db, 5, Some("Alpha"), None, Some("Real"), 0);
+        insert_artist_fixture(&db, 6, None, Some(" "), Some(""), 0);
+        insert_artist_fixture(&db, 7, None, None, None, 0);
+        insert_artist_fixture(&db, 8, None, None, None, 0);
+        let set_path = |id: i64, p: &str| {
+            db.conn
+                .execute("UPDATE tracks SET location_path = ?2 WHERE track_id = ?1", params![id, p])
+                .unwrap();
+        };
+        set_path(6, r"C:\Music\Rips\01.mp3");
+        set_path(7, "c:/music/RIPS/02.mp3");
+        set_path(8, r"C:\Music\Other\01.mp3");
 
         let albums = db.get_albums(None, None, 100, 0).unwrap();
-        let unk: Vec<_> = albums.iter().filter(|a| a.album_key == "unk:").collect();
-        assert_eq!(unk.len(), 1, "{albums:?}");
-        assert_eq!(unk[0].album, "");
-        assert_eq!(unk[0].track_count, 4);
-        // 寄せ集めなので Various Artists とは呼ばない。
-        assert_eq!(unk[0].album_artist, "");
-        assert!(!unk[0].is_compilation);
-        // 既定の並び (albumArtist→album) で末尾。
-        assert_eq!(albums.last().unwrap().album_key, "unk:");
-        let all = db.get_album_tracks("unk:").unwrap();
-        assert_eq!(all.iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        let keys: Vec<&str> = albums.iter().map(|a| a.album_key.as_str()).collect();
+        // 既定の並び (albumArtist→album): Alpha の Real → Alpha の不明 → Beta の不明 →
+        // アーティストの無い不明なアルバム (キー順)。
+        assert_eq!(
+            keys,
+            vec![
+                "al:alpha\u{1f}real",
+                "unka:alpha",
+                "unka:beta",
+                "unkd:",
+                "unkd:c:/music/other",
+                "unkd:c:/music/rips",
+            ],
+            "{albums:?}"
+        );
+        let by = |k: &str| albums.iter().find(|a| a.album_key == k).unwrap();
+        assert_eq!(by("unka:alpha").album, "");
+        assert_eq!(by("unka:alpha").track_count, 2);
+        // 表記のゆれ ("Alpha" / "alpha ") は代表曲 (track_id の小さい方) の表記。
+        assert_eq!(by("unka:alpha").album_artist, "Alpha");
+        assert!(!by("unka:alpha").is_compilation);
+        assert_eq!(by("unkd:c:/music/rips").track_count, 2);
+        assert_eq!(by("unkd:c:/music/rips").album_artist, "");
+        assert_eq!(by("unkd:").track_count, 1);
+        assert_eq!(db.count_albums(AlbumScope::default()).unwrap(), 6);
 
-        // Alpha の展開: Real + 不明なアルバム (Alpha の 2 曲だけ)。
+        let ids = |k: &str| -> Vec<i64> {
+            db.get_album_tracks(k).unwrap().iter().map(|t| t.track_id).collect()
+        };
+        assert_eq!(ids("unka:alpha"), vec![1, 2]);
+        // 表示名そのままのキー (以前の get_artist_albums が返した形) でも引ける。
+        assert_eq!(ids("unka:Alpha"), vec![1, 2]);
+        assert_eq!(ids("unkd:c:/music/rips"), vec![6, 7]);
+        assert_eq!(ids("unkd:"), vec![4]);
+        // 旧版のキー: unk: はアルバムが空の曲すべて、unka: (名前なし) はアーティストも空の曲すべて。
+        assert_eq!(ids("unk:"), vec![1, 2, 3, 4, 6, 7, 8]);
+        assert_eq!(ids("unka:"), vec![4, 6, 7, 8]);
+
+        // Alpha の展開: Real + 不明なアルバム (Alpha の 2 曲だけ)。キーは一覧と同じ。
         let alpha = db.get_artist_albums("Alpha").unwrap();
         assert_eq!(alpha.len(), 2);
         let alpha_unk = alpha.iter().find(|a| a.album.is_empty()).unwrap();
-        assert_eq!(alpha_unk.album_key, "unka:Alpha");
+        assert_eq!(alpha_unk.album_key, "unka:alpha");
         assert_eq!(alpha_unk.album_artist, "Alpha");
-        let ts = db.get_album_tracks(&alpha_unk.album_key).unwrap();
-        assert_eq!(ts.iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![1, 2]);
-        // 不明なアーティストの不明なアルバム。
+        // 不明なアーティストの展開: フォルダごとに分かれる (一覧と同じまとまり)。
         let none = db.get_artist_albums("").unwrap();
-        assert_eq!(none.len(), 1);
-        assert_eq!(none[0].album_key, "unka:");
-        let ts = db.get_album_tracks(&none[0].album_key).unwrap();
-        assert_eq!(ts.iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![4]);
+        let mut none_keys: Vec<&str> = none.iter().map(|a| a.album_key.as_str()).collect();
+        none_keys.sort();
+        assert_eq!(none_keys, vec!["unkd:", "unkd:c:/music/other", "unkd:c:/music/rips"]);
     }
 
-    /// /api/albums (get_albums_legacy): アルバムが空の曲は album = "" の 1 件にまとまり末尾。
+    /// 検索 / プレイリストの範囲でも、不明なアルバムは同じキーで束ね、同じキーで引ける。
     #[test]
-    fn get_albums_legacy_groups_unknown_album_last() {
+    fn unknown_album_keys_respect_scope() {
         let db = Database::open_memory().unwrap();
         insert_artist_fixture(&db, 1, Some("Alpha"), None, None, 0);
-        insert_artist_fixture(&db, 2, Some("Beta"), None, Some(""), 0);
-        insert_artist_fixture(&db, 3, Some("Alpha"), None, Some("Zeta"), 0);
-        let albums = db.get_albums_legacy().unwrap();
-        let names: Vec<&str> = albums.iter().map(|a| a.album.as_str()).collect();
-        assert_eq!(names, vec!["Zeta", ""]);
-        assert_eq!(albums[1].track_count, 2);
-        assert_eq!(albums[1].sample_track_id, 1);
-        // 複数アーティストの寄せ集めは Various Artists ではなく null。
-        assert_eq!(albums[1].album_artist, None);
+        insert_artist_fixture(&db, 2, Some("Alpha"), None, None, 0);
+        db.conn
+            .execute("UPDATE tracks SET name = 'needle' WHERE track_id = 2", [])
+            .unwrap();
+        let scope = AlbumScope {
+            query: Some("needle"),
+            playlist_id: None,
+        };
+        let albums = db.get_albums_scoped(scope, None, None, 100, 0).unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].album_key, "unka:alpha");
+        assert_eq!(albums[0].track_count, 1);
+        let ts = db.get_album_tracks_scoped("unka:alpha", scope).unwrap();
+        assert_eq!(ts.iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![2]);
+        let ts = db.get_album_tracks_scoped("unk:", scope).unwrap();
+        assert_eq!(ts.iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![2]);
     }
 
-    /// 不明なアルバムに「アーティスト無しの曲 + 1 アーティストの曲」が混ざる場合も寄せ集め扱い
-    /// (アーティスト無しを 1 値として数える)。特定アーティスト名を代表にしない。
+    /// 束ねキーの共通テストベクタ (tests/vectors/album-key.json)。SQL の ALBUM_KEY_EXPR と
+    /// TS 版 (デスクトップ / clients) が同じキーを作ることを、同じ表で確かめる。
     #[test]
-    fn get_albums_legacy_unknown_album_counts_missing_artist() {
+    fn album_key_vectors() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/vectors/album-key.json")).unwrap();
+        let cases = json["cases"].as_array().unwrap();
+        assert!(cases.len() >= 10, "ベクタが読めていない");
         let db = Database::open_memory().unwrap();
-        insert_artist_fixture(&db, 1, None, None, None, 0);
-        insert_artist_fixture(&db, 2, Some("Aoi Tanaka"), None, None, 0);
-        let albums = db.get_albums_legacy().unwrap();
-        assert_eq!(albums.len(), 1);
-        assert_eq!(albums[0].album, "");
-        assert_eq!(albums[0].album_artist, None);
-        // アーティスト 1 人だけの不明なアルバムは、そのアーティストを代表にしてよい。
+        for (i, case) in cases.iter().enumerate() {
+            let name = case["name"].as_str().unwrap();
+            let t = &case["track"];
+            let id = i as i64 + 1;
+            db.conn
+                .execute(
+                    "INSERT INTO tracks (track_id, name, artist, album_artist, album, compilation,
+                                         location_path, file_exists)
+                     VALUES (?1, 't', ?2, ?3, ?4, ?5, ?6, 1)",
+                    params![
+                        id,
+                        t["artist"].as_str(),
+                        t["albumArtist"].as_str(),
+                        t["album"].as_str(),
+                        t["compilation"].as_bool().unwrap_or(false) as i64,
+                        t["locationPath"].as_str(),
+                    ],
+                )
+                .unwrap();
+            let got: String = db
+                .conn
+                .query_row(
+                    &format!("SELECT {ALBUM_KEY_EXPR} FROM tracks WHERE track_id = ?1"),
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(got, case["key"].as_str().unwrap(), "ALBUM_KEY_EXPR: {name}");
+            if let Some(folder) = case["folderPath"].as_str() {
+                let path = t["locationPath"].as_str().unwrap();
+                assert_eq!(parent_dir_display(path).as_deref(), Some(folder), "folder: {name}");
+            }
+        }
+    }
+
+    /// /api/albums (get_albums_legacy): 名前のあるアルバムは album 名で 1 件 (アーティスト違いも)。
+    /// アルバムが空の曲はアーティストごと / フォルダごとの `album: ""` の行に分かれて末尾に並び、
+    /// 行には album_key (unka: / unkd:) が付く。
+    #[test]
+    fn get_albums_legacy_splits_unknown_album() {
         let db = Database::open_memory().unwrap();
-        insert_artist_fixture(&db, 1, Some("Aoi Tanaka"), None, None, 0);
-        insert_artist_fixture(&db, 2, Some("Aoi Tanaka"), None, Some(""), 0);
+        insert_artist_fixture(&db, 1, Some("Beta"), None, None, 0);
+        insert_artist_fixture(&db, 2, Some("alpha"), None, Some(""), 0);
+        insert_artist_fixture(&db, 3, Some("Alpha"), None, Some("Zeta"), 0);
+        insert_artist_fixture(&db, 4, Some("Other"), None, Some("Zeta"), 0);
+        insert_artist_fixture(&db, 5, None, None, None, 0);
+        insert_artist_fixture(&db, 6, None, None, None, 0);
+        db.conn
+            .execute(
+                r"UPDATE tracks SET location_path = 'D:\Rips\Disc 1\01.flac' WHERE track_id = 6",
+                [],
+            )
+            .unwrap();
         let albums = db.get_albums_legacy().unwrap();
-        assert_eq!(albums[0].album_artist.as_deref(), Some("Aoi Tanaka"));
+        let rows: Vec<(&str, Option<&str>, Option<&str>, i64)> = albums
+            .iter()
+            .map(|a| {
+                (
+                    a.album.as_str(),
+                    a.album_artist.as_deref(),
+                    a.album_key.as_deref(),
+                    a.track_count,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                // 同名アルバムは album 名で 1 件のまま (API 契約)。
+                ("Zeta", Some("Various Artists"), None, 2),
+                ("", Some("alpha"), Some("unka:alpha"), 1),
+                ("", Some("Beta"), Some("unka:beta"), 1),
+                ("", None, Some("unkd:"), 1),
+                ("", None, Some("unkd:d:/rips/disc 1"), 1),
+            ]
+        );
+        assert_eq!(albums[4].folder_path.as_deref(), Some(r"D:\Rips\Disc 1"));
+        assert_eq!(albums[3].folder_path, None);
+        assert_eq!(albums[4].sample_track_id, 6);
+        // JSON では albumKey / folderPath。名前のあるアルバムには付かない。
+        let v = serde_json::to_value(&albums).unwrap();
+        assert!(v[0].get("albumKey").is_none());
+        assert_eq!(v[4]["albumKey"], "unkd:d:/rips/disc 1");
+        assert_eq!(v[4]["folderPath"], r"D:\Rips\Disc 1");
     }
 
     /// D4: 検索クエリでアーティストを絞り、件数も一致した曲で数える。0 件なら空。
@@ -4347,7 +4541,7 @@ mod tests {
         assert!(albums[0].album_key.starts_with("al:"));
     }
 
-    /// 空 album: album が空の曲は 1 行の「不明なアルバム」(unk: キー、album = "") にまとまる。
+    /// 空 album: アルバムもアーティストもパスも無い曲は 1 行の「不明なアルバム」(unkd: キー、album = "") にまとまる。
     #[test]
     fn album_row_empty_album_grouped_as_unknown() {
         let db = Database::open_memory().unwrap();
@@ -4362,7 +4556,7 @@ mod tests {
         }
         let albums = db.get_albums(None, None, 100, 0).unwrap();
         assert_eq!(albums.len(), 1, "空albumの曲は1行にまとまるべき");
-        assert_eq!(albums[0].album_key, "unk:");
+        assert_eq!(albums[0].album_key, "unkd:");
         assert_eq!(albums[0].album, "");
         assert_eq!(albums[0].track_count, 2);
     }

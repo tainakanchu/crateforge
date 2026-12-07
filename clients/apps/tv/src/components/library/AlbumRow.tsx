@@ -15,7 +15,7 @@
 
 import { View, Text, StyleSheet } from "react-native";
 
-import { type Album, albumLabel } from "@crateforge/core";
+import { type Album, albumLabel, albumSubtitle } from "@crateforge/core";
 import { Artwork } from "@/components/Artwork";
 import { Focusable } from "@/components/focus";
 import { PALETTE, TV_FONT, FOCUS_RING } from "@/theme/palette";
@@ -35,7 +35,9 @@ export interface AlbumRowProps {
 export function AlbumRow({ album, onSelect, onFocus, hasTVPreferredFocus }: AlbumRowProps) {
   // 空のアルバム名（タグにアルバムが無い曲のグループ。API は album: "" で返す）は「不明なアルバム」。
   const name = albumLabel(album.album);
-  const meta = `${album.albumArtist ? `${album.albumArtist} ・ ` : ""}${album.trackCount}曲`;
+  // フォルダごとの不明なアルバム（#281）はアーティストの代わりにフォルダ名。
+  const sub = albumSubtitle(album);
+  const meta = `${sub ? `${sub} ・ ` : ""}${album.trackCount}曲`;
 
   return (
     <Focusable

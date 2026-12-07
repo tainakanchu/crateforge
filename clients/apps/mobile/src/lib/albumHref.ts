@@ -15,9 +15,29 @@ function isUnknownName(name: string | null | undefined): boolean {
   return !name || name.trim() === "";
 }
 
-export function albumHref(album: string | null | undefined): string {
-  if (isUnknownName(album)) return `/album/${UNKNOWN_SEGMENT}?unknown=1`;
+/**
+ * アルバム詳細へのパス。不明なアルバムは `/api/albums` の行の albumKey（アーティストごと `unka:` /
+ * フォルダごと `unkd:`。#281）を `key` に付けて、その行の曲だけを出す。albumKey が無い
+ * （古いホスト・曲から開く）ときは従来どおり不明なアルバム全体。名前のあるアルバムには付けない。
+ */
+export function albumHref(album: string | null | undefined, albumKey?: string | null): string {
+  if (isUnknownName(album)) {
+    return albumKey
+      ? `/album/${UNKNOWN_SEGMENT}?unknown=1&key=${encodeURIComponent(albumKey)}`
+      : `/album/${UNKNOWN_SEGMENT}?unknown=1`;
+  }
   return `/album/${encodeURIComponent(album!)}`;
+}
+
+/** 詳細画面のルートパラメータから albumKey を取り出す（不明なアルバムのときだけ。無ければ null）。 */
+export function albumKeyFromParams(params: { unknown?: string; key?: string }): string | null {
+  if (params.unknown !== "1" || !params.key) return null;
+  // ルーターが既にデコード済みの値で、パスに % を含むと二重デコードで壊れることがある。そのときは値のまま。
+  try {
+    return decodeURIComponent(params.key);
+  } catch {
+    return params.key;
+  }
 }
 
 export function artistHref(artist: string | null | undefined): string {

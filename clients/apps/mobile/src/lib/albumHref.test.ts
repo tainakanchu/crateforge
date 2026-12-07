@@ -1,4 +1,4 @@
-import { albumHref, artistHref, nameFromParams } from "./albumHref";
+import { albumHref, albumKeyFromParams, artistHref, nameFromParams } from "./albumHref";
 
 describe("albumHref", () => {
   it("album 名のみ（albumArtist では絞らない = 一覧と同じ粒度）", () => {
@@ -36,5 +36,20 @@ describe("nameFromParams", () => {
   it("通常はデコードした名前、name 無しは null", () => {
     expect(nameFromParams({ name: "A%20B" })).toBe("A B");
     expect(nameFromParams({})).toBeNull();
+  });
+});
+
+describe("不明なアルバムの albumKey (#281)", () => {
+  it("不明なアルバムは albumKey を key に付ける（名前のあるアルバムには付けない）", () => {
+    expect(albumHref("", "unka:daft punk")).toBe("/album/_?unknown=1&key=unka%3Adaft%20punk");
+    expect(albumHref("", "unkd:c:/music/rips")).toBe("/album/_?unknown=1&key=unkd%3Ac%3A%2Fmusic%2Frips");
+    expect(albumHref("", null)).toBe("/album/_?unknown=1");
+    expect(albumHref("Dawn", "unka:x")).toBe("/album/Dawn");
+  });
+
+  it("albumKeyFromParams は unknown=1 のときだけキーを返す", () => {
+    expect(albumKeyFromParams({ unknown: "1", key: "unka%3Adaft%20punk" })).toBe("unka:daft punk");
+    expect(albumKeyFromParams({ unknown: "1" })).toBeNull();
+    expect(albumKeyFromParams({ key: "unka%3Ax" })).toBeNull();
   });
 });

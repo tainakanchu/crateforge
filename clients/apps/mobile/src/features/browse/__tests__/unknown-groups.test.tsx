@@ -248,3 +248,97 @@ describe("詳細画面: 空名のグループ", () => {
     expect(urls.some((u) => /[?&]artist=(&|$)/.test(u))).toBe(true);
   });
 });
+
+// #281: 新しいホストは不明なアルバムをアーティストごと（unka:）/ フォルダごと（unkd:）の複数行で返し、
+// 行に albumKey を付ける。モバイルは行ごとに表示・遷移し、詳細はその行の曲だけを出す。
+describe("不明なアルバムの分割（albumKey）", () => {
+  test("アーティストごと / フォルダごとの行が別々に並び、タップで albumKey 付きのルートへ", async () => {
+    setTestConnection();
+    mockFetchByUrl({
+      albums: [
+        { album: "", albumArtist: null, trackCount: 2, sampleTrackId: 7, albumKey: "unkd:c:/rips/disc", folderPath: "C:\\Rips\\Disc" },
+        { album: "", albumArtist: "Zeta", trackCount: 1, sampleTrackId: 8, albumKey: "unka:zeta" },
+        { album: "", albumArtist: "Alpha", trackCount: 3, sampleTrackId: 9, albumKey: "unka:alpha" },
+        { album: "Blue Train", albumArtist: "John Coltrane", trackCount: 5, sampleTrackId: 11 },
+      ],
+    });
+    const Wrapper = createQueryWrapper();
+    await render(
+      <Wrapper>
+        <LibraryScreen />
+      </Wrapper>,
+    );
+    fireEvent.press(screen.getByText("アルバム"));
+
+    await screen.findByText("Blue Train");
+    expect(screen.getAllByText("不明なアルバム")).toHaveLength(3);
+    // 並び: 名前のあるアルバム → 不明（アーティスト名順）→ 不明（フォルダ）。サブタイトルにアーティスト / フォルダ名。
+    const subs = screen
+      .getAllByText(/^(Alpha|Zeta|Disc) ・ /)
+      .map((n) => String([n.props.children].flat().join("")));
+    expect(subs.map((s) => s.split(" ・ ")[0])).toEqual(["Alpha", "Zeta", "Disc"]);
+
+    fireEvent.press(screen.getAllByText("不明なアルバム")[2]);
+    await waitFor(() => {
+      expect(router.push).toHaveBeenCalledWith("/album/_?unknown=1&key=unkd%3Ac%3A%2Frips%2Fdisc");
+    });
+  });
+
+  test("詳細: albumKey で引き、古いホストが全部返してもその行の曲だけを出す", async () => {
+    setTestConnection();
+    (useLocalSearchParams as jest.Mock).mockReturnValue({
+      name: "_",
+      unknown: "1",
+      key: "unka%3Aalpha",
+    });
+    const tracks = [
+      makeTrack({ trackId: 1, name: "Alpha Loose", artist: "Alpha" }),
+      makeTrack({ trackId: 2, name: "Alpha Loose 2", artist: "alpha ", album: " " }),
+      makeTrack({ trackId: 3, name: "Beta Loose", artist: "Beta" }),
+      makeTrack({ trackId: 4, name: "Folder Loose", locationPath: "/m/x/1.mp3" }),
+    ];
+    const fetchMock = mockFetchByUrl({ tracks });
+    const Wrapper = createQueryWrapper();
+    await render(
+      <Wrapper>
+        <AlbumScreen />
+      </Wrapper>,
+    );
+
+    expect(await screen.findByText("Alpha Loose")).toBeTruthy();
+    expect(screen.getByText("Alpha Loose 2")).toBeTruthy();
+    expect(screen.queryByText("Beta Loose")).toBeNull();
+    expect(screen.queryByText("Folder Loose")).toBeNull();
+    const urls = calledUrls(fetchMock).filter((u) => u.includes("/api/tracks"));
+    expect(urls.some((u) => u.includes("albumKey=unka%3Aalpha"))).toBe(true);
+  });
+
+  test("詳細: フォルダごとの行はそのフォルダの曲だけ（区切り・大文字小文字の違いは同じフォルダ）", async () => {
+    setTestConnection();
+    (useLocalSearchParams as jest.Mock).mockReturnValue({
+      name: "_",
+      unknown: "1",
+      key: "unkd:c:/rips/disc",
+    });
+    const tracks = [
+      makeTrack({ trackId: 1, name: "In Disc", locationPath: "C:\\Rips\\Disc\\01.mp3" }),
+      makeTrack({ trackId: 2, name: "In Disc 2", locationPath: "c:/rips/DISC/02.mp3" }),
+      makeTrack({ trackId: 3, name: "Other Folder", locationPath: "C:\\Rips\\Other\\01.mp3" }),
+      makeTrack({ trackId: 4, name: "Has Artist", artist: "A", locationPath: "C:\\Rips\\Disc\\03.mp3" }),
+    ];
+    mockFetchByUrl({ tracks });
+    const Wrapper = createQueryWrapper();
+    await render(
+      <Wrapper>
+        <AlbumScreen />
+      </Wrapper>,
+    );
+
+    expect(await screen.findByText("In Disc")).toBeTruthy();
+    expect(screen.getByText("In Disc 2")).toBeTruthy();
+    expect(screen.queryByText("Other Folder")).toBeNull();
+    expect(screen.queryByText("Has Artist")).toBeNull();
+    // 見出しのサブタイトルはフォルダ名。
+    expect(screen.getByText("Disc")).toBeTruthy();
+  });
+});

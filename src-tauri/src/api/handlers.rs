@@ -166,6 +166,10 @@ pub struct TracksQuery {
     /// アルバム詳細/アルバム保存で "Dawn" が "Dawn (Remixes)" を含まないようにする (#B5)。
     #[serde(default, deserialize_with = "lenient_opt_bool")]
     pub album_exact: Option<bool>,
+    /// アルバムの束ねキー (`/api/albums` の `albumKey`、デスクトップの album_key) の曲だけに絞る (#281)。
+    /// 指定したときは `album` / `albumExact` を見ず、曲はディスク→トラック順 (`sort` は無視)。
+    /// 古いホストはこの値を無視するので、クライアントは結果をキーでも絞り直すこと。
+    pub album_key: Option<String>,
     /// 表示アーティスト名 (grouping=artist 表示名式) と完全一致で絞り込む。
     pub artist: Option<String>,
     /// 表示アルバムアーティスト名 (grouping=albumArtist 表示名式) と完全一致で絞り込む。
@@ -279,7 +283,9 @@ fn list_tracks_blocking(
         .as_deref()
         .filter(|g| !crate::db::tracks::split_genre_tags(g).is_empty());
 
-    let has_extra_filters = q.rating_min.is_some()
+    let album_key = q.album_key.as_deref().filter(|k| !k.is_empty());
+    let has_extra_filters = album_key.is_some()
+        || q.rating_min.is_some()
         || q.rating_max.is_some()
         || genre_tags.is_some()
         || q.album.is_some()
@@ -303,6 +309,21 @@ fn list_tracks_blocking(
     };
 
     let mut tracks = match (q.q.as_deref(), genre_tags) {
+        // albumKey: デスクトップのアルバム展開と同じ束ね方・同じ並び (q があればその中で)。
+        _ if album_key.is_some() => {
+            let scope = crate::db::tracks::AlbumScope {
+                query: q.q.as_deref(),
+                playlist_id: None,
+            };
+            let mut ts = db.get_album_tracks_scoped(album_key.unwrap_or_default(), scope)?;
+            if let Some(tags) = genre_tags {
+                let level = db.search_fold_level();
+                ts.retain(|t| {
+                    crate::db::tracks::genre_has_tags(t.genre.as_deref().unwrap_or(""), tags, level)
+                });
+            }
+            ts
+        }
         (Some(query), _) if !query.trim().is_empty() => {
             db.search_tracks_with_genre(query, genre_tags, db_limit, db_offset, sort, order)?
         }
@@ -323,7 +344,7 @@ fn list_tracks_blocking(
     // (/api/albums の GROUP BY album と同じ粒度。前後空白だけは無視する)。
     // `album=&albumExact=true` (空) は album が NULL / 空白のみの曲 (= /api/albums の
     // `album: ""`「不明なアルバム」) に一致する。
-    if let Some(album) = q.album.as_deref() {
+    if let Some(album) = q.album.as_deref().filter(|_| album_key.is_none()) {
         if q.album_exact.unwrap_or(false) {
             let want = album.trim();
             tracks.retain(|t| t.album.as_deref().unwrap_or("").trim() == want);

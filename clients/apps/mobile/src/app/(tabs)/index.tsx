@@ -14,7 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
 
-import { type Album, type Artist, type DownloadedPlaylist, type SortField, type Track, albumLabel, artistLabel, browseKeys, compareAlbumsByName, trackAlbumArtistKey, trackArtistKey, useConnection, usePlayer, useDownloads, useSettings, describeApiError, compareNamesUnknownLast, isSearchable, matchesNormalized } from "@crateforge/core";
+import { type Album, type Artist, type DownloadedPlaylist, type SortField, type Track, albumLabel, artistLabel, browseKeys, compareAlbumsByName, albumArtistName, albumKeyOf, albumSubtitle, isNoAlbum, isUnknownDirAlbumKey, parentDirOf, trackAlbumArtistKey, trackArtistKey, useConnection, usePlayer, useDownloads, useSettings, describeApiError, compareNamesUnknownLast, isSearchable, matchesNormalized } from "@crateforge/core";
 import { BRAND, PALETTE } from "@/constants/brand";
 import Screen from "@/components/Screen";
 import TrackRow from "@/components/TrackRow";
@@ -274,12 +274,13 @@ export default function LibraryScreen() {
       ) : mode === "albums" ? (
         <FlatList
           data={albums}
-          keyExtractor={(a) => a.album}
+          // 不明なアルバムは album: "" の行が複数ある（アーティストごと / フォルダごと。#281）ので albumKey で区別する。
+          keyExtractor={(a) => a.albumKey ?? a.album}
           renderItem={({ item }: { item: Album }) => (
             <AlbumRow
               album={item}
-              // 不明なアルバム（空名）も albumHref が unknown=1 のルートへ振り分ける。
-              onPress={() => router.push(albumHref(item.album))}
+              // 不明なアルバム（空名）も albumHref が unknown=1 のルートへ振り分ける（行の albumKey 付き）。
+              onPress={() => router.push(albumHref(item.album, item.albumKey))}
             />
           )}
           ListEmptyComponent={
@@ -362,51 +363,66 @@ function OfflineLibrary() {
     [entries],
   );
 
-  // entries から album 名でグルーピングしてアルバム一覧を導出する（album が空の曲は "" の
-  // 「不明なアルバム」1 件にまとめて末尾）。
+  // entries から album 名でグルーピングしてアルバム一覧を導出する。album が空の曲は
+  // /api/albums と同じく、アーティストごと（unka:）/ アーティストも無ければ親フォルダごと（unkd:）の
+  // 「不明なアルバム」に分けて末尾に置く（#281。束ねキーは core の albumKeyOf = デスクトップと同じ規則）。
   // アルバムごとに 曲数 / 表示アーティスト / アート用の代表トラックID を持たせる。
   const offlineAlbums = useMemo((): OfflineAlbum[] => {
-    // album 名 → { 曲数, アーティスト集合, 代表トラックID } を集約。
+    // 束ね（名前のあるアルバムは album 名、不明なアルバムは albumKey）→ { 曲数, アーティスト集合, 代表曲 } を集約。
     const map = new Map<
       string,
-      { count: number; artists: Set<string>; repTrackId: number }
+      {
+        name: string;
+        albumKey?: string;
+        count: number;
+        artists: Set<string>;
+        repTrackId: number;
+        folderPath?: string;
+      }
     >();
     for (const e of Object.values(entries)) {
-      const album = e.track.album?.trim() ? e.track.album : "";
-      const existing = map.get(album);
-      if (existing) {
-        existing.count += 1;
-      } else {
+      const t = e.track;
+      const unknown = isNoAlbum(t);
+      const name = unknown ? "" : (t.album ?? "");
+      const albumKey = unknown ? albumKeyOf(t) : undefined;
+      const groupKey = albumKey ?? `al:${name.trim()}`;
+      let g = map.get(groupKey);
+      if (!g) {
         // そのアルバムで最初に見つかったDL曲を代表トラックにする。
-        map.set(album, {
-          count: 1,
-          artists: new Set(),
-          repTrackId: e.track.trackId,
-        });
+        g = { name, albumKey, count: 0, artists: new Set(), repTrackId: t.trackId };
+        if (albumKey && isUnknownDirAlbumKey(albumKey)) g.folderPath = parentDirOf(t.locationPath) ?? undefined;
+        map.set(groupKey, g);
       }
-      // 表示アーティストは albumArtist 優先で distinct 収集。通常のアルバムは非空のみ数える。
-      // 不明なアルバムは寄せ集めなので、アーティスト無しの曲も 1 値として数える
-      // （サーバーの /api/albums と同じ規則。数えないと特定アーティストのアルバムに見える）。
-      const artist = (e.track.albumArtist?.trim() || e.track.artist?.trim() || "");
-      if (artist || album === "") map.get(album)!.artists.add(artist);
+      g.count += 1;
+      // 表示アーティスト: 不明なアルバムはそのアーティスト（束ねキーと同じ規則）。
+      // 名前のあるアルバムは albumArtist 優先で非空のみ distinct 収集する。
+      const artist = unknown
+        ? albumArtistName(t)
+        : t.albumArtist?.trim() || t.artist?.trim() || "";
+      if (artist) g.artists.add(artist);
     }
-    return Array.from(map.entries())
-      .map(([name, v]) => ({
-        name,
+    return Array.from(map.values())
+      .map((v) => ({
+        name: v.name,
+        albumKey: v.albumKey,
+        folderPath: v.folderPath,
         count: v.count,
         // distinct なアーティストが1つなら其れ、2つ以上なら "Various Artists"、空なら空文字。
-        // 不明なアルバムで複数アーティストなら、Various Artists ではなく空文字（サーバーの NULL に対応）。
+        // 不明なアルバムはアーティストごとに分けているので 1 人（大文字小文字のゆれは最初の表記）。
         artist:
           v.artists.size === 0
             ? ""
-            : v.artists.size === 1
+            : v.artists.size === 1 || v.albumKey
               ? [...v.artists][0]
-              : name === ""
-                ? ""
-                : "Various Artists",
+              : "Various Artists",
         repTrackId: v.repTrackId,
       }))
-      .sort(compareNamesUnknownLast((a) => a.name));
+      .sort((a, b) =>
+        compareAlbumsByName(
+          { album: a.name, albumArtist: a.artist || null, albumKey: a.albumKey },
+          { album: b.name, albumArtist: b.artist || null, albumKey: b.albumKey },
+        ),
+      );
   }, [entries]);
 
   // entries をアーティストでグルーピング（空アーティストは "" の「不明なアーティスト」1 件で末尾）。
@@ -484,7 +500,16 @@ function OfflineLibrary() {
 }
 
 /** オフライン時のアルバム集約（アート用代表トラック・表示アーティスト付き）。 */
-type OfflineAlbum = { name: string; count: number; artist: string; repTrackId: number };
+type OfflineAlbum = {
+  name: string;
+  count: number;
+  artist: string;
+  repTrackId: number;
+  /** 不明なアルバムの束ねキー（unka: / unkd:。#281）。名前のあるアルバムは undefined。 */
+  albumKey?: string;
+  /** フォルダごとの不明なアルバムの親フォルダ（表示用）。 */
+  folderPath?: string;
+};
 /** オフライン時のアーティスト集約（アート用代表トラック付き）。 */
 type OfflineArtist = { name: string; count: number; repTrackId: number };
 
@@ -547,8 +572,8 @@ function OfflineCollectionHeader({
           <Text style={styles.collectionSubHeader}>アルバム</Text>
           {albums.map((a) => (
             <Pressable
-              key={a.name}
-              onPress={() => router.push(albumHref(a.name))}
+              key={a.albumKey ?? a.name}
+              onPress={() => router.push(albumHref(a.name, a.albumKey))}
               accessibilityRole="button"
               accessibilityLabel={albumLabel(a.name)}
               style={({ pressed }) => [styles.collectionRow, pressed && styles.pressed]}
@@ -558,9 +583,9 @@ function OfflineCollectionHeader({
                 <Text style={styles.collectionName} numberOfLines={1}>
                   {albumLabel(a.name)}
                 </Text>
-                {a.artist ? (
+                {albumSubtitle({ albumArtist: a.artist, folderPath: a.folderPath }) ? (
                   <Text style={styles.collectionSub} numberOfLines={1}>
-                    {a.artist}
+                    {albumSubtitle({ albumArtist: a.artist, folderPath: a.folderPath })}
                   </Text>
                 ) : null}
                 <Text style={styles.collectionMeta}>{a.count}曲</Text>

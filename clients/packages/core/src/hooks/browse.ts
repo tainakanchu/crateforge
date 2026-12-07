@@ -9,7 +9,7 @@
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
-import { filterAlbumTracks } from "../lib/album";
+import { filterAlbumTracksByKey } from "../lib/album";
 import { byDiscTrack } from "../lib/sort";
 import type { Album, Artist, ArtistGrouping, Playlist, Track, TracksQuery } from "../lib/types";
 import { useConnection } from "../store/connection";
@@ -34,7 +34,8 @@ export const browseKeys = {
   playlistTracks: (playlistId: number | null | undefined) => ["playlist-tracks", playlistId] as const,
   albums: ["albums"] as const,
   albumTracksRoot: ["album-tracks"] as const,
-  albumTracks: (album: string | null) => ["album-tracks", album] as const,
+  albumTracks: (album: string | null, albumKey?: string | null) =>
+    albumKey ? (["album-tracks", album, albumKey] as const) : (["album-tracks", album] as const),
   /** アーティスト一覧の全クエリ（grouping 違いを含む。前方一致用）。 */
   artistsRoot: ["artists"] as const,
   artists: (grouping: ArtistGrouping) => ["artists", grouping] as const,
@@ -103,20 +104,31 @@ export function useAlbums(options?: { enabled?: boolean; select?: (albums: Album
  * 新しいホストには albumExact=true で絞らせ、古いホスト向けにクライアントでも完全一致で絞る。
  * albumArtist では絞らない: アルバム一覧（/api/albums）が album 名単位の集計なので、詳細も同じ粒度にする
  * （コンピ/DJ ミックスで album_artist が曲ごとに違っても全曲出す。round-2 M1）。
- * 不明なアルバム（album: ""）も albumExact で album が空の曲を引ける。
+ *
+ * 不明なアルバム（album: ""）は、アーティストごと / フォルダごとに分かれた行の albumKey を
+ * options.albumKey で渡す（#281）。新しいホストは `?albumKey=` でその行の曲だけを返す。
+ * 古いホストは albumKey を無視して不明なアルバムの曲を全部返すので、クライアントでもキーで絞る。
+ * albumKey が無ければ従来どおり album が空の曲すべて。
  *
  * keepPrevious=true で、別のアルバムへ切り替えた直後に前の結果を仮表示する
  * （TV の master/detail 用。mobile はアルバムごとに画面が変わるので使わない）。
  */
-export function useAlbumTracks(album: string | null, options?: { keepPrevious?: boolean }) {
+export function useAlbumTracks(
+  album: string | null,
+  options?: { keepPrevious?: boolean; albumKey?: string | null },
+) {
   const client = useConnection((s) => s.client);
+  const albumKey = options?.albumKey || null;
   return useQuery<Track[], Error, Track[]>({
-    queryKey: browseKeys.albumTracks(album),
+    queryKey: browseKeys.albumTracks(album, albumKey),
     enabled: !!client && album != null,
     queryFn: ({ signal }) =>
-      client!.listTracks({ album: album!, albumExact: true, limit: BROWSE_LIMIT }, signal),
+      client!.listTracks(
+        { album: album!, albumExact: true, ...(albumKey ? { albumKey } : {}), limit: BROWSE_LIMIT },
+        signal,
+      ),
     ...(options?.keepPrevious ? { placeholderData: keepPreviousData } : {}),
-    select: (tracks) => filterAlbumTracks(tracks, album ?? "").sort(byDiscTrack),
+    select: (tracks) => filterAlbumTracksByKey(tracks, album ?? "", albumKey).sort(byDiscTrack),
   });
 }
 

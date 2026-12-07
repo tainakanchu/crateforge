@@ -1,0 +1,208 @@
+{
+  "description": "アルバムの束ねキー (デスクトップ ALBUM_KEY_EXPR / src/lib/albumKey.ts / clients/packages/core の albumKeyOf) の共通テストベクタ (#281)。track の欠けた項目は null (compilation は false)。key = 束ねキー。folderPath がある行は、フォルダごとの不明なアルバムの見出しに使う親フォルダ (パスの表記のまま)。規則は src-tauri/src/db/tracks.rs の ALBUM_KEY_EXPR のコメント。",
+  "cases": [
+    {
+      "name": "名前のあるアルバムは al:<アーティスト>␟<アルバム> (小文字)",
+      "track": {
+        "album": "Discovery",
+        "artist": "Daft Punk",
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "al:daft punk\u001fdiscovery"
+    },
+    {
+      "name": "アルバムアーティストを優先し、前後の空白は畳む",
+      "track": {
+        "album": " Mix ",
+        "artist": "X",
+        "albumArtist": "Various",
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "al:various\u001fmix"
+    },
+    {
+      "name": "空白だけのアルバムアーティストは artist へ",
+      "track": {
+        "album": "A",
+        "artist": " Bob ",
+        "albumArtist": "  ",
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "al:bob\u001fa"
+    },
+    {
+      "name": "アーティストが無い名前のあるアルバム",
+      "track": {
+        "album": "A",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "al:\u001fa"
+    },
+    {
+      "name": "コンピレーションは cmp:<アルバム>",
+      "track": {
+        "album": "Now 1",
+        "artist": "Someone",
+        "albumArtist": null,
+        "compilation": true,
+        "locationPath": null
+      },
+      "key": "cmp:now 1"
+    },
+    {
+      "name": "大文字小文字は ASCII だけ畳む (SQLite の lower と同じ)",
+      "track": {
+        "album": "ÄRZTE LIVE",
+        "artist": "ÄRZTE",
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "al:Ärzte\u001fÄrzte live"
+    },
+    {
+      "name": "trim は空白 (U+0020) だけ (タブだけのアルバムは空扱いしない)",
+      "track": {
+        "album": "\t",
+        "artist": "A",
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "al:a\u001f\t"
+    },
+    {
+      "name": "アルバムが空ならアーティストごと unka:",
+      "track": {
+        "album": "",
+        "artist": "Daft Punk",
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": "/m/a.mp3"
+      },
+      "key": "unka:daft punk"
+    },
+    {
+      "name": "アルバムが null でもアーティストごと (アルバムアーティスト優先)",
+      "track": {
+        "album": null,
+        "artist": "X",
+        "albumArtist": " Label ",
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "unka:label"
+    },
+    {
+      "name": "空白だけのアルバムも不明 / ASCII だけ小文字",
+      "track": {
+        "album": "   ",
+        "artist": "ÄRZTE",
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "unka:Ärzte"
+    },
+    {
+      "name": "アルバムが空のコンピレーションは Various Artists の不明なアルバム",
+      "track": {
+        "album": "",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": true,
+        "locationPath": "/m/x/a.mp3"
+      },
+      "key": "unka:various artists"
+    },
+    {
+      "name": "アーティストもアルバムも空ならフォルダごと unkd: (Windows のパス)",
+      "track": {
+        "album": "",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": "C:\\Music\\Rips\\01.mp3"
+      },
+      "key": "unkd:c:/music/rips",
+      "folderPath": "C:\\Music\\Rips"
+    },
+    {
+      "name": "区切りと大文字小文字の違いは同じフォルダ",
+      "track": {
+        "album": null,
+        "artist": "  ",
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": "c:/music/RIPS/02.flac"
+      },
+      "key": "unkd:c:/music/rips",
+      "folderPath": "c:/music/RIPS"
+    },
+    {
+      "name": "POSIX のパス",
+      "track": {
+        "album": "",
+        "artist": "",
+        "albumArtist": "",
+        "compilation": false,
+        "locationPath": "/home/u/Music/Folder A/x.mp3"
+      },
+      "key": "unkd:/home/u/music/folder a",
+      "folderPath": "/home/u/Music/Folder A"
+    },
+    {
+      "name": "UNC パス",
+      "track": {
+        "album": "",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": "\\\\server\\share\\Dir\\a.mp3"
+      },
+      "key": "unkd://server/share/dir",
+      "folderPath": "\\\\server\\share\\Dir"
+    },
+    {
+      "name": "ルート直下",
+      "track": {
+        "album": "",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": "/x.mp3"
+      },
+      "key": "unkd:/",
+      "folderPath": "/"
+    },
+    {
+      "name": "パスが無い曲は unkd: の 1 グループ",
+      "track": {
+        "album": "",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": null
+      },
+      "key": "unkd:"
+    },
+    {
+      "name": "区切りの無いパスも unkd:",
+      "track": {
+        "album": "",
+        "artist": null,
+        "albumArtist": null,
+        "compilation": false,
+        "locationPath": "track.mp3"
+      },
+      "key": "unkd:"
+    }
+  ]
+}

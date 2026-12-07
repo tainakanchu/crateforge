@@ -147,6 +147,17 @@ fn register_functions(conn: &Connection) -> Result<()> {
             })
         },
     )?;
+    // `album_dir_key(location_path)`: 不明なアルバムをフォルダで分けるキー (ALBUM_KEY_EXPR の `unkd:`。#281)。
+    // 親フォルダを区切り・ASCII の大文字小文字をそろえて返す。NULL なら空文字。
+    conn.create_scalar_function(
+        "album_dir_key",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let path: Option<String> = ctx.get(0)?;
+            Ok(path.map(|p| tracks::album_dir_key(&p)).unwrap_or_default())
+        },
+    )?;
     // 自然順の照合順序 (D10): "Song 2" < "Song 10"、大文字小文字は区別しない。
     // 一覧の ORDER BY 専用 (インデックス・ビューには使わない = 外部ツールで DB を開いても壊れない)。
     conn.create_collation("NATSORT", crate::natural_sort::natural_cmp)?;

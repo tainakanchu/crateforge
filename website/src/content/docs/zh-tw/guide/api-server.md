@@ -58,9 +58,11 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 同步（取回・寫回）為避免把解析值存成標籤，一定會帶上 `?effectiveBpm=false` 發出請求。
 
 標籤中沒有演出者 / 專輯的曲目不會以資料夾名稱補上，而是維持空白（曲名仍會以檔名補上）。
-`GET /api/artists` 會把這些曲目彙整為一筆 `artist: ""`，`GET /api/albums` 彙整為一筆 `album: ""`，並排在最後
+`GET /api/artists` 會把這些曲目彙整為一筆 `artist: ""`，並排在最後。
+`GET /api/albums` 會把沒有專輯的曲目**依演出者**（連演出者也沒有的曲目則**依檔案的上層資料夾**）分成多筆 `album: ""`，並排在最後。
+這些項目帶有 `albumKey`（依資料夾分的項目另有上層資料夾 `folderPath`），可用 `GET /api/tracks?albumKey=<albumKey>` 只取得該項目的曲目
 （「未知的演出者」「未知的專輯」等顯示名稱請由用戶端自行加上）。
-這些曲目可透過 `GET /api/tracks?artist=`（空值）／ `GET /api/tracks?album=&albumExact=true` 取得。
+沒有演出者的曲目也可透過 `GET /api/tracks?artist=`（空值）取得，所有沒有專輯的曲目可透過 `GET /api/tracks?album=&albumExact=true` 取得。
 
 查詢參數的布林值除了 `true` / `false` 之外，也接受 `1` / `0`。
 用戶端送出 `Accept-Encoding: gzip` 時，較大的 JSON 回應（例如全部曲目清單）會以 gzip 壓縮回傳。

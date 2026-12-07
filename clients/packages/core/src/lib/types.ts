@@ -147,6 +147,13 @@ export interface Album {
   albumArtist: string | null;
   trackCount: number;
   sampleTrackId: number;
+  /**
+   * 不明なアルバム（album: ""）の行だけに付く束ねキー（`unka:<アーティスト>` / `unkd:<フォルダ>`。#281）。
+   * 詳細は `/api/tracks?albumKey=` で引く。古いホストは付けない（不明なアルバムは 1 行のまま）。
+   */
+  albumKey?: string;
+  /** フォルダごとの不明なアルバム（unkd:）の親フォルダ（表示用。パスの表記のまま）。 */
+  folderPath?: string;
 }
 
 /** クライアント側で全曲から集計したアーティスト 1 件。 */
@@ -209,6 +216,11 @@ export interface TracksQuery {
   album?: string;
   /** true なら album を完全一致で絞る（新しいホストのみ。古いホストは無視して部分一致）。 */
   albumExact?: boolean;
+  /**
+   * アルバムの束ねキー（/api/albums の albumKey）の曲だけに絞る（#281。新しいホストのみ）。
+   * 指定すると album / albumExact は見られない。古いホストは無視するので、結果はクライアントでも絞る。
+   */
+  albumKey?: string;
   /** artist 表示名（grouping=artist の表示名式）に完全一致する行のみに絞る。 */
   artist?: string;
   /** albumArtist 表示名（grouping=albumArtist の表示名式）に完全一致する行のみに絞る。 */

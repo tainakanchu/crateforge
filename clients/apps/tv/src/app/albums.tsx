@@ -13,6 +13,7 @@ import { View, Text, StyleSheet } from "react-native";
 import {
   type Album,
   albumLabel,
+  albumSubtitle,
   compareAlbumsByName,
   useAlbumTracks,
   useAlbums,
@@ -44,7 +45,11 @@ export default function AlbumsScreen() {
   // 選択アルバムの曲（disc→track 昇順、album 名は完全一致）。一覧と詳細を 1 画面で切り替えるので
   // 切り替え直後は前の結果を仮表示する（keepPrevious）。
   const albumName = selected ? selected.album : null;
-  const tracksQuery = useAlbumTracks(albumName, { keepPrevious: true });
+  // 不明なアルバムはアーティストごと / フォルダごとの行の albumKey で、その行の曲だけを引く（#281）。
+  const tracksQuery = useAlbumTracks(albumName, {
+    keepPrevious: true,
+    albumKey: selected?.albumKey ?? null,
+  });
   const albumTracks = tracksQuery.data ?? [];
 
   // アルバム選択（不明なアルバム = 空名も詳細へ入れる）。
@@ -68,7 +73,8 @@ export default function AlbumsScreen() {
   // ---- 詳細表示（選択アルバムの曲一覧）----
   if (selected) {
     const title = albumLabel(selected.album);
-    const subtitle = `${selected.albumArtist ? `${selected.albumArtist} ・ ` : ""}${albumTracks.length || selected.trackCount}曲`;
+    const sub = albumSubtitle(selected);
+    const subtitle = `${sub ? `${sub} ・ ` : ""}${albumTracks.length || selected.trackCount}曲`;
     return (
       <View style={styles.container}>
         <View style={styles.detailHeader}>
@@ -124,7 +130,7 @@ export default function AlbumsScreen() {
       <Text style={styles.title}>アルバム</Text>
       <LibraryList
         data={albums}
-        keyExtractor={(a) => a.album || `__noalbum__${a.sampleTrackId}`}
+        keyExtractor={(a) => a.albumKey ?? (a.album || `__noalbum__${a.sampleTrackId}`)}
         isLoading={albumsQuery.isLoading}
         isError={albumsQuery.isError}
         errorMessage="アルバムの読み込みに失敗しました"

@@ -12,11 +12,17 @@ Each release is documented in both Japanese and English.
 
 ### 日本語
 
+#### 仕様変更
+- **アルバムタグの無い曲を 1 つの「不明なアルバム」にまとめない**: これまでアルバムタグの無い曲はライブラリ全体で 1 枚の「不明なアルバム」になり、数千曲のアルバムができていた。アーティストのある曲は**アーティストごと**の「不明なアルバム」（Artists 表示で展開したときと同じまとまり）、アーティストも無い曲は**ファイルの親フォルダごと**の「不明なアルバム」（サブタイトルにフォルダ名）に分ける。デスクトップのアルバム表示（ライブラリ・プレイリスト・検索・Inbox・最近再生した曲）、モバイル・TV のアルバム一覧、ダウンロード済みのアルバム一覧で同じ分け方になる。API: `GET /api/albums` は不明なアルバムをアーティストごと / フォルダごとの `album: ""` の行で返し、行に `albumKey`（フォルダごとの行は `folderPath` も）を付ける。`GET /api/tracks?albumKey=` でその行の曲だけを引ける。古いクライアントの `?album=&albumExact=true` は従来どおりアルバムの無い曲を全部返す。 (#281)
+
 #### デスクトップ
 - **DJ アシスト（ミニ画面）**: 別の DJ ソフトで今かけている曲をもとに、次にかけられそうな曲を出す小さなウィンドウ（常に手前・枠なし）を追加。今の曲は Traktor / Mixxx の配信機能（Icecast、`127.0.0.1:8010`、既定オフ）で受け取るか、ミニ画面で手動で選ぶ。ライブラリの曲に特定し（候補が複数なら選び直せる）、このセッションでかけた曲を除いて、Key・BPM の差・理由つきで提案する。`GET /api/now-playing` でも読める。 (#280)
 - **ライブラリのテキストスナップショット**: ライブラリの内容（曲・アルバム・プレイリスト・解析値・タグ）を、検索しやすいチャンク分割 JSON（`index.json` + `artists/<bb>/<アーティスト>.json` + `playlists/<フォルダ>/<名前>.json`）としてフォルダへ書き出せるようにした。library.db のバックアップを置き換えるものではなく、履歴つきで検索できる「読める複製」（復元はできない）。設定 → ライブラリで有効にすると iTunes XML の自動エクスポート成功時とアプリの起動時に書き出す（前回の試行から 30 分間はスキップ）ほか、「今すぐ書き出す」で手動実行できる。内容が同じならファイルを書き換えない。ファイルパス・スマートプレイリストの場所の条件の値・再生回数・スキップ回数・最終再生日時・ファイルサイズは含めない。crateforge 以外のファイルがあるフォルダには書き出さない。同期方法に git を選ぶと、書き出し後にスナップショットのファイルだけをコミットし upstream があれば push する（GitHub の公開リポジトリには push しない）。プライベートリポジトリを clone したフォルダを指定すれば GitHub に保存できる（1 つのリポジトリには 1 台の PC から書き込む）。iTunes XML の自動エクスポートと library.db のバックアップは変更していない。 (#274)
 
 ### English
+
+#### Spec changes
+- **Tracks without an album tag are no longer lumped into one "Unknown Album"**: previously every track without an album tag ended up in a single library-wide "Unknown Album", which could hold thousands of tracks. Tracks with an artist now get an "Unknown Album" **per artist** (the same grouping as expanding that artist in the Artists view), and tracks without an artist either get one **per parent folder of the file** (with the folder name as the subtitle). The desktop album view (library, playlists, search, Inbox, recently played), the mobile / TV album lists and the downloaded-albums list all group the same way. API: `GET /api/albums` returns the unknown albums as per-artist / per-folder `album: ""` entries with an `albumKey` (and `folderPath` for folder entries), and `GET /api/tracks?albumKey=` returns just that entry's tracks. Older clients' `?album=&albumExact=true` still returns every track without an album. (#281)
 
 #### Desktop
 - **DJ assist (mini window)**: a small always-on-top, frameless window that suggests what to play next based on the track playing in another DJ app. The current track comes from Traktor / Mixxx broadcasting (fake Icecast on `127.0.0.1:8010`, off by default) or is picked manually. It is matched to a library track (pick among candidates when ambiguous), and suggestions exclude tracks already played this session and show key, BPM difference and reasons. Also readable via `GET /api/now-playing`. (#280)
