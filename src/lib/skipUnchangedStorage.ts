@@ -16,8 +16,15 @@ export function skipUnchangedStorage<S>(inner: PersistStorage<S>): PersistStorag
     setItem: (name, value) => {
       const prev = last.get(name);
       if (prev && sameStorageValue(prev, value)) return;
+      // 書き込みに成功してから覚える。失敗 (QuotaExceededError など) したら覚えていた値も捨て、
+      // 次の set() で書き直せるようにする (persist は例外を握りつぶさないので投げ直す)。
+      try {
+        inner.setItem(name, value);
+      } catch (e) {
+        last.delete(name);
+        throw e;
+      }
       last.set(name, value);
-      return inner.setItem(name, value);
     },
     removeItem: (name) => {
       last.delete(name);

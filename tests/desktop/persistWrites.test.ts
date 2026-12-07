@@ -115,4 +115,32 @@ describe("skipUnchangedStorage", () => {
     st.setItem("k", { state: { n: 1 }, version: 1 });
     expect(setItem).toHaveBeenCalledTimes(2);
   });
+
+  test("書き込みに失敗したら覚えず、同じ値でも次の set で書き直す", () => {
+    const { inner, setItem } = fakeInner();
+    setItem.mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const st = skipUnchangedStorage(inner);
+    const fields = ["a"];
+    expect(() => st.setItem("k", { state: { fields }, version: 1 })).toThrow("full");
+    st.setItem("k", { state: { fields }, version: 1 });
+    expect(setItem).toHaveBeenCalledTimes(2);
+    // 成功した後は同じ値なら省く
+    st.setItem("k", { state: { fields }, version: 1 });
+    expect(setItem).toHaveBeenCalledTimes(2);
+  });
+
+  test("前回成功した値の後で失敗したら、その値に戻しても書き直す", () => {
+    const { inner, setItem } = fakeInner();
+    const st = skipUnchangedStorage(inner);
+    const a = { state: { n: 1 }, version: 1 };
+    st.setItem("k", a);
+    setItem.mockImplementationOnce(() => {
+      throw new Error("quota");
+    });
+    expect(() => st.setItem("k", { state: { n: 2 }, version: 1 })).toThrow("quota");
+    st.setItem("k", { state: { n: 2 }, version: 1 });
+    expect(setItem).toHaveBeenCalledTimes(3);
+  });
 });
