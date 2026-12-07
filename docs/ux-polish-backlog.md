@@ -72,9 +72,19 @@
 - **設定の永続化**: zustand persist `itunes-viewer-settings`。state 追加時は partialize 追加＋version up＋
   migrate を必ず。v8 で `nameColWidth`/`showRemainingTime` を追加（既存設定は非破壊で移行）。
 - **列定義**: `src/types/edit.ts` の `FIELD_DEFS`/`FieldKey`/`ALL_FIELDS`/`DEFAULT_FIELDS`。
-- **リリース手順**: `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` /
-  `src-tauri/Cargo.lock`(crateforge entry) のバージョンを揃え、`CHANGELOG.md` に日英で追記 →
-  `chore(release): vX.Y.Z` → タグ `vX.Y.Z` を push → `release.yml` 起動。ダッシュ無しタグ＝ latest。
+- **リリース手順**: main へは直接 push できない（必須ステータスチェックのリポジトリルール）ので、
+  リリースコミットも PR 経由。タグは PR のブランチではなく、マージ後の main に打つ。
+  1. ブランチ `release-vX.Y.Z` で `package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` /
+     `src-tauri/Cargo.lock`(crateforge entry) のバージョンを揃え、`CHANGELOG.md` の Unreleased を
+     `## [vX.Y.Z] - 日付` に確定し、`node scripts/gen-licenses.mjs` でライセンス一覧を再生成して
+     `chore(release): vX.Y.Z` でコミット。
+  2. PR を作って main にマージする（マージ方法は問わない）。
+  3. マージ後の main の先頭にタグ `vX.Y.Z` を打って push → `release.yml` 起動。ダッシュ無しタグ＝ latest。
+  - タグの push は main に入ったのを確かめてから、単独のコマンドで行う（`git push … | tail && git tag …` の
+    ように繋ぐと、前の push が拒否されてもタグだけ push される。v0.24.0 でこれをやって、main に無い
+    コミットで `release.yml` が動いた）。
+  - `release.yml` は全プラットフォームのビルド完了後に GitHub Release を作る。それより前なら実行を
+    キャンセルすれば何も公開されない。
 - **モバイル OTA**: `clients/apps/mobile` で
   `pnpm exec eas update --branch preview --message "..." --non-interactive --environment preview`。
 - **重要 ID ルール**: API パスの id は `track.trackId`（`track.id` ではない）。
