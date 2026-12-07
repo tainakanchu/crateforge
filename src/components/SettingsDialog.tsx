@@ -20,6 +20,7 @@ import { InfoTip } from "./InfoTip";
 import { LicenseList } from "./LicenseList";
 import { KEY_NOTATIONS, KEY_NOTATION_LABELS, isKeyNotation } from "../lib/keyNotation";
 import { playRipChime } from "../lib/ripChime";
+import { formatSnapshotResult } from "../lib/librarySnapshot";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 
 const REPO_URL = "https://github.com/tainakanchu/crateforge";
@@ -99,6 +100,11 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     setAutoExport,
     autoBackupEnabled,
     setAutoBackupEnabled,
+    snapshotEnabled,
+    snapshotPath,
+    snapshotSync,
+    setSnapshot,
+    setSnapshotSync,
     ripSoundEnabled,
     setRipSoundEnabled,
     pendingUpdate,
@@ -155,6 +161,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
   // library.db バックアップ / 復元 / 整合性チェック / VACUUM (#167)
   const [backupBusy, setBackupBusy] = useState(false);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
   const [integrityBusy, setIntegrityBusy] = useState(false);
   const [vacuumBusy, setVacuumBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
@@ -605,6 +612,44 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     setAutoExport(autoExportEnabled, picked);
   }, [autoExportEnabled, autoExportPath, setAutoExport]);
 
+  // ライブラリのテキストスナップショット (#274)。出力先はフォルダ。
+  const handleToggleSnapshot = useCallback(async () => {
+    if (snapshotEnabled) {
+      setSnapshot(false, snapshotPath);
+      return;
+    }
+    let path = snapshotPath;
+    if (!path) {
+      const picked = await openDir({ directory: true, multiple: false });
+      if (typeof picked !== "string") return;
+      path = picked;
+    }
+    setSnapshot(true, path);
+  }, [snapshotEnabled, snapshotPath, setSnapshot]);
+
+  const handleChangeSnapshotPath = useCallback(async () => {
+    const picked = await openDir({
+      directory: true,
+      multiple: false,
+      defaultPath: snapshotPath ?? undefined,
+    });
+    if (typeof picked !== "string") return;
+    setSnapshot(snapshotEnabled, picked);
+  }, [snapshotEnabled, snapshotPath, setSnapshot]);
+
+  const handleSnapshotNow = useCallback(async () => {
+    if (!snapshotPath) return;
+    setSnapshotBusy(true);
+    try {
+      const r = await libraryApi.exportLibrarySnapshot(snapshotPath, snapshotSync, false);
+      pushToast("success", formatSnapshotResult(r));
+    } catch (err) {
+      pushToast("error", `スナップショットの書き出しに失敗しました: ${err}`);
+    } finally {
+      setSnapshotBusy(false);
+    }
+  }, [snapshotPath, snapshotSync, pushToast]);
+
   // Rust 側の既定バックアップファイル名 (library-YYYYMMDD-HHMMSS.db) と揃える。
   const defaultBackupFilename = useCallback(() => {
     const now = new Date();
@@ -984,6 +1029,51 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                 </Row>
 
                 <div className="settings-sectitle">ライブラリのバックアップ</div>
+
+                <Row
+                  title="テキストスナップショット"
+                  info="自動エクスポートが成功したときと起動時に、ライブラリの内容 (曲・アルバム・プレイリスト・解析値・タグ) を検索しやすい JSON に分けてフォルダへ書き出します（30分未満の間隔ではスキップ）。読むための複製で、復元には library.db のバックアップを使います。ファイルパスは含めません。git を選ぶと書き出し後にコミットし、upstream があれば push します（GitHub の公開リポジトリには push しません）。"
+                >
+                  <Toggle on={snapshotEnabled} onClick={handleToggleSnapshot} />
+                </Row>
+                {(snapshotEnabled || snapshotPath) && (
+                  <div className="settings-subrow">
+                    <span className="settings-path" title={snapshotPath ?? ""}>
+                      {snapshotPath || "出力先 未設定"}
+                    </span>
+                    <button className="toolbar-btn" onClick={handleChangeSnapshotPath}>
+                      <Icon name="folderOpen" size={14} /> 出力先を変更
+                    </button>
+                  </div>
+                )}
+                {(snapshotEnabled || snapshotPath) && (
+                  <Row
+                    title="スナップショットの同期"
+                    info="git: 出力先にはプライベートリポジトリを clone したフォルダ (リポジトリのトップ) を指定します。1 つのリポジトリには 1 台の PC から書き込みます。認証は git の資格情報 (gh auth setup-git など) を使います。"
+                  >
+                    <select
+                      value={snapshotSync}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === "none" || v === "git") setSnapshotSync(v);
+                      }}
+                    >
+                      <option value="none">なし（フォルダのみ）</option>
+                      <option value="git">git</option>
+                    </select>
+                  </Row>
+                )}
+                {(snapshotEnabled || snapshotPath) && (
+                  <Row title="スナップショットを今すぐ書き出す">
+                    <button
+                      className="toolbar-btn"
+                      onClick={handleSnapshotNow}
+                      disabled={snapshotBusy || !snapshotPath}
+                    >
+                      <Icon name="save" size={14} /> {snapshotBusy ? "書き出し中…" : "今すぐ書き出す"}
+                    </button>
+                  </Row>
+                )}
 
                 <Row
                   title="今すぐバックアップ"
