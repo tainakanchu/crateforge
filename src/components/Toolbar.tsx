@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { open, save } from "@tauri-apps/plugin-dialog";
 import * as libraryApi from "../api/library";
 import * as playlistsApi from "../api/playlists";
+import { openAssistWindow } from "../api/nowPlaying";
 import { useStore } from "../store/useStore";
 import { useTrackListCount } from "../hooks/useTrackList";
 import { useElementWidth } from "../hooks/useElementWidth";
@@ -571,6 +572,12 @@ export function Toolbar({
   });
 
   // メニュー項目 (ラベル・アイコンは commands/registry の静的メタデータから引く)。
+  const handleOpenAssist = () => {
+    openAssistWindow().catch((e) =>
+      useStore.getState().pushToast("error", `DJ アシストを開けません: ${e}`),
+    );
+  };
+
   const cmdItem = (
     id: CommandId,
     onSelect: () => void,
@@ -716,6 +723,10 @@ export function Toolbar({
         title: "ライブラリを iTunes 互換の XML に書き出す",
       }),
       autoExportStatus,
+      { kind: "separator", id: "sep-assist" },
+      cmdItem("openAssist", handleOpenAssist, {
+        title: "別の DJ ソフトで今かけている曲から、次の曲を提案する小さなウィンドウ (常に手前)",
+      }),
       { kind: "separator", id: "sep-rescan" },
       cmdItem("rescanFiles", handleRescanFiles, {
         disabled: checkingFiles || (stats?.trackCount ?? 0) === 0,

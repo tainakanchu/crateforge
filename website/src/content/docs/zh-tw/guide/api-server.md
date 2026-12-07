@@ -44,6 +44,7 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 - `GET /api/tracks/{trackId}/stream` — 音訊串流（`?native=true` 裝置可播放的格式不轉檔 / `?original=true` 原始檔 / `?fmt=aac&br=192` 轉為 AAC）
 - `GET /api/tracks/{trackId}/analysis` — 解析結果（未解析時為 null）
 - `GET /api/tracks/{trackId}/similar` — 相似曲
+- `GET /api/now-playing` — DJ 助手目前的曲目（來源、對應的 `trackId`、候選）與本次工作階段的紀錄
 - `GET /api/stats` / `GET /api/genres` / `GET /api/albums`
 - `GET /api/playlists` / `GET /api/playlists/{id}`（含智慧型條件 `smartCriteria`） / `GET /api/playlists/{id}/tracks`
   （智慧型播放清單的 `trackCount` 為條件即時評估後的曲數）

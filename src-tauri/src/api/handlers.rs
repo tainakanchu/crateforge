@@ -1336,6 +1336,21 @@ pub async fn get_similar_tracks(
     Ok(Json(hits))
 }
 
+/// `GET /api/now-playing` — DJ アシスト (#280) の今の曲 (取得元・一致した trackId・候補) と
+/// このセッションの履歴。デスクトップの DJ アシストと同じ状態。テスト環境など
+/// アプリが無いときは今の曲なし。
+pub async fn get_now_playing(State(state): State<ApiState>) -> Json<Value> {
+    let snap = state
+        .app
+        .as_ref()
+        .and_then(|app| app.try_state::<crate::now_playing::NowPlayingService>())
+        .map(|svc| svc.snapshot());
+    match snap {
+        Some(s) => Json(serde_json::to_value(s).unwrap_or(Value::Null)),
+        None => Json(json!({ "current": null, "history": [], "icecast": null })),
+    }
+}
+
 // ===== 解析キュー =====
 // `POST /api/analysis` (他デバイスで計算済みの解析結果のアップロード) とは別物。
 // こちらはこの PC のバックグラウンド解析ワーカ (`crate::analyzer::Analyzer`) に解析を依頼する。

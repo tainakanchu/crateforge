@@ -616,6 +616,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/favicon.ico", get(serve_favicon))
         // 読み取り
         .route("/api/health", get(handlers::health))
+        .route("/api/now-playing", get(handlers::get_now_playing))
         .route(
             "/api/tracks",
             get(handlers::list_tracks).patch(handlers::patch_tracks_bulk),

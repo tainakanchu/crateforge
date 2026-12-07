@@ -14,6 +14,8 @@ import type { UpdateInfo } from "../api/system";
 import * as serverApi from "../api/server";
 import type { ApiServerStatus } from "../api/server";
 import * as fontsApi from "../api/fonts";
+import * as nowPlayingApi from "../api/nowPlaying";
+import type { NowPlayingSnapshot } from "../api/nowPlaying";
 import type { CjkFontStatus } from "../api/fonts";
 import { Icon } from "./Icon";
 import { InfoTip } from "./InfoTip";
@@ -33,6 +35,7 @@ export type SettingsSection =
   | "ffmpeg"
   | "usb"
   | "api"
+  | "assist"
   | "updates"
   | "about";
 type Section = SettingsSection;
@@ -45,6 +48,7 @@ const SECTIONS: { key: Section; label: string; icon: string }[] = [
   { key: "ffmpeg", label: "変換", icon: "waveform" },
   { key: "usb", label: "USB 書き出し", icon: "usb" },
   { key: "api", label: "モバイル・API", icon: "info" },
+  { key: "assist", label: "DJ アシスト", icon: "sparkle" },
   { key: "updates", label: "アップデート", icon: "download" },
   { key: "about", label: "情報", icon: "info" },
 ];
@@ -210,6 +214,43 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       fontsApi.listSystemFonts().then(setFontList).catch(() => setFontList([]));
     }
   }, [section, fontList.length]);
+
+  // DJ アシスト (#280): 配信 (Icecast) の受信設定と状態。
+  const [npSnap, setNpSnap] = useState<NowPlayingSnapshot | null>(null);
+  const [npPortInput, setNpPortInput] = useState<string>("8010");
+  useEffect(() => {
+    if (section !== "assist") return;
+    nowPlayingApi
+      .getState()
+      .then((s) => {
+        setNpSnap(s);
+        setNpPortInput(String(s.icecast.port));
+      })
+      .catch(() => setNpSnap(null));
+    let un: (() => void) | undefined;
+    let disposed = false;
+    nowPlayingApi
+      .onNowPlayingChanged(setNpSnap)
+      .then((u) => (disposed ? u() : (un = u)))
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      un?.();
+    };
+  }, [section]);
+  const applyIcecast = async (enabled: boolean, portText: string) => {
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      pushToast("error", "ポート番号は 1〜65535 で指定してください");
+      setNpPortInput(String(npSnap?.icecast.port ?? 8010));
+      return;
+    }
+    try {
+      setNpSnap(await nowPlayingApi.setIcecast(enabled, port));
+    } catch (e) {
+      pushToast("error", `設定を保存できません: ${e}`);
+    }
+  };
 
   // rbx-cli の確認は子プロセス起動を伴うので、USB セクションを開いたときに行う。
   const refreshRbx = useCallback(async () => {
@@ -1710,6 +1751,83 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                     )}
                   </>
                 )}
+              </>
+            )}
+
+            {section === "assist" && (
+              <>
+                <Row
+                  title="DJ ソフトの配信を受信"
+                  info="Traktor / Mixxx の配信機能 (Broadcasting) の接続先を Crateforge にすると、デッキに曲をロードしたときの artist / title を受け取ります。音声は捨てます。待ち受けはこの PC (127.0.0.1) だけです。"
+                >
+                  <Toggle
+                    on={npSnap?.icecast.enabled ?? false}
+                    disabled={npSnap == null}
+                    onClick={() => applyIcecast(!(npSnap?.icecast.enabled ?? false), npPortInput)}
+                  />
+                </Row>
+                <Row title="ポート番号" info="既定は 8010。有効中に変えるとすぐ待ち受けし直します。">
+                  <div className="settings-pathrow">
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={npPortInput}
+                      onChange={(e) => setNpPortInput(e.target.value)}
+                      onBlur={() => {
+                        if (npSnap && npPortInput !== String(npSnap.icecast.port)) {
+                          void applyIcecast(npSnap.icecast.enabled, npPortInput);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                      }}
+                      style={{ width: 80, textAlign: "right" }}
+                    />
+                  </div>
+                </Row>
+                {npSnap?.icecast.enabled && (
+                  <div className="settings-note">
+                    <Icon name={npSnap.icecast.error ? "warning" : "check"} size={14} />
+                    <span>
+                      {npSnap.icecast.error
+                        ? npSnap.icecast.error
+                        : npSnap.icecast.sources > 0
+                          ? `受信中（${npSnap.icecast.sources} 件の接続）`
+                          : "待ち受け中（DJ ソフトの配信を開始してください）"}
+                    </span>
+                  </div>
+                )}
+                <div className="settings-kv">
+                  <div>
+                    <span className="k">接続先</span>
+                    <span className="v mono">
+                      {npSnap?.icecast.host ?? "127.0.0.1"}:{npSnap?.icecast.port ?? 8010}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="k">形式</span>
+                    <span className="v">
+                      Ogg Vorbis（いちばん軽い設定でよい）
+                      <InfoTip
+                        text="マウントパス・パスワードは何でも受け付けます。Traktor の配信は、曲をロードした時点で更新されることがあります（かけ始めた時点とは限りません）。"
+                        label="形式の説明"
+                      />
+                    </span>
+                  </div>
+                </div>
+                <div className="settings-actions">
+                  <button
+                    className="toolbar-btn primary"
+                    onClick={() =>
+                      nowPlayingApi
+                        .openAssistWindow()
+                        .catch((e) => pushToast("error", `DJ アシストを開けません: ${e}`))
+                    }
+                  >
+                    <Icon name="sparkle" size={14} /> DJ アシストを開く
+                  </button>
+                </div>
               </>
             )}
 

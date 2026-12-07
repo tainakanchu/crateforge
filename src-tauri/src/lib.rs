@@ -20,6 +20,7 @@ mod mdns;
 mod metadata;
 mod models;
 mod natural_sort;
+mod now_playing;
 mod open_with;
 mod organizer;
 mod pairing;
@@ -257,6 +258,16 @@ pub fn run() {
                 open_with::receive(app.handle(), paths);
             }
 
+            // DJ アシスト (#280): 今の曲の受け取り口。Icecast 受信は設定でオンのときだけ待ち受ける
+            // (bind 失敗は非致命、状態に載せてミニ画面・設定に出す)。
+            {
+                let svc = now_playing::NowPlayingService::new(std::sync::Arc::new(
+                    now_playing::TauriEnv(app.handle().clone()),
+                ));
+                svc.start_from_settings();
+                app.manage(svc);
+            }
+
             // 前回 enabled だった場合のみ内蔵 API サーバーを自動起動する。
             // bind 失敗 (ポート使用中など) は非致命: 警告だけ出して起動はブロックしない。
             {
@@ -469,6 +480,14 @@ pub fn run() {
             commands::sync::sync_list_pushable,
             commands::sync::sync_push_tracks,
             commands::sync::sync_push_analyses,
+            // DJ アシスト (#280)
+            commands::now_playing::now_playing_get_state,
+            commands::now_playing::now_playing_set_icecast,
+            commands::now_playing::now_playing_set_manual,
+            commands::now_playing::now_playing_choose,
+            commands::now_playing::now_playing_reset_session,
+            commands::now_playing::now_playing_suggest,
+            commands::now_playing::open_assist_window,
             // フォント
             commands::fonts::list_system_fonts,
             commands::fonts::get_ui_font,
@@ -495,6 +514,9 @@ pub fn run() {
                 }
                 if let Some(d) = app.try_state::<cast::discovery::CastDiscovery>() {
                     d.stop();
+                }
+                if let Some(np) = app.try_state::<now_playing::NowPlayingService>() {
+                    np.shutdown();
                 }
                 // 実行中の rbx-cli (USB 書き出し) を孤児にしない。
                 commands::usb_export::shutdown(app);

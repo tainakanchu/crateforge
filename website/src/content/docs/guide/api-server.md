@@ -45,6 +45,7 @@ Crateforge は **ローカル HTTP API サーバー** を内蔵しています�
 - `GET /api/tracks/{trackId}/stream` — 音源の配信（`?native=true` 端末で再生できる形式は無変換 / `?original=true` 原本 / `?fmt=aac&br=192` AAC 変換）
 - `GET /api/tracks/{trackId}/analysis` — 解析結果（未解析なら null）
 - `GET /api/tracks/{trackId}/similar` — 類似曲
+- `GET /api/now-playing` — DJ アシストの今の曲（取得元・一致した `trackId`・候補）とこのセッションの履歴
 - `GET /api/stats` / `GET /api/genres` / `GET /api/albums`
 - `GET /api/playlists` / `GET /api/playlists/{id}`（スマート条件 `smartCriteria` を含む） / `GET /api/playlists/{id}/tracks`
   （スマートプレイリストの `trackCount` は条件のライブ評価の件数です）
