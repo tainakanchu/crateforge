@@ -24,6 +24,11 @@ pub type OnTrack = Arc<dyn Fn(TrackInfo, &'static str) + Send + Sync>;
 const MAX_IDLE: Duration = Duration::from_secs(20 * 60);
 /// 停止フラグを確かめる間隔 (受け付け待ち・読み取り待ち)。
 const POLL: Duration = Duration::from_millis(200);
+/// 同時に扱う接続 (スレッド) の上限。DJ ソフトは配信 1 本 + ときどきメタデータ更新だけなので
+/// これで足りる。超えたぶんはすぐ閉じる。
+const MAX_CONNS: usize = 16;
+/// chunked のサイズ行 ("1f40;ext\r\n") の長さの上限。
+const MAX_CHUNK_LINE: usize = 1024;
 
 fn log(msg: &str) {
     crate::logging::write_line("info", &format!("now-playing: {msg}"));
@@ -87,16 +92,52 @@ impl Drop for IcecastServer {
     }
 }
 
+/// 接続スレッドの数を数える (drop で 1 つ減らす)。
+struct ConnSlot(Arc<AtomicUsize>);
+
+impl ConnSlot {
+    /// 空きがあれば 1 つ取る。受け付けスレッドだけが呼ぶ (増やすのは 1 スレッドだけ)。
+    fn take(conns: &Arc<AtomicUsize>) -> Option<ConnSlot> {
+        if conns.load(Ordering::Relaxed) >= MAX_CONNS {
+            return None;
+        }
+        conns.fetch_add(1, Ordering::Relaxed);
+        Some(ConnSlot(conns.clone()))
+    }
+}
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Web ページ (ブラウザの fetch / img / form) から来たリクエストか。DJ ソフトは `Origin` も
+/// `Sec-Fetch-Site` も送らない。ブラウザは 127.0.0.1 宛てに `Sec-Fetch-Site` を必ず付けるので、
+/// 開いているページが「今の曲」を偽装するのを防げる (アドレスバーへの直接入力は "none")。
+fn from_web_page(req: &Request) -> bool {
+    req.header("origin").is_some()
+        || req
+            .header("sec-fetch-site")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("none"))
+}
+
 fn serve(listener: TcpListener, on_track: OnTrack, stop: Arc<AtomicBool>, sources: Arc<AtomicUsize>) {
+    let conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
+                // 上限を超えた接続は閉じる (stream を drop)。
+                let Some(slot) = ConnSlot::take(&conns) else {
+                    continue;
+                };
                 // Windows では受け付けたソケットが nonblocking を引き継ぐので戻す。
                 if stream.set_nonblocking(false).is_err() {
                     continue;
                 }
                 let (on_track, stop, sources) = (on_track.clone(), stop.clone(), sources.clone());
                 let _ = std::thread::Builder::new().name("icecast-conn".into()).spawn(move || {
+                    let _slot = slot;
                     let peer = peer.to_string();
                     if let Err(e) = handle(stream, &peer, on_track, &stop, &sources) {
                         log(&format!("icecast: {peer}: {e}"));
@@ -120,6 +161,11 @@ fn handle(
     let mut w = stream.try_clone()?;
     let mut r = BufReader::with_capacity(64 * 1024, stream);
     let Some(req) = read_head(&mut r)? else { return Ok(()) };
+    if from_web_page(&req) {
+        log(&format!("icecast: {peer}: rejected a request from a web page ({} {})", req.method, req.path));
+        write!(w, "HTTP/1.0 403 Forbidden\r\nServer: Icecast 2.4.4\r\nContent-Length: 0\r\n\r\n")?;
+        return w.flush();
+    }
     match req.method.as_str() {
         "SOURCE" | "PUT" => {
             sources.fetch_add(1, Ordering::Relaxed);
@@ -200,7 +246,7 @@ fn source(
     let mut parser = OggParser::new();
     let mut buf = vec![0u8; 16 * 1024];
     let mut body: Box<dyn Read> = if chunked {
-        Box::new(Chunked { r, left: 0, done: false })
+        Box::new(Chunked::new(r))
     } else {
         Box::new(r)
     };
@@ -247,6 +293,39 @@ struct Chunked<R: BufRead> {
     r: R,
     left: usize,
     done: bool,
+    /// 読みかけのサイズ行。読み取りがタイムアウトしても捨てず、次の read で続きを足す。
+    line: Vec<u8>,
+}
+
+impl<R: BufRead> Chunked<R> {
+    fn new(r: R) -> Self {
+        Chunked { r, left: 0, done: false, line: Vec::new() }
+    }
+
+    /// 1 行読む (前後の空白を除く)。EOF なら `None`。エラー (タイムアウトなど) で戻っても
+    /// 読んだぶんは `self.line` に残る。
+    fn read_line(&mut self) -> std::io::Result<Option<String>> {
+        loop {
+            let avail = self.r.fill_buf()?;
+            if avail.is_empty() {
+                return Ok(None);
+            }
+            let (take, complete) = match avail.iter().position(|&b| b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (avail.len(), false),
+            };
+            if self.line.len() + take > MAX_CHUNK_LINE {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "chunk size line too long"));
+            }
+            self.line.extend_from_slice(&avail[..take]);
+            self.r.consume(take);
+            if complete {
+                let line = String::from_utf8_lossy(&self.line).trim().to_string();
+                self.line.clear();
+                return Ok(Some(line));
+            }
+        }
+    }
 }
 
 impl<R: BufRead> Read for Chunked<R> {
@@ -255,12 +334,11 @@ impl<R: BufRead> Read for Chunked<R> {
             return Ok(0);
         }
         while self.left == 0 {
-            let mut line = String::new();
-            if self.r.read_line(&mut line)? == 0 {
+            let Some(line) = self.read_line()? else {
                 self.done = true;
                 return Ok(0);
-            }
-            let l = line.trim();
+            };
+            let l = line.as_str();
             if l.is_empty() {
                 continue; // CRLF after previous chunk
             }
@@ -312,10 +390,132 @@ mod tests {
     #[test]
     fn chunked_decode() {
         let raw = b"4\r\nOggS\r\n3;ext\r\nabc\r\n0\r\n\r\n";
-        let mut c = Chunked { r: BufReader::new(&raw[..]), left: 0, done: false };
+        let mut c = Chunked::new(BufReader::new(&raw[..]));
         let mut s = Vec::new();
         c.read_to_end(&mut s).unwrap();
         assert_eq!(s, b"OggSabc");
+    }
+
+    /// 少しずつ返し、合間に「まだ来ていない」(読み取りタイムアウト) を挟む入力。
+    struct Stutter(std::collections::VecDeque<Option<Vec<u8>>>);
+
+    impl Read for Stutter {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(None) => Err(std::io::ErrorKind::WouldBlock.into()),
+                Some(Some(d)) => {
+                    out[..d.len()].copy_from_slice(&d);
+                    Ok(d.len())
+                }
+            }
+        }
+    }
+
+    /// サイズ行の途中で読み取りがタイムアウトしても、続きから読める。
+    #[test]
+    fn chunked_survives_timeout_inside_size_line() {
+        let parts: Vec<Option<Vec<u8>>> = vec![
+            Some(b"1".to_vec()),
+            None,
+            Some(b"0\r".to_vec()),
+            None,
+            Some(b"\n0123456789abcdef\r".to_vec()),
+            None,
+            Some(b"\n3\r\nxyz\r\n0\r\n\r\n".to_vec()),
+        ];
+        let mut c = Chunked::new(BufReader::new(Stutter(parts.into())));
+        let mut got = Vec::new();
+        let mut buf = [0u8; 64];
+        let mut timeouts = 0;
+        loop {
+            match c.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => timeouts += 1,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert_eq!(got, b"0123456789abcdefxyz");
+        assert_eq!(timeouts, 3);
+    }
+
+    #[test]
+    fn chunked_size_line_is_capped() {
+        let raw = vec![b'f'; MAX_CHUNK_LINE * 4];
+        let mut c = Chunked::new(BufReader::new(&raw[..]));
+        let e = c.read(&mut [0u8; 16]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    fn request(addr: SocketAddr, head: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(head.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    /// Web ページからのリクエスト (Origin / Sec-Fetch-Site 付き) は 403、曲は通知しない。
+    #[test]
+    fn rejects_requests_from_web_pages() {
+        let (srv, rx) = start();
+        let addr = srv.local_addr();
+        let get = "GET /admin/metadata?mode=updinfo&song=Evil+-+Song HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        for extra in [
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n",
+            "sec-fetch-site: same-origin\r\n",
+            "Origin: https://example.com\r\n",
+            "Origin: null\r\n",
+        ] {
+            let out = request(addr, &format!("{get}{extra}\r\n"));
+            assert!(out.starts_with("HTTP/1.0 403"), "{extra}: {out}");
+        }
+        let out = request(addr, "PUT /live HTTP/1.1\r\nOrigin: https://example.com\r\nContent-Type: application/ogg\r\n\r\n");
+        assert!(out.starts_with("HTTP/1.0 403"), "{out}");
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        // アドレスバーへの直接入力 (Sec-Fetch-Site: none) と DJ ソフト (どちらも無し) は通す。
+        let out = request(addr, &format!("{get}Sec-Fetch-Site: none\r\n\r\n"));
+        assert!(out.starts_with("HTTP/1.0 200"), "{out}");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().0.title, "Song");
+        srv.stop();
+    }
+
+    /// 接続の数には上限がある。空けばまた受け付ける。
+    #[test]
+    fn connection_count_is_capped() {
+        let (srv, _rx) = start();
+        let addr = srv.local_addr();
+        // 何も送らない接続で枠を埋める (ヘッダ待ちで 30 秒まで居座る)。
+        let mut idle: Vec<TcpStream> = (0..MAX_CONNS).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        let t0 = std::time::Instant::now();
+        let deadline = t0 + Duration::from_secs(10);
+        let (mut refused, mut tries, mut last) = (false, 0, String::new());
+        while !refused && std::time::Instant::now() < deadline {
+            // 枠が埋まっていれば応答なしで閉じられる。
+            last = request(addr, "GET /status-json.xsl HTTP/1.0\r\n\r\n");
+            refused = last.is_empty();
+            tries += 1;
+            if !refused {
+                // まだ空きがある (居座る接続がサーバー側で落ちた場合も含む): もう 1 本足す。
+                idle.push(TcpStream::connect(addr).unwrap());
+            }
+        }
+        assert!(
+            refused,
+            "connection over the cap was served: tries={tries} elapsed={:?} last={last:?}",
+            t0.elapsed()
+        );
+        drop(idle);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut served = false;
+        while !served && std::time::Instant::now() < deadline {
+            served = request(addr, "GET /status-json.xsl HTTP/1.0\r\n\r\n").starts_with("HTTP/1.0 200");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(served, "no slot freed after idle connections closed");
+        srv.stop();
     }
 
     #[test]

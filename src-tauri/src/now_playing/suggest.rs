@@ -31,6 +31,8 @@ const BPM_SCORE_SPAN: f64 = 0.08;
 const ENERGY_SCORE_SPAN: f64 = 0.2;
 /// energy を「保つ」とみなす差。
 const ENERGY_KEEP_TOL: f64 = 0.05;
+/// 1 回に返す提案の上限 (フロントから来る `limit` をここで頭打ちにする)。
+pub const MAX_LIMIT: usize = 200;
 
 /// 並べ替えの重み。スコア = Σ 重み × 小スコア (不明な小スコアは 0 として扱う)。
 /// 既定値は従来の類似曲 (特徴ベクトルの距離順) を再現する。
@@ -336,7 +338,7 @@ pub fn rerank(
             .then_with(|| a.distance.total_cmp(&b.distance))
             .then_with(|| a.track.track_id.cmp(&b.track.track_id))
     });
-    out.truncate(opts.limit);
+    out.truncate(opts.limit.min(MAX_LIMIT));
     out
 }
 
@@ -372,7 +374,12 @@ pub fn suggest(
         energy_tol: None,
     };
     // 除外・energy の絞り込みで減るぶんを見込んで広めに取る。
-    let pool_size = opts.limit.max(1) * 10 + exclude.len() + 50;
+    let pool_size = opts
+        .limit
+        .clamp(1, MAX_LIMIT)
+        .saturating_mul(10)
+        .saturating_add(exclude.len())
+        .saturating_add(50);
     let ranked = rank_similar(&base_eff, &all, &similar, pool_size);
     let mut pool = Vec::new();
     for (tid, distance) in ranked {

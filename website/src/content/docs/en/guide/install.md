@@ -127,7 +127,7 @@ With the sync method **git**, the app commits the changes after writing and push
 :::caution
 If the output folder is not a git repository you get an error (the app does not create repositories).
 Before pushing, the app checks the GitHub repository's visibility (with the `gh` command, or the GitHub API if `gh` is not available) and **never pushes to a public repository**.
-If it cannot check, it pushes and shows "公開範囲を確認できませんでした" (could not check the visibility).
+If the check fails (a network error or an API rate limit, for example), it commits without pushing and shows an error; the commits are pushed the next time the check succeeds. When `gh` is not available and the API cannot see the repository (it is private), it pushes and shows "公開範囲を確認できませんでした" (could not check the visibility).
 :::
 
 ## Shortcuts (desktop)

@@ -20,6 +20,33 @@ export function isAlbumNavKey(key: string): key is AlbumNavKey {
   );
 }
 
+/** キーイベントが起きた状況 (DOM から読み取った結果)。 */
+export interface AlbumKeyTarget {
+  /** メニュー・ポップオーバー (右クリックメニュー、サイドバーのメニュー、並び替えなど) が開いている。 */
+  popupOpen: boolean;
+  /** イベントの対象が Albums のビューの中にある。 */
+  inView: boolean;
+  /** どこにもフォーカスが無い (対象が body / html)。 */
+  unfocused: boolean;
+  /** 対象がボタン・リンク・メニュー項目など、Enter で自分の動作をする要素。 */
+  interactive: boolean;
+}
+
+/**
+ * Albums のキー操作として扱ってよいか (入力欄・モーダルの除外は lib/listKeys の isListKeyEvent が先に行う)。
+ *
+ * - メニュー・ポップオーバーが開いているあいだは扱わない (キーはそのメニューのもの)。
+ * - ビューの中、またはどこにもフォーカスが無いとき: 扱う。ただしボタンなどの上の Enter はその要素に任せる。
+ * - ビューの外の要素にフォーカスがあるとき (サイドバー・ツールバーのボタンなど): カーソル移動のキー
+ *   (← → ↑ ↓ / Home / End) だけ扱う (曲の一覧と同じく、ボタンにフォーカスが残っていても動かせる)。
+ *   Enter / Esc / Delete / F2 などは、その要素の操作を奪わないよう扱わない。
+ */
+export function acceptsAlbumKey(key: string, t: AlbumKeyTarget): boolean {
+  if (t.popupOpen) return false;
+  if (t.inView || t.unfocused) return !(t.interactive && key === "Enter");
+  return isAlbumNavKey(key);
+}
+
 export interface AlbumGridContext {
   /** アルバムの件数 (読み込んでいないものも含む)。 */
   count: number;

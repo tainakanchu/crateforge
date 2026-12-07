@@ -186,6 +186,15 @@ impl ExistingFiles {
 ///   集合と深さ上限で防ぐ。
 /// - 読めないディレクトリは黙って読み飛ばす (権限エラーなどで全体を止めない)。
 pub fn collect_audio_files(roots: &[PathBuf]) -> Vec<PathBuf> {
+    collect_audio_files_capped(roots, usize::MAX).unwrap_or_default()
+}
+
+/// [`collect_audio_files`] と同じだが、ファイルが `max` 件を超えたら走査を打ち切って
+/// `Err(それまでに見つけた件数)` を返す (ドライブ全体などを指定されても延々と辿らない)。
+pub fn collect_audio_files_capped(roots: &[PathBuf], max: usize) -> Result<Vec<PathBuf>, usize> {
+    // 重複は明示指定のファイル (root) からしか生じない (ディレクトリは visited で一度だけ辿る) ので、
+    // 重複を除く前の件数が max + roots.len() を超えたら、除いたあとも必ず max を超える。
+    let stop_at = max.saturating_add(roots.len());
     let mut out: Vec<PathBuf> = Vec::new();
     // 同じ実体のディレクトリを二度辿らない = シンボリックリンクのループ対策。
     let mut visited: HashSet<PathBuf> = HashSet::new();
@@ -234,13 +243,19 @@ pub fn collect_audio_files(roots: &[PathBuf]) -> Vec<PathBuf> {
                 stack.push((path, depth + 1));
             } else if path.is_file() && is_audio_file(&path) {
                 out.push(path);
+                if out.len() > stop_at {
+                    return Err(out.len());
+                }
             }
         }
     }
 
     out.sort();
     out.dedup();
-    out
+    if out.len() > max {
+        return Err(out.len());
+    }
+    Ok(out)
 }
 
 /// フォルダ (およびファイル) をまとめて取り込む。
@@ -681,9 +696,17 @@ pub fn read_source_tags(path: &Path) -> Result<SourceTags, String> {
 pub fn plan_import(
     db: &Database,
     roots: &[PathBuf],
+    on_progress: impl FnMut(usize, usize),
+) -> Result<Vec<ImportPlanItem>, String> {
+    plan_import_files(db, &collect_audio_files(roots), on_progress)
+}
+
+/// [`plan_import`] の本体。展開済みのファイル一覧 ([`collect_audio_files`] の結果) を受け取る。
+pub fn plan_import_files(
+    db: &Database,
+    files: &[PathBuf],
     mut on_progress: impl FnMut(usize, usize),
 ) -> Result<Vec<ImportPlanItem>, String> {
-    let files = collect_audio_files(roots);
     let mut existing = ExistingFiles::load(db);
     let rows = db
         .library_match_rows()
@@ -1004,6 +1027,21 @@ mod tests {
 
         let files = collect_audio_files(&[root.to_path_buf()]);
         assert_eq!(rel(root, &files), vec!["deep/song.mp3"]);
+    }
+
+    #[test]
+    fn capped_collection_stops_over_the_limit() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        for i in 0..5 {
+            touch(&root.join(format!("d{}/{i}.mp3", i % 2)));
+        }
+        let roots = [root.to_path_buf()];
+        assert_eq!(collect_audio_files_capped(&roots, 5).unwrap().len(), 5);
+        assert!(collect_audio_files_capped(&roots, 4).is_err());
+        // 同じファイルを重ねて指定しても、重複を除いた件数で数える。
+        let dup = [root.to_path_buf(), root.join("d0/0.mp3"), root.join("d0/0.mp3")];
+        assert_eq!(collect_audio_files_capped(&dup, 5).unwrap().len(), 5);
     }
 
     #[test]

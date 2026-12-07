@@ -8,6 +8,17 @@ use std::collections::HashMap;
 
 const MAX_PACKET: usize = 16 * 1024 * 1024;
 const MAX_BUF: usize = 1024 * 1024; // un-synced garbage limit
+/// Logical streams tracked at once. Real broadcasts carry one (chained) stream;
+/// the cap keeps a hostile sender from growing the map (each entry can buffer a packet).
+const MAX_STREAMS: usize = 8;
+/// Longest artist / title / album / genre kept (characters).
+pub const MAX_FIELD_CHARS: usize = 512;
+
+fn clamp_chars(s: &mut String) {
+    if let Some((i, _)) = s.char_indices().nth(MAX_FIELD_CHARS) {
+        s.truncate(i);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrackInfo {
@@ -65,6 +76,14 @@ impl TrackInfo {
 
     pub fn is_empty(&self) -> bool {
         self.title.is_empty() && self.artist.is_empty()
+    }
+
+    /// Truncate every field to [`MAX_FIELD_CHARS`] (the values come from the network).
+    pub fn clamp(&mut self) {
+        clamp_chars(&mut self.title);
+        clamp_chars(&mut self.artist);
+        clamp_chars(&mut self.album);
+        clamp_chars(&mut self.genre);
     }
 }
 
@@ -192,18 +211,21 @@ impl OggParser {
         let eos = hdr.header_type & 0x04 != 0;
         let cont = hdr.header_type & 0x01 != 0;
         if bos {
+            if !self.streams.contains_key(&hdr.serial) && self.streams.len() >= MAX_STREAMS {
+                // too many streams: forget the finished ones, or all of them
+                self.streams.retain(|_, s| !s.done);
+                if self.streams.len() >= MAX_STREAMS {
+                    self.streams.clear();
+                }
+            }
             self.streams.insert(
                 hdr.serial,
                 StreamState { codec: Codec::Unknown, packet: Vec::new(), packet_no: 0, done: false },
             );
         }
-        let st = self.streams.entry(hdr.serial).or_insert_with(|| StreamState {
-            // joined mid-stream: we can't know the packet numbering
-            codec: Codec::Unknown,
-            packet: Vec::new(),
-            packet_no: 0,
-            done: true,
-        });
+        // No BOS seen for this serial (joined mid-stream, or evicted): we can't know the
+        // packet numbering, so the page is ignored (and not tracked).
+        let Some(st) = self.streams.get_mut(&hdr.serial) else { return };
         if !st.done {
             if !cont && !st.packet.is_empty() {
                 // lost continuation; drop partial packet
@@ -403,6 +425,46 @@ mod tests {
         assert!(p.crc_errors >= 1);
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].title, "テスト曲 One");
+    }
+
+    /// One page holding one small packet.
+    fn page(header_type: u8, serial: u32, body: &[u8]) -> Vec<u8> {
+        let mut b = b"OggS\x00".to_vec();
+        b.push(header_type);
+        b.extend_from_slice(&[0u8; 8]);
+        b.extend_from_slice(&serial.to_le_bytes());
+        b.extend_from_slice(&[0u8; 8]); // seq + crc (not validated strictly)
+        b.push(1);
+        b.push(body.len() as u8);
+        b.extend_from_slice(body);
+        b
+    }
+
+    #[test]
+    fn stream_count_is_bounded() {
+        let mut p = OggParser::new();
+        for serial in 0..1000u32 {
+            // BOS pages of streams that never end, then pages of serials never announced
+            p.push(&page(0x02, serial, b"\x01vorbis-head"));
+            p.push(&page(0x00, 100_000 + serial, b"audio"));
+            assert!(p.streams.len() <= MAX_STREAMS);
+        }
+        assert_eq!(p.pages, 2000);
+        // a real stream still parses afterwards
+        let tags = p.push(&data("one.ogg"));
+        assert_eq!(tags.len(), 1);
+        assert_eq!(TrackInfo::from_tags(&tags[0]).title, "テスト曲 One");
+    }
+
+    #[test]
+    fn clamp_truncates_on_char_boundary() {
+        let mut t = TrackInfo { title: "あ".repeat(MAX_FIELD_CHARS + 10), artist: "a".repeat(10_000), ..Default::default() };
+        t.clamp();
+        assert_eq!(t.title.chars().count(), MAX_FIELD_CHARS);
+        assert_eq!(t.artist.len(), MAX_FIELD_CHARS);
+        let mut short = TrackInfo::from_song("A - B");
+        short.clamp();
+        assert_eq!((short.artist.as_str(), short.title.as_str()), ("A", "B"));
     }
 
     #[test]

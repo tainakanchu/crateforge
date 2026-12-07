@@ -86,7 +86,8 @@ pub struct SnapshotResult {
     pub pushed: bool,
     /// 判定した GitHub リポジトリの公開範囲 (例 "PRIVATE")。判定しなかった / できなかったら None。
     pub visibility: Option<String>,
-    /// push したが公開範囲を判定できなかった (GitHub 以外の push 先、または gh も GitHub API も答えなかった)。
+    /// push したが公開範囲を判定できなかった (GitHub と分からない push 先、または未認証の GitHub API が 404 で
+    /// 「公開ではない」としか分からなかった)。
     pub visibility_unknown: bool,
 }
 

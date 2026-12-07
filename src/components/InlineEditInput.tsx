@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isImeKeyEvent, shouldCommitOnBlur } from "../lib/inlineEdit";
 
 /** 確定のしかた。next / prev は Tab / Shift+Tab (保存して隣の列へ)。 */
 export type InlineSubmitHow = "enter" | "next" | "prev" | "blur";
@@ -21,6 +22,7 @@ interface InlineEditInputProps {
  *
  * - 開いたら全選択でフォーカスする。Enter で保存して閉じる、Esc で取り消す、Tab / Shift+Tab で保存して隣の列へ、
  *   フォーカスが外れたら (別の行のクリックなど) 保存して閉じる (変わっていない・空の曲名なら保存しない)。
+ *   ウィンドウが非アクティブになっただけのとき (別のアプリへ切り替えた) は保存も閉じもしない。
  * - キーは一覧・アプリのショートカットへ渡さない。クリック・ダブルクリック・ドラッグも行へ渡さない
  *   (行の選択・再生・ドラッグに化けないように)。
  */
@@ -74,7 +76,7 @@ export function InlineEditInput({ initial, numeric, ariaLabel, onSubmit, onCance
       spellCheck={false}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.nativeEvent.isComposing) return; // IME 変換中の Enter / Esc は変換に使う
+        if (isImeKeyEvent(e.nativeEvent)) return; // IME 変換中の Enter / Esc は変換に使う
         if (e.key === "Enter") {
           e.preventDefault();
           void submit("enter");
@@ -90,6 +92,8 @@ export function InlineEditInput({ initial, numeric, ariaLabel, onSubmit, onCance
       }}
       onBlur={() => {
         if (settledRef.current || busy) return;
+        // ウィンドウが非アクティブになっただけなら確定しない (戻ってきたら続きを打てる)。
+        if (!shouldCommitOnBlur(document.hasFocus())) return;
         void submit("blur");
       }}
       onMouseDown={stop}
