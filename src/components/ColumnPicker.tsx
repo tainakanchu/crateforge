@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import { Icon } from "./Icon";
 import { FIELD_DEFS, ALL_FIELDS } from "../types";
 import type { FieldKey, CoverSize } from "../types";
@@ -23,7 +24,18 @@ export function ColumnPicker({ onClose }: ColumnPickerProps) {
     coverSize,
     setCoverSize,
     resetColumns,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      fields: s.fields,
+      toggleField: s.toggleField,
+      reorderFields: s.reorderFields,
+      rowH: s.rowH,
+      setRowH: s.setRowH,
+      coverSize: s.coverSize,
+      setCoverSize: s.setCoverSize,
+      resetColumns: s.resetColumns,
+    })),
+  );
 
   const listRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);

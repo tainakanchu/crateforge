@@ -4,6 +4,7 @@ import {
   RIGHT_RAIL_WIDTH_DEFAULT,
   clampRailWidthToViewport,
 } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import type { BpmTolOpt } from "../store/useStore";
 import * as playbackApi from "../api/playback";
 import * as playlistsApi from "../api/playlists";
@@ -123,7 +124,6 @@ export function RightRail({
 }: RightRailProps) {
   const {
     castStatus,
-    playback,
     tracks,
     crate,
     railTab,
@@ -158,7 +158,45 @@ export function RightRail({
     setToolsOpen,
     setSetToolsOpen,
     keyNotation,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      castStatus: s.castStatus,
+      tracks: s.tracks,
+      crate: s.crate,
+      railTab: s.railTab,
+      setRailTab: s.setRailTab,
+      addToCrate: s.addToCrate,
+      addTracksToCrate: s.addTracksToCrate,
+      removeFromCrate: s.removeFromCrate,
+      reorderCrate: s.reorderCrate,
+      setCrateOrder: s.setCrateOrder,
+      clearCrate: s.clearCrate,
+      shuffle: s.shuffle,
+      repeat: s.repeat,
+      similarBaseTrackId: s.similarBaseTrackId,
+      setSimilarBase: s.setSimilarBase,
+      analysisByTrack: s.analysisByTrack,
+      pushToast: s.pushToast,
+      rightRailWidth: s.rightRailWidth,
+      setRightRailWidth: s.setRightRailWidth,
+      railSplit: s.railSplit,
+      setRailSplit: s.setRailSplit,
+      similarFilters: s.similarFilters,
+      setSimilarFilters: s.setSimilarFilters,
+      selectedTrackIds: s.selectedTrackIds,
+      setMeta: s.setMeta,
+      setSetMeta: s.setSetMeta,
+      crateAnchors: s.crateAnchors,
+      setTrackAnchor: s.setTrackAnchor,
+      crateSections: s.crateSections,
+      addSection: s.addSection,
+      removeSection: s.removeSection,
+      setToolsOpen: s.setToolsOpen,
+      setSetToolsOpen: s.setSetToolsOpen,
+      keyNotation: s.keyNotation,
+    })),
+  );
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
 
   const [queueTracks, setQueueTracks] = useState<QueueItem[]>([]);
   /** UP_NEXT_LIMIT を超えて表示していない後続曲の数。 */
@@ -251,7 +289,7 @@ export function RightRail({
     });
   }, []);
 
-  const similarBaseId = similarBaseTrackId ?? playback.currentTrackId;
+  const similarBaseId = similarBaseTrackId ?? currentTrackId;
   const similarBase =
     similarBaseId != null
       ? (similarTrackCache.get(similarBaseId) ??
@@ -387,7 +425,7 @@ export function RightRail({
   useEffect(() => {
     if (!showNext) return;
     loadQueue();
-  }, [showNext, playback.currentTrackId, shuffle, repeat, loadQueue]);
+  }, [showNext, currentTrackId, shuffle, repeat, loadQueue]);
 
   // Similar: 基準曲が解析済みなら似た曲を取得（サーバー側: BPM / Key / Energy フィルタ）。
   useEffect(() => {
@@ -505,9 +543,9 @@ export function RightRail({
   // ピン無しのときは実効 base（再生中）を追従し、外部 Find Similar が正しい prev を積めるようにする。
   useEffect(() => {
     if (similarBaseTrackId == null) {
-      lastEffectiveBaseRef.current = playback.currentTrackId;
+      lastEffectiveBaseRef.current = currentTrackId;
     }
-  }, [similarBaseTrackId, playback.currentTrackId]);
+  }, [similarBaseTrackId, currentTrackId]);
 
   // クライアント側フィルタ（crate / 同一アーティスト / レーティング）。
   const { filteredSimilar, clientFilterNote } = useMemo(() => {
@@ -782,10 +820,10 @@ export function RightRail({
   ]);
 
   const playingCrateIndex = useMemo(() => {
-    if (playback.currentTrackId == null) return null;
-    const i = crate.findIndex((t) => t.trackId === playback.currentTrackId);
+    if (currentTrackId == null) return null;
+    const i = crate.findIndex((t) => t.trackId === currentTrackId);
     return i >= 0 ? i : null;
-  }, [crate, playback.currentTrackId]);
+  }, [crate, currentTrackId]);
 
   const actualMin = useMemo(() => crateTotalMin(crate), [crate]);
   const targetMin = setMeta.targetDurationMin;
@@ -992,10 +1030,10 @@ export function RightRail({
   }, [selectedTrackIds, digSetBase]);
 
   const setBaseFromNowPlaying = useCallback(() => {
-    if (playback.currentTrackId != null) {
-      digSetBase(playback.currentTrackId, now ?? undefined);
+    if (currentTrackId != null) {
+      digSetBase(currentTrackId, now ?? undefined);
     }
-  }, [playback.currentTrackId, digSetBase, now]);
+  }, [currentTrackId, digSetBase, now]);
 
   const clearSimilarPin = useCallback(() => {
     setSimilarBackStack([]);
@@ -1004,8 +1042,8 @@ export function RightRail({
       historyDrivenRef.current = true;
       setSimilarBase(null);
     }
-    lastEffectiveBaseRef.current = playback.currentTrackId;
-  }, [setSimilarBase, similarBaseTrackId, playback.currentTrackId]);
+    lastEffectiveBaseRef.current = currentTrackId;
+  }, [setSimilarBase, similarBaseTrackId, currentTrackId]);
 
   const onSimilarDragStart = useCallback(
     (e: React.DragEvent, trackId: number) => {
@@ -1246,7 +1284,7 @@ export function RightRail({
                 className={
                   "cb-cnode" +
                   (overIdx === i ? " dragover" : "") +
-                  (playback.currentTrackId === t.trackId ? " playing" : "") +
+                  (currentTrackId === t.trackId ? " playing" : "") +
                   (rowSec?.colorIdx >= 0
                     ? ` cb-cnode-sec cb-cnode-sec-${rowSec.colorIdx}`
                     : "") +
@@ -1665,7 +1703,7 @@ export function RightRail({
           <button
             className="cb-chip-btn"
             title="再生中の曲を基準に"
-            disabled={playback.currentTrackId == null}
+            disabled={currentTrackId == null}
             onClick={setBaseFromNowPlaying}
           >
             基準 ← 再生中
