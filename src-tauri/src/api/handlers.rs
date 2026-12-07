@@ -3576,3 +3576,264 @@ pub async fn get_convert_replace_job(
         .map(Json)
         .ok_or_else(|| ApiError::not_found("job not found"))
 }
+
+// ────────────────────── 取り込み (ファイル / フォルダ) ──────────────────────
+
+/// 1 リクエストで指定できる `paths` の上限。
+pub(crate) const IMPORT_MAX_PATHS: usize = 1000;
+/// 1 リクエストで扱うファイル (計画の行 / `items`) の上限。
+pub(crate) const IMPORT_MAX_FILES: usize = 20_000;
+
+/// `POST /api/import/plan` のボディ。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPlanBody {
+    /// 取り込むファイル / フォルダの絶対パス (フォルダは再帰的に走査)。
+    pub paths: Vec<String>,
+}
+
+/// `paths` 指定の取り込みで、別ファイルとして取り込み済みの曲 (一致 `exact` / `probable`) をどう扱うか。
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportDuplicatePolicy {
+    /// 取り込まない (既定)。
+    #[default]
+    Skip,
+    /// 一致があっても別の曲として取り込む。
+    Import,
+}
+
+/// `POST /api/import` のボディ。`paths` か `items` のどちらか一方を指定する。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportBody {
+    /// ファイル / フォルダの絶対パス。計画 (`/api/import/plan` と同じ判定) を立ててから取り込む。
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+    /// ファイルごとの指示 (`import` / `skip` / `replace` + `replaceTrackId`)。
+    #[serde(default)]
+    pub items: Option<Vec<crate::models::ImportActionItem>>,
+    /// `paths` 指定のとき、取り込み済みの曲と一致したファイルの扱い。既定は `skip`。
+    #[serde(default)]
+    pub duplicates: ImportDuplicatePolicy,
+    /// `paths` 指定のとき、ゼロ埋め破損の疑いがあるファイルも取り込むか。既定は false。
+    #[serde(default)]
+    pub import_broken: bool,
+}
+
+/// `paths` を検証して `PathBuf` にする。空・多すぎ・相対パス・存在しないパスは 400。
+fn validate_import_paths(paths: &[String]) -> Result<Vec<PathBuf>, ApiError> {
+    if paths.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "paths is empty"));
+    }
+    if paths.len() > IMPORT_MAX_PATHS {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("too many paths (max {IMPORT_MAX_PATHS} per request)"),
+        ));
+    }
+    let mut roots = Vec::with_capacity(paths.len());
+    for p in paths {
+        let path = PathBuf::from(p);
+        if !path.is_absolute() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("path must be absolute: {p}"),
+            ));
+        }
+        if !path.exists() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("path not found: {p}"),
+            ));
+        }
+        roots.push(path);
+    }
+    Ok(roots)
+}
+
+/// 計画の 1 行に対する既定の扱いと、スキップする場合の理由
+/// (`same_path` / `broken` / `duplicate`)。
+fn suggested_import_action(
+    item: &crate::models::ImportPlanItem,
+    duplicates: ImportDuplicatePolicy,
+    import_broken: bool,
+) -> (crate::models::ItemAction, Option<&'static str>) {
+    use crate::library_match::MatchKind;
+    use crate::models::ItemAction;
+    if item.already_imported_same_path {
+        return (ItemAction::Skip, Some("same_path"));
+    }
+    if item.source_broken && !import_broken {
+        return (ItemAction::Skip, Some("broken"));
+    }
+    // Weak (長さで確かめられない / タグ無し同士) は GUI の既定と同じく取り込む。
+    let strong_hit = item.hits.iter().any(|h| h.kind != MatchKind::Weak);
+    if strong_hit && duplicates == ImportDuplicatePolicy::Skip {
+        return (ItemAction::Skip, Some("duplicate"));
+    }
+    (ItemAction::Import, None)
+}
+
+/// ブロッキングな取り込み処理を別スレッドで走らせる (タグ読み・破損判定・コピーで時間がかかる)。
+async fn run_import_blocking<T, F>(f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("import task panicked: {e}"),
+        )
+    })?
+}
+
+fn plan_for_roots(
+    state: &ApiState,
+    roots: &[PathBuf],
+) -> Result<Vec<crate::models::ImportPlanItem>, ApiError> {
+    let db = state.db()?;
+    let items = crate::importer::plan_import(&db, roots, |_, _| {})?;
+    if items.len() > IMPORT_MAX_FILES {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "too many files ({} found, max {IMPORT_MAX_FILES} per request)",
+                items.len()
+            ),
+        ));
+    }
+    Ok(items)
+}
+
+/// `POST /api/import/plan` — 取り込み前の計画。フォルダを展開して各ファイルのタグを読み、
+/// ライブラリと照合する (何も書き込まない)。各行に既定の扱い `suggestedAction` と
+/// スキップ理由 `skipReason` を添える。ローカルのパスを読むのでループバック専用。
+pub async fn plan_import(
+    State(state): State<ApiState>,
+    ExtractJson(body): ExtractJson<ImportPlanBody>,
+) -> Result<Json<Value>, ApiError> {
+    let roots = validate_import_paths(&body.paths)?;
+    let items = run_import_blocking(move || plan_for_roots(&state, &roots)).await?;
+    let (mut new, mut duplicate, mut same_path, mut broken) = (0usize, 0usize, 0usize, 0usize);
+    let mut rows = Vec::with_capacity(items.len());
+    for item in &items {
+        let (action, reason) =
+            suggested_import_action(item, ImportDuplicatePolicy::Skip, false);
+        match reason {
+            None => new += 1,
+            Some("same_path") => same_path += 1,
+            Some("broken") => broken += 1,
+            Some(_) => duplicate += 1,
+        }
+        let mut row = serde_json::to_value(item)
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert("suggestedAction".into(), json!(action));
+            obj.insert("skipReason".into(), json!(reason));
+        }
+        rows.push(row);
+    }
+    Ok(Json(json!({
+        "total": items.len(),
+        "counts": { "new": new, "duplicate": duplicate, "samePath": same_path, "broken": broken },
+        "items": rows,
+    })))
+}
+
+/// `POST /api/import` — ファイル / フォルダをライブラリへ取り込む。
+/// `paths` 指定なら計画を立てて既定の扱い (同じパス・破損の疑い・取り込み済みはスキップ) で、
+/// `items` 指定なら指示どおりに取り込む。整理先フォルダの設定は GUI の取り込みと同じ。
+/// 終わるまで応答を返さない。ローカルのパスを読むのでループバック専用。
+pub async fn import_tracks(
+    State(state): State<ApiState>,
+    ExtractJson(body): ExtractJson<ImportBody>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::models::{ImportActionItem, ItemAction};
+
+    let worker = state.clone();
+    let (summary, plan_skipped) = match (body.paths, body.items) {
+        (Some(_), Some(_)) | (None, None) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "specify either paths or items",
+            ));
+        }
+        (Some(paths), None) => {
+            let roots = validate_import_paths(&paths)?;
+            let (duplicates, import_broken) = (body.duplicates, body.import_broken);
+            run_import_blocking(move || {
+                let plan = plan_for_roots(&worker, &roots)?;
+                let mut actions = Vec::with_capacity(plan.len());
+                let mut skipped = Vec::new();
+                for item in &plan {
+                    let (action, reason) =
+                        suggested_import_action(item, duplicates, import_broken);
+                    if let Some(reason) = reason {
+                        skipped.push(json!({
+                            "path": item.path,
+                            "reason": reason,
+                            "trackIds": item.hits.iter().map(|h| h.track_id).collect::<Vec<_>>(),
+                            "registeredPath": item.registered_path,
+                        }));
+                    }
+                    actions.push(ImportActionItem {
+                        path: item.path.clone(),
+                        action,
+                        replace_track_id: None,
+                    });
+                }
+                let db = worker.db()?;
+                let summary = crate::importer::import_with_actions(&db, &actions, |_, _| {});
+                Ok((summary, Some(skipped)))
+            })
+            .await?
+        }
+        (None, Some(items)) => {
+            if items.is_empty() {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "items is empty"));
+            }
+            if items.len() > IMPORT_MAX_FILES {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("too many items (max {IMPORT_MAX_FILES} per request)"),
+                ));
+            }
+            for item in &items {
+                if !FsPath::new(&item.path).is_absolute() {
+                    return Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        format!("path must be absolute: {}", item.path),
+                    ));
+                }
+                if item.action == ItemAction::Replace && item.replace_track_id.is_none() {
+                    return Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        format!("replaceTrackId is required for replace: {}", item.path),
+                    ));
+                }
+            }
+            run_import_blocking(move || {
+                let db = worker.db()?;
+                let summary = crate::importer::import_with_actions(&db, &items, |_, _| {});
+                Ok((summary, None))
+            })
+            .await?
+        }
+    };
+
+    // 置き換えは埋め込みアートワークも変わりうる (GUI の取り込みと同じ通知)。
+    if summary.replaced > 0 {
+        state.notify_artwork_changed();
+    } else if summary.imported > 0 {
+        state.notify_library_changed(None);
+    }
+
+    let mut out = serde_json::to_value(&summary)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let (Some(obj), Some(skipped)) = (out.as_object_mut(), plan_skipped) {
+        obj.insert("planSkipped".into(), json!(skipped));
+    }
+    Ok(Json(out))
+}

@@ -294,4 +294,5 @@ crate-api.sh POST /api/tracks/tags/add '{"trackIds":[12,7],"tag":"mood:dreamy"}'
 - `PUT` / `DELETE /api/tracks/{trackId}/artwork` — 埋め込みアートワークの設定/削除（実ファイルを書き換える）。単体 PATCH と同じく `If-Match: <persistentId>` を付けられ、不一致ならファイルに触れず `409`。
 - `POST /api/tracks/upload` / `PUT /api/tracks/upload/{uploadId}` — サーバー間同期用の音源アップロード。
 - `POST /api/analysis` — サーバー間同期用の解析結果アップロード（条件付き upsert）。**解析の実行ではない**（実行は `POST /api/tracks/analyze`）。
+- `POST /api/import/plan` / `POST /api/import` — この PC のファイル / フォルダをライブラリへ取り込む（`{paths}` で計画・既定の扱い、`{items}` でファイルごとに `import` / `skip` / `replace`）。ループバック専用（LAN からは `403`）。
 - `GET /api/playlists/{playlistId}/size-estimate` — 転送前のプレイリスト容量見積もり（`{ trackCount, totalBytes, missingFiles }`）。

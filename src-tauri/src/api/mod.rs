@@ -198,7 +198,11 @@ pub(crate) fn is_public_path(path: &str) -> bool {
 
 /// LAN からは一切受け付けない (ループバック専用の) パスか。
 fn is_loopback_only_path(path: &str) -> bool {
-    path == "/api/convert-replace" || path.starts_with("/api/convert-replace/")
+    path == "/api/convert-replace"
+        || path.starts_with("/api/convert-replace/")
+        // 取り込みはこの PC のパスを読んでライブラリへ足すので LAN からは受け付けない。
+        || path == "/api/import"
+        || path == "/api/import/plan"
 }
 
 /// `/api/cast/media/{ticket}` 形式 (区切りを含まない 1 セグメント) か判定する。
@@ -401,8 +405,8 @@ async fn auth_guard(
     // LAN リクエスト: public パスはトークン不要で通す。
     let uri = req.uri().clone();
     let path = uri.path().to_string();
-    // 変換して置き換えはライブラリのファイルを移動・削除するので、LAN からは
-    // どのトークン・ロールでも (状態の取得も含めて) 受け付けない。
+    // 変換して置き換えはライブラリのファイルを移動・削除し、取り込みはこの PC のパスを読むので、
+    // LAN からはどのトークン・ロールでも (状態の取得も含めて) 受け付けない。
     if is_loopback_only_path(&path) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -745,6 +749,10 @@ pub fn router(state: ApiState) -> Router {
             "/api/convert-replace/{jobId}",
             get(handlers::get_convert_replace_job),
         )
+        // ファイル / フォルダの取り込み。この PC のパスを読むので
+        // auth_guard でループバック専用にしている (LAN はロール・トークンに関係なく 403)。
+        .route("/api/import/plan", post(handlers::plan_import))
+        .route("/api/import", post(handlers::import_tracks))
         // Cast Receiver 向け音源配信 (Media Ticket で認可。GET は HEAD も受ける)
         .route("/api/cast/media/{ticket}", get(handlers::cast_media))
         // 認証ミドルウェアを全ルートに適用 (with_state の前に route_layer)。
@@ -5110,5 +5118,225 @@ mod tests {
         assert_eq!(job["results"][0]["status"], "skipped");
         assert_eq!(job["results"][0]["reason"], "already_target_format");
         assert!(std::path::Path::new(&new_path).is_file());
+    }
+
+    // ===== 取り込み API: POST /api/import/plan, POST /api/import (ループバック専用) =====
+
+    /// タグ付きの短い WAV を作る。
+    fn import_test_wav(path: &std::path::Path, title: &str, artist: &str, album: &str) {
+        crate::library_match::replace::tests::write_wav(path, 12);
+        crate::organizer::write_tags(
+            path,
+            &crate::organizer::TagWrite {
+                title: Some(title),
+                artist: Some(artist),
+                album: Some(album),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn case_import_is_loopback_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(dir.path()).unwrap();
+        seed(&db);
+        let tokens = crate::devices::ValidTokens::default();
+        tokens.insert("remote-token".into());
+        tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
+        let app = router(ApiState {
+            app_data_dir: dir.path().to_path_buf(),
+            app: None,
+            tokens,
+            pairings: crate::pairing::PairingRegistry::default(),
+            cast_tickets: Default::default(),
+            held_changes: Default::default(),
+        });
+        let body = json!({ "paths": [dir.path().to_string_lossy()] });
+        for token in [None, Some("remote-token"), Some("sync-token"), Some("bogus")] {
+            for uri in ["/api/import", "/api/import/plan"] {
+                let (status, _) =
+                    lan_req(app.clone(), token, "POST", uri, Some(body.clone())).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{uri} from LAN with {token:?}");
+            }
+        }
+        assert!(is_loopback_only_path("/api/import"));
+        assert!(is_loopback_only_path("/api/import/plan"));
+        assert!(!is_loopback_only_path("/api/imports"));
+    }
+
+    #[tokio::test]
+    async fn case_import_validates_input() {
+        let (dir, app) = setup();
+        let existing = dir.path().to_string_lossy().to_string();
+        let missing = dir.path().join("nope").to_string_lossy().to_string();
+        for uri in ["/api/import", "/api/import/plan"] {
+            for body in [
+                json!({ "paths": [] }),
+                json!({ "paths": ["relative/dir"] }),
+                json!({ "paths": [missing] }),
+            ] {
+                let (status, _) = req(app.clone(), "POST", uri, Some(body.clone())).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+            }
+        }
+        // paths と items はどちらか一方。
+        let (status, _) = req(app.clone(), "POST", "/api/import", Some(json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "paths": [existing], "items": [] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // items: 空・相対パス・置き換え先なしの replace は 400。
+        for items in [
+            json!([]),
+            json!([{ "path": "a.wav", "action": "import" }]),
+            json!([{ "path": missing, "action": "replace" }]),
+        ] {
+            let (status, _) = req(
+                app.clone(),
+                "POST",
+                "/api/import",
+                Some(json!({ "items": items })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{items}");
+        }
+    }
+
+    #[tokio::test]
+    async fn case_import_plan_and_import_paths() {
+        let (dir, app) = setup();
+        let inbox = dir.path().join("incoming");
+        let a = inbox.join("Album/01 One.wav");
+        let b = inbox.join("Album/02 Two.wav");
+        import_test_wav(&a, "One", "Importer", "Fresh");
+        import_test_wav(&b, "Two", "Importer", "Fresh");
+        std::fs::write(inbox.join("Album/cover.jpg"), b"x").unwrap();
+        let paths = json!([inbox.to_string_lossy()]);
+
+        // 計画: 2 曲とも新規。何も書き込まない。
+        let (status, plan) = req(
+            app.clone(),
+            "POST",
+            "/api/import/plan",
+            Some(json!({ "paths": paths })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(plan["total"], 2);
+        assert_eq!(
+            plan["counts"],
+            json!({ "new": 2, "duplicate": 0, "samePath": 0, "broken": 0 })
+        );
+        assert_eq!(plan["items"][0]["suggestedAction"], "import");
+        assert_eq!(plan["items"][0]["skipReason"], Value::Null);
+        let (_, before) = req(app.clone(), "GET", "/api/tracks?artist=Importer", None).await;
+        assert_eq!(before.as_array().unwrap().len(), 0, "plan must not import");
+
+        // 取り込み。
+        let (status, out) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "paths": paths })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(out["imported"], 2);
+        assert_eq!(out["skipped"], 0);
+        assert_eq!(out["failed"], 0);
+        assert_eq!(out["planSkipped"], json!([]));
+        assert!(out["results"][0]["trackId"].is_i64());
+        let (_, after) = req(app.clone(), "GET", "/api/tracks?artist=Importer", None).await;
+        assert_eq!(after.as_array().unwrap().len(), 2);
+
+        // 同じパスをもう一度 → 2 件ともスキップ (same_path)。
+        let (_, again) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "paths": paths })),
+        )
+        .await;
+        assert_eq!(again["imported"], 0);
+        assert_eq!(again["skipped"], 2);
+        assert_eq!(again["planSkipped"][0]["reason"], "same_path");
+
+        // 別の場所にある同じ曲 → 既定はスキップ (duplicate)、duplicates=import なら取り込む。
+        let copy = dir.path().join("elsewhere/One copy.wav");
+        import_test_wav(&copy, "One", "Importer", "Fresh");
+        let copy_paths = json!([copy.to_string_lossy()]);
+        let (_, plan) = req(
+            app.clone(),
+            "POST",
+            "/api/import/plan",
+            Some(json!({ "paths": copy_paths })),
+        )
+        .await;
+        assert_eq!(plan["counts"]["duplicate"], 1);
+        assert_eq!(plan["items"][0]["suggestedAction"], "skip");
+        assert_eq!(plan["items"][0]["skipReason"], "duplicate");
+        let (_, skipped) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "paths": copy_paths })),
+        )
+        .await;
+        assert_eq!(skipped["imported"], 0);
+        assert_eq!(skipped["planSkipped"][0]["reason"], "duplicate");
+        assert_eq!(skipped["planSkipped"][0]["trackIds"].as_array().unwrap().len(), 1);
+        let (_, forced) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "paths": copy_paths, "duplicates": "import" })),
+        )
+        .await;
+        assert_eq!(forced["imported"], 1);
+        let (_, after) = req(app.clone(), "GET", "/api/tracks?artist=Importer", None).await;
+        assert_eq!(after.as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn case_import_items_follow_instructions() {
+        let (dir, app) = setup();
+        let a = dir.path().join("in/a.wav");
+        let b = dir.path().join("in/b.wav");
+        import_test_wav(&a, "Keep", "Importer", "Items");
+        import_test_wav(&b, "Drop", "Importer", "Items");
+        let gone = dir.path().join("in/none.wav");
+        let (status, out) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "items": [
+                { "path": a.to_string_lossy(), "action": "import" },
+                { "path": b.to_string_lossy(), "action": "skip" },
+                { "path": gone.to_string_lossy(), "action": "import" },
+            ] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&out["imported"], &out["skipped"], &out["replaced"], &out["failed"]),
+            (&json!(1), &json!(1), &json!(0), &json!(1))
+        );
+        assert_eq!(out["results"][2]["ok"], false);
+        assert!(out.get("planSkipped").is_none());
+        let (_, after) = req(app, "GET", "/api/tracks?artist=Importer", None).await;
+        let names: Vec<&str> = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Keep"]);
     }
 }
