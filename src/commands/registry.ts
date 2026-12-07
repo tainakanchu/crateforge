@@ -36,6 +36,7 @@ export type CommandId =
   | "toggleRightPane"
   | "openSettings"
   | "openShortcutHelp"
+  | "openActivity"
   | "newPlaylist"
   | "newSmartPlaylist"
   | "newFolder"
@@ -55,6 +56,7 @@ const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
   toggleRightPane: { label: "右ペインを表示", icon: "panelRight", keys: ["Mod", "]"] },
   openSettings: { label: "設定", icon: "settings", keys: ["Mod", ","] },
   openShortcutHelp: { label: "キーボードショートカット一覧", icon: "info", keys: ["?"] },
+  openActivity: { label: "履歴", icon: "clock" },
   newPlaylist: { label: "新規プレイリスト", icon: "plus" },
   newSmartPlaylist: { label: "新規スマートプレイリスト", icon: "sliders" },
   newFolder: { label: "新規フォルダ", icon: "folderPlus" },

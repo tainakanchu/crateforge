@@ -2,7 +2,9 @@ import { create } from "zustand";
 import { LOCAL_CAST_STATUS, type CastDevice, type CastStatus } from "../api/cast";
 import type { SnapshotSyncMode } from "../api/library";
 import { persist, createJSONStorage } from "zustand/middleware";
+import { upsertToastList } from "../lib/toastQueue";
 import type {
+  UndoConflictResult,
   Track,
   Playlist,
   PlaybackState,
@@ -97,6 +99,20 @@ export interface Toast {
   message: string;
   // 自動で消えるまでのミリ秒。0 以下なら自動で消えない。
   durationMs: number;
+  // 同じ key のトーストは upsertToast で置き換わる (重ねて出さない)。
+  key?: string;
+  // メッセージの横に出すボタン。押すと onClick してトーストを閉じる。
+  action?: ToastAction;
+}
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+export interface ToastOptions {
+  /** 既定 3200ms。0 以下なら自動で消えない。 */
+  durationMs?: number;
+  key?: string;
+  action?: ToastAction;
 }
 
 // Similar (dig) タブの絞り込み条件。セッションをまたいで保持する (#151)。
@@ -453,7 +469,21 @@ interface AppState extends PersistedSettings {
 
   // Toasts
   pushToast: (kind: ToastKind, message: string, durationMs?: number) => number;
+  /** options.key が同じトーストがあれば置き換え、無ければ足す。新しいトーストの id を返す。 */
+  upsertToast: (kind: ToastKind, message: string, options?: ToastOptions) => number;
   dismissToast: (id: number) => void;
+  /** key のトーストを閉じる (無ければ何もしない)。 */
+  dismissToastByKey: (key: string) => void;
+
+  // 操作履歴 (Activity, #126) ダイアログ。揮発・非永続。
+  /** 開いているか。 */
+  activityOpen: boolean;
+  /** 開いたときに展開する記録の id (トーストの「詳細」から開いたとき)。 */
+  activityFocusId: number | null;
+  /** 開いたときに展開する記録の衝突 (トーストの「詳細」から開いたとき)。 */
+  activityFocusConflict: UndoConflictResult | null;
+  openActivity: (focusId?: number | null, conflict?: UndoConflictResult | null) => void;
+  closeActivity: () => void;
   bumpArtworkEpoch: () => void;
 }
 
@@ -700,6 +730,9 @@ export const useStore = create<AppState>()(
       inboxCount: 0,
       toasts: [],
       artworkEpoch: 0,
+      activityOpen: false,
+      activityFocusId: null,
+      activityFocusConflict: null,
 
       // Persisted
       fields: DEFAULT_FIELDS,
@@ -1076,8 +1109,27 @@ export const useStore = create<AppState>()(
         }));
         return id;
       },
+      upsertToast: (kind, message, options = {}) => {
+        const id = ++toastSeq;
+        const toast: Toast = {
+          id,
+          kind,
+          message,
+          durationMs: options.durationMs ?? 3200,
+          key: options.key,
+          action: options.action,
+        };
+        set((state) => ({ toasts: upsertToastList(state.toasts, toast) }));
+        return id;
+      },
       dismissToast: (id) =>
         set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+      dismissToastByKey: (key) =>
+        set((state) => ({ toasts: state.toasts.filter((t) => t.key !== key) })),
+      openActivity: (focusId = null, conflict = null) =>
+        set({ activityOpen: true, activityFocusId: focusId, activityFocusConflict: conflict }),
+      closeActivity: () =>
+        set({ activityOpen: false, activityFocusId: null, activityFocusConflict: null }),
       bumpArtworkEpoch: () => set((s) => ({ artworkEpoch: s.artworkEpoch + 1 })),
     }),
     {

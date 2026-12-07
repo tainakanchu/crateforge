@@ -58,6 +58,8 @@ import { isTauri } from "./lib/env";
 import { createCoalescer } from "./lib/coalesce";
 import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
+import { useActivityToasts } from "./hooks/useActivityToasts";
+import { ActivityDialog } from "./components/ActivityDialog";
 
 // 窓の幅がこれ未満なら右ペインを自動で畳む (最小 1024px でも曲名列が潰れないように)。
 const RAIL_AUTO_HIDE_WIDTH = 1200;
@@ -203,6 +205,9 @@ export default function App() {
   // 書き出しの進捗はダイアログを閉じていても store に集める。
   useUsbExportEvents();
   const [helpOpen, setHelpOpen] = useState(false);
+  // 操作履歴 (#126): 開閉はストア (トーストの「詳細」からも開く)。記録ごとに「元に戻す」トーストを出す。
+  const activityOpen = useStore((s) => s.activityOpen);
+  useActivityToasts();
   const { detectedDisc, dismiss: dismissDisc } = useDiscWatcher({
     enabled: !ripOpen && ripStatus?.phase !== "ripping",
   });
@@ -1407,6 +1412,7 @@ export default function App() {
         />
       )}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
+      {activityOpen && <ActivityDialog />}
       {detectedDisc && (
         <DiscDetectedDialog
           disc={detectedDisc}
