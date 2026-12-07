@@ -10,6 +10,8 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+## [v0.24.0] - 2026-12-07
+
 ### 日本語
 
 #### 仕様変更
