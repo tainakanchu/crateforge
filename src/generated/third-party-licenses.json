@@ -849,7 +849,7 @@
     },
     {
       "name": "cookie",
-      "version": "0.18.1",
+      "version": "0.18.3",
       "kind": "rust",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/SergioBenitez/cookie-rs",
