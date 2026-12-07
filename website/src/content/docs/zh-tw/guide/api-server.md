@@ -116,6 +116,21 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 - 其他曲目也參照的原始檔案不會被移動。
 - 篩選對象時可使用曲目的 `codec`（`ALAC` / `AAC` / `FLAC` / `MP3` …）、`bitrateKbps`、`bitDepth`（工作本身也會由實際檔案判定編碼，直接傳入候選也沒問題）。
 
+### 匯入（檔案 / 資料夾）
+
+將這台電腦上的音訊檔案、資料夾匯入資料庫。處理方式與 GUI 的「匯入」相同，整理目的資料夾的設定（複製並整理 / 原地參照）也照樣套用。由於會讀取這台電腦的路徑，**僅限 loopback**（從 LAN 不論權杖或角色一律回 `403`）。
+
+- `POST /api/import/plan`（`{paths}`） — 匯入前的確認。遞迴掃描資料夾、讀取每個檔案的標籤並與資料庫比對（不會寫入任何東西）。回傳 `{total, counts, items}`，`counts` 為 `new` / `duplicate` / `samePath` / `broken` 的數量。`items` 的每個項目包含 `path`、`title` / `artist` / `album` / `durationMs`、`hits`（比對到的已匯入曲目：`trackId`、`name`、`artist`、`album`、`locationPath`、`kind` = `exact` / `probable` / `weak` 等）、`alreadyImportedSamePath`、`registeredPath`、`sourceBroken`，以及預設處理方式 `suggestedAction`（`import` / `skip`）與略過原因 `skipReason`（`same_path` / `broken` / `duplicate` / `null`）。
+- `POST /api/import` — 執行匯入，完成後才回傳結果。主體為下列其中之一。
+  - `{paths, duplicates?, importBroken?}` — 先建立計畫，再以預設處理方式匯入。路徑已登錄的檔案（`same_path`）、疑似補零損毀的檔案（`broken`）、與以其他檔案匯入的曲目為 `exact` / `probable` 相符的檔案（`duplicate`）不會匯入。`duplicates: "import"` 會將相符的檔案當成另一首曲目匯入，`importBroken: true` 則連疑似損毀的檔案也匯入。只有 `weak` 相符的檔案會匯入。
+  - `{items}` — 以 `{path, action, replaceTrackId?}` 逐檔指定。`action` 為 `import` / `skip` / `replace`（將 `replaceTrackId` 曲目的檔案換成這個檔案；ID、評分、播放次數、播放清單都不變）。
+
+回應包含 `imported` / `skipped` / `replaced` / `failed` 的數量，以及每個檔案的 `results`（`path`、`action`、`ok`、`error`、`trackId`、`newPath`、`oldFileMovedTo`）。指定 `paths` 時，計畫階段決定不匯入的檔案會列在 `planSkipped`（`path`、`reason`、`trackIds`、`registeredPath`）。
+
+- `paths` 必須是絕對路徑，每次請求最多 1000 筆，可處理的檔案最多 20,000 個。相對路徑、不存在的路徑、空陣列會回 `400`。
+- 收錄在其他專輯的同一首曲目（演出者、曲名、長度相同）會是 `probable` 相符，預設不匯入。想以專輯為單位收齊時，請先用 `/api/import/plan` 確認相符內容，再以 `duplicates: "import"` 或 `items` 指定。
+- 請求在匯入完成前不會回應。大量匯入時請依資料夾分批。
+
 ### 播放清單
 
 - `POST /api/playlists` — 新增建立

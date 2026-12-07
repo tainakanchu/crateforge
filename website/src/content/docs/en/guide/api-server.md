@@ -117,6 +117,21 @@ Each entry of `results` has `trackId`, `status` (`ok` / `skipped` / `failed`), `
 - An original file that another track also references is never moved.
 - To pick candidates, use the track's `codec` (`ALAC` / `AAC` / `FLAC` / `MP3` …), `bitrateKbps` and `bitDepth` (the job detects the codec from the file itself too, so passing candidates as-is is fine).
 
+### Import (files / folders)
+
+Import audio files and folders on this PC into the library. It runs the same process as the GUI's "Import" and uses the same organize-folder setting (copy and organize / reference in place). Because it reads paths on this PC it is **loopback only** (`403` from the LAN, whatever the token or role).
+
+- `POST /api/import/plan` (`{paths}`) — a dry run. Walks folders recursively, reads each file's tags and matches them against the library (nothing is written). Responds with `{total, counts, items}`; `counts` holds the number of `new` / `duplicate` / `samePath` / `broken` files. Each entry of `items` has `path`, `title` / `artist` / `album` / `durationMs`, `hits` (already imported tracks it matches: `trackId`, `name`, `artist`, `album`, `locationPath`, `kind` = `exact` / `probable` / `weak` …), `alreadyImportedSamePath`, `registeredPath` and `sourceBroken`, plus the default handling `suggestedAction` (`import` / `skip`) and `skipReason` (`same_path` / `broken` / `duplicate` / `null`).
+- `POST /api/import` — run the import and respond when it has finished. The body is one of:
+  - `{paths, duplicates?, importBroken?}` — plan, then import with the default handling. Files whose path is already registered (`same_path`), files suspected of zero-fill corruption (`broken`) and files that match a track imported from another file as `exact` / `probable` (`duplicate`) are not imported. `duplicates: "import"` imports matching files as separate tracks, and `importBroken: true` imports suspected-corrupt files too. A file with only `weak` matches is imported.
+  - `{items}` — per-file instructions `{path, action, replaceTrackId?}`. `action` is `import` / `skip` / `replace` (repoint the track `replaceTrackId` to this file; ID, rating, play count and playlists stay).
+
+The response has the counts `imported` / `skipped` / `replaced` / `failed` and per-file `results` (`path`, `action`, `ok`, `error`, `trackId`, `newPath`, `oldFileMovedTo`). With `paths`, the files the plan decided not to import are listed in `planSkipped` (`path`, `reason`, `trackIds`, `registeredPath`).
+
+- `paths` must be absolute, up to 1000 per request, and a request handles up to 20,000 files. Relative paths, paths that do not exist and an empty array are `400`.
+- The same song on a different album (same artist, title and length) is a `probable` match and is not imported by default. To keep whole albums together, check the matches with `/api/import/plan` first, then use `duplicates: "import"` or `items`.
+- The request does not respond until the import has finished. Split large imports by folder.
+
 ### Playlists
 
 - `POST /api/playlists` — create a new one

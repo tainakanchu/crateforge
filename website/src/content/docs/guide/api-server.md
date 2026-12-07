@@ -118,6 +118,21 @@ GUI に即時反映します。書き戻しの処理はデスクトップ GUI �
 - 他の曲も参照している元ファイルは移動しません。
 - 対象を絞り込むには、曲の `codec`（`ALAC` / `AAC` / `FLAC` / `MP3` …）・`bitrateKbps`・`bitDepth` を使えます（ジョブ自体も実ファイルでコーデックを判定するので、候補をそのまま渡しても構いません）。
 
+### 取り込み（ファイル / フォルダ）
+
+この PC にある音声ファイル・フォルダをライブラリへ取り込みます。GUI の「取り込み」と同じ処理で、整理先フォルダの設定（コピーして整理する / その場で参照する）もそのまま使います。この PC のパスを読むため **ループバック専用** です（LAN からはトークン・ロールに関係なく `403`）。
+
+- `POST /api/import/plan`（`{paths}`） — 取り込み前の確認。フォルダを再帰的に走査して各ファイルのタグを読み、ライブラリと照合します（何も書き込みません）。`{total, counts, items}` を返し、`counts` は `new` / `duplicate` / `samePath` / `broken` の件数です。`items` の各要素は `path`、`title` / `artist` / `album` / `durationMs`、`hits`（一致した取り込み済みの曲。`trackId`・`name`・`artist`・`album`・`locationPath`・`kind` = `exact` / `probable` / `weak` など）、`alreadyImportedSamePath`、`registeredPath`、`sourceBroken` に加えて、既定の扱い `suggestedAction`（`import` / `skip`）とスキップ理由 `skipReason`（`same_path` / `broken` / `duplicate` / `null`）を持ちます。
+- `POST /api/import` — 取り込みを実行し、終わってから結果を返します。ボディは次のどちらか一方です。
+  - `{paths, duplicates?, importBroken?}` — 計画を立てて既定の扱いで取り込みます。同じパスが登録済みのファイル（`same_path`）、ゼロ埋め破損の疑いがあるファイル（`broken`）、別ファイルとして取り込み済みの曲と `exact` / `probable` で一致したファイル（`duplicate`）は取り込みません。`duplicates: "import"` で一致があっても別の曲として取り込み、`importBroken: true` で破損の疑いがあるファイルも取り込みます。`weak` の一致だけなら取り込みます。
+  - `{items}` — ファイルごとに `{path, action, replaceTrackId?}` で指示します。`action` は `import` / `skip` / `replace`（`replaceTrackId` の曲のファイルをこのファイルへ差し替える。ID・レート・再生回数・プレイリストはそのまま）。
+
+応答は `imported` / `skipped` / `replaced` / `failed` の件数と、ファイルごとの `results`（`path`、`action`、`ok`、`error`、`trackId`、`newPath`、`oldFileMovedTo`）です。`paths` 指定のときは、計画の時点で取り込まないと決めたファイルを `planSkipped`（`path`、`reason`、`trackIds`、`registeredPath`）で返します。
+
+- `paths` は絶対パスで 1 リクエスト最大 1000 件、扱えるファイルは最大 20,000 件です。相対パス・存在しないパス・空の配列は `400` です。
+- 別アルバムに収録された同じ曲（同じアーティスト・曲名・長さ）は `probable` の一致になり、既定では取り込みません。アルバム単位でそろえたいときは先に `/api/import/plan` で一致の内容を確かめ、`duplicates: "import"` か `items` で指定します。
+- リクエストは取り込みが終わるまで応答しません。大量に取り込むときはフォルダ単位に分けてください。
+
 ### プレイリスト
 
 - `POST /api/playlists` — 新規作成
