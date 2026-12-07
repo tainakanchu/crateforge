@@ -28,6 +28,26 @@ import { UsbExportDialog } from "./components/UsbExportDialog";
 import { UsbExportStatusBar } from "./components/UsbExportStatusBar";
 import { TriagePanel } from "./components/TriagePanel";
 import { SetHistoryView } from "./components/SetHistoryView";
+import { CommandPalette } from "./components/CommandPalette";
+import { DeleteTracksDialog } from "./components/DeleteTracksDialog";
+import { AddGenreTagDialog } from "./components/AddGenreTagDialog";
+import { GigReadinessDialog } from "./components/GigReadinessDialog";
+import { runCommand } from "./commands/actions";
+import type { CommandApi, CommandContext } from "./commands/actions";
+import type { CommandId } from "./commands/registry";
+import { hasCommandHandler, invokeCommandHandler } from "./commands/handlers";
+import {
+  PALETTE_CLOSED,
+  isPaletteToggleKey,
+  paletteReducer,
+  paletteToggleDecision,
+} from "./lib/commandPalette";
+import type { PaletteState } from "./lib/commandPalette";
+import { goView as navigateToView, openPlaylist as navigateToPlaylist } from "./lib/navigation";
+import { openAssist } from "./lib/openAssist";
+import { smoothCrateOrder } from "./lib/setSmooth";
+import { addGenreTagToTracks, runTrackAction } from "./lib/trackActions";
+import { trackApi } from "./lib/trackActionsApi";
 import { useStore, markSetWorkspaceHydrationDone } from "./store/useStore";
 import { useTrackListQuery } from "./hooks/useTrackList";
 import { useCurrentTrack } from "./hooks/useCurrentTrack";
@@ -103,6 +123,16 @@ function reconcilePlayerState(
   }
 }
 
+/** コマンド (commands/actions.ts) へ渡す曲・再生の API。 */
+const commandApi: CommandApi = {
+  ...trackApi,
+  analyzeTracks: analysisApi.analyzeTracks,
+  pause: playbackApi.pause,
+  resume: playbackApi.resume,
+  playPrev: playbackApi.playPrev,
+  playNext: playbackApi.playNext,
+};
+
 /** `library-changed` をまとめる窓 (ms)。 */
 const LIBRARY_CHANGED_WINDOW_MS = 300;
 /// ライブラリのテキストスナップショット (#274) を auto で走らせ、結果を待たない。
@@ -128,24 +158,16 @@ export default function App() {
     setPlayback,
     tracks,
     playback,
-    selectedTrackIds,
-    setSearchQuery,
     setViewMode,
     setSelectedPlaylistId,
     volume,
     setVolume,
     shuffle,
-    setShuffle,
     repeat,
-    setRepeat,
     replayGain,
     displayMode,
     rightRailVisible,
     rightRailWidth,
-    setRightRailVisible,
-    setRailTab,
-    setSimilarBase,
-    addTracksToCrate,
     setAnalyses,
     setAnalysisActive,
     setRipStatus,
@@ -153,7 +175,6 @@ export default function App() {
     pushToast,
     triageMode,
     enterTriage,
-    exitTriage,
     setTriageIndex,
     setInboxCount,
     inboxCount,
@@ -203,6 +224,15 @@ export default function App() {
   // 書き出しの進捗はダイアログを閉じていても store に集める。
   useUsbExportEvents();
   const [helpOpen, setHelpOpen] = useState(false);
+  // コマンドパレット (Ctrl/Cmd+K, #130)。状態遷移は lib/commandPalette.ts の reducer。
+  const [palette, setPalette] = useState<PaletteState>(PALETTE_CLOSED);
+  const paletteOpenRef = useRef(false);
+  paletteOpenRef.current = palette.open;
+  // パレットから開く確認 UI / ダイアログ (右クリックメニューと同じコンポーネント)。
+  const [deleteTargets, setDeleteTargets] = useState<number[] | null>(null);
+  const [addTagTargetIds, setAddTagTargetIds] = useState<number[] | null>(null);
+  const [newTag, setNewTag] = useState("");
+  const [gigOpen, setGigOpen] = useState(false);
   const { detectedDisc, dismiss: dismissDisc } = useDiscWatcher({
     enabled: !ripOpen && ripStatus?.phase !== "ripping",
   });
@@ -940,8 +970,176 @@ export default function App() {
     };
   }, [autoExport]);
 
-  // Keyboard shortcuts (issue #1).
+  // コマンド (commands/actions.ts) へ渡す ctx。画面の状態はストアから都度読む (古い値を掴まない)。
+  // 一覧のクエリと曲はこのコンポーネントの値なので ref で最新を渡す。
+  const listRef = useRef({ listQuery, tracks });
+  listRef.current = { listQuery, tracks };
+  const getCommandContext = useCallback((): CommandContext => {
+    const st = useStore.getState();
+    const nav = {
+      exitTriage: st.exitTriage,
+      setViewMode: st.setViewMode,
+      setSelectedPlaylistId: st.setSelectedPlaylistId,
+      setSearchQuery: st.setSearchQuery,
+    };
+    const notifyError = (message: string) => st.pushToast("error", message);
+    return {
+      selectedTrackIds: Array.from(st.selectedTrackIds),
+      viewMode: st.viewMode,
+      displayMode: st.displayMode,
+      selectedPlaylistId: st.selectedPlaylistId,
+      playlists: st.playlists,
+      recentPlaylistIds: st.recentPlaylistIds,
+      rightRailVisible: st.rightRailVisible,
+      crateCount: st.crate.length,
+      currentTrackId: st.playback.currentTrackId,
+      isPlaying: st.playback.isPlaying,
+      api: commandApi,
+      notify: (kind, message) => st.pushToast(kind, message),
+      ui: {
+        focusSearch: () => document.getElementById("search-input")?.focus(),
+        goView: (mode) => navigateToView(nav, mode),
+        openPlaylist: (id) => navigateToPlaylist(nav, id),
+        setDisplayMode: (mode) => st.setDisplayMode(mode),
+        setRightRailVisible: (v) => st.setRightRailVisible(v),
+        showRailTab: (tab) => {
+          st.setRightRailVisible(true);
+          st.setRailTab(tab);
+        },
+        openSettings: () => setSettingsSection((cur) => cur ?? "general"),
+        openShortcutHelp: () => setHelpOpen(true),
+        openGetInfo: (ids) => {
+          // 選択中の曲は一覧に読み込まれているとは限らないので、ID で取り直す (一覧の表示順)。
+          // 曲の情報を読み込むので、選択が大きすぎるときは行わない。
+          if (ids.length === 0) return;
+          const tooLarge = selectionTooLargeMessage(ids.length, "編集");
+          if (tooLarge) {
+            st.pushToast("error", tooLarge);
+            return;
+          }
+          const { listQuery: q, tracks: ts } = listRef.current;
+          tracksInListOrder(q, ts, ids)
+            .then((sel) => {
+              if (sel.length > 0) setEditorTracks(sel);
+            })
+            .catch((err) => st.pushToast("error", `曲を取得できませんでした: ${err}`));
+        },
+        openConvert: (ids, mode) => setConvertReq({ ids, mode }),
+        openAddTag: (ids) => {
+          if (ids.length > 0) setAddTagTargetIds(ids);
+        },
+        confirmDeleteTracks: (ids) => {
+          if (ids.length > 0) setDeleteTargets(ids);
+        },
+        addToCrate: (ids) => {
+          if (ids.length === 0) return;
+          // 選択中の曲は一覧に読み込まれているとは限らないので、ID で取り直す
+          // (右クリックの「Crate に追加」と同じ、一覧の表示順)。
+          const tooLarge = selectionTooLargeMessage(ids.length, " Crate に追加");
+          if (tooLarge) {
+            st.pushToast("error", tooLarge);
+            return;
+          }
+          const { listQuery: q, tracks: ts } = listRef.current;
+          tracksInListOrder(q, ts, ids)
+            .then((selected) => useStore.getState().addTracksToCrate(selected))
+            .catch((err) => st.pushToast("error", `曲を取得できませんでした: ${err}`));
+          st.setRightRailVisible(true);
+          st.setRailTab("crate");
+        },
+        findSimilar: (id) => {
+          st.setRightRailVisible(true);
+          // 明示的な「似た曲を探す」操作 (#151)
+          st.setSimilarBase(id, { focus: true });
+        },
+        preview: (id) =>
+          runTrackAction(notifyError, "play", async () => {
+            const [track] = await libraryApi.getTracksByIds([id]);
+            if (track) await audition.startPreview(track);
+          }),
+        toggleShuffle: () => {
+          // backend に反映してからストアを更新する (Up Next が古い順を読まないように)。
+          const next = !useStore.getState().shuffle;
+          void (async () => {
+            try {
+              if (isTauri) await playbackApi.setShuffle(next);
+              useStore.getState().setShuffle(next);
+            } catch {
+              useStore.getState().pushToast("error", "シャッフルを切り替えられませんでした");
+            }
+          })();
+        },
+        cycleRepeat: () => {
+          const order = ["off", "all", "one"] as const;
+          const i = order.indexOf(useStore.getState().repeat);
+          const next = order[(i + 1) % order.length];
+          void (async () => {
+            try {
+              if (isTauri) await playbackApi.setRepeat(next);
+              useStore.getState().setRepeat(next);
+            } catch {
+              useStore.getState().pushToast("error", "リピートを切り替えられませんでした");
+            }
+          })();
+        },
+        toggleAudition: () => audition.toggleAuditionMode(),
+        smoothCrate: async () => {
+          // 右ペインの「整列」と同じ手順 (lib/setSmooth.ts)。
+          const cur = useStore.getState();
+          try {
+            const result = await smoothCrateOrder(
+              {
+                trackIds: cur.crate.map((t) => t.trackId),
+                anchors: cur.crateAnchors,
+                sections: cur.crateSections,
+                isAnalyzed: (id) => cur.analysisByTrack.has(id),
+              },
+              (sub) => analysisApi.buildSmoothOrder(sub),
+            );
+            if (!result) return;
+            useStore.getState().setCrateOrder(result.ids);
+            useStore.getState().pushToast("success", result.message);
+          } catch (err) {
+            console.error("Failed to build smooth order:", err);
+            useStore.getState().pushToast("error", `スムーズ並び替えに失敗しました: ${err}`);
+          }
+        },
+        openGigReadiness: () => setGigOpen(true),
+        openSyncProvision: () => setSyncProvisionOpen(true),
+        openUsbExport: () => {
+          const cur = useStore.getState();
+          setUsbExportIds(
+            cur.viewMode === "playlist" && cur.selectedPlaylistId != null ? [cur.selectedPlaylistId] : [],
+          );
+        },
+        openRipDialog: () => setRipOpen(true),
+        openRules: () => setRulesOpen(true),
+        openSmartEditor: () => setSmartEditor({ playlistId: null }),
+        openAssist,
+        invokeHandler: (id: CommandId) => invokeCommandHandler(id),
+        hasHandler: (id: CommandId) => hasCommandHandler(id),
+        rememberPlaylist: (id) => st.pushRecentPlaylist(id),
+        libraryChanged: () => triggerReload(),
+      },
+    };
+  }, [triggerReload]);
+  const getCommandContextRef = useRef(getCommandContext);
+  getCommandContextRef.current = getCommandContext;
+
+  // パレットで選んだ処理は、パレットが閉じて (元の要素へフォーカスが戻って) から実行する。
+  // 先に実行すると「検索にフォーカス」などのフォーカスを、閉じたときの復帰が奪ってしまう。
+  const runFromPalette = useCallback((run: (ctx: CommandContext) => unknown) => {
+    setPalette(PALETTE_CLOSED);
+    window.setTimeout(() => {
+      Promise.resolve()
+        .then(() => run(getCommandContextRef.current()))
+        .catch((err) => console.error("Command failed:", err));
+    }, 0);
+  }, []);
+
+  // Keyboard shortcuts (issue #1)。処理は commands/actions.ts のコマンド (パレットと同じ定義) を呼ぶ。
   useEffect(() => {
+    const run = (id: CommandId) => void runCommand(id, getCommandContextRef.current());
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       const tag = target.tagName;
@@ -949,35 +1147,39 @@ export default function App() {
         tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
       const cmd = e.ctrlKey || e.metaKey;
 
+      // Ctrl/Cmd+K: コマンドパレットの開閉 (#130)。入力欄にフォーカスがあっても効く。
+      // - 修飾キー必須なので、単独の K (次の曲) / Triage 中の K (上へ。TriagePanel は修飾キー付きを
+      //   素通しする) とはぶつからない。
+      // - 開いているときはトグルで閉じる。
+      // - ほかのモーダル (.modal-overlay) が開いているときは開かない (lib/commandPalette.ts の
+      //   paletteToggleDecision: ダイアログの上に重ねるとフォーカストラップと Esc の順序が崩れる)。
+      if (isPaletteToggleKey(e)) {
+        e.preventDefault();
+        const decision = paletteToggleDecision(
+          paletteOpenRef.current,
+          document.querySelector(".modal-overlay") !== null,
+        );
+        if (decision === "open") setPalette((s) => paletteReducer(s, { type: "open" }));
+        else if (decision === "close") setPalette(PALETTE_CLOSED);
+        return;
+      }
+      // パレットを開いている間は、ほかのショートカットを効かせない (キー操作はパレットが受ける)。
+      if (paletteOpenRef.current) return;
+
       // Ctrl/Cmd shortcuts work even inside inputs.
       if (cmd && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        document.getElementById("search-input")?.focus();
+        run("focusSearch");
         return;
       }
       if (cmd && e.key.toLowerCase() === "l") {
         e.preventDefault();
-        exitTriage();
-        setViewMode("library");
-        setSelectedPlaylistId(null);
-        setSearchQuery("");
+        run("goLibrary");
         return;
       }
       if (cmd && e.key.toLowerCase() === "i") {
         e.preventDefault();
-        // 選択中の曲は一覧に読み込まれているとは限らないので、ID で取り直す (一覧の表示順)。
-        // 曲の情報を読み込むので、選択が大きすぎるときは行わない。
-        if (selectedTrackIds.size === 0) return;
-        const tooLarge = selectionTooLargeMessage(selectedTrackIds.size, "編集");
-        if (tooLarge) {
-          pushToast("error", tooLarge);
-          return;
-        }
-        tracksInListOrder(listQuery, tracks, Array.from(selectedTrackIds))
-          .then((sel) => {
-            if (sel.length > 0) setEditorTracks(sel);
-          })
-          .catch((err) => pushToast("error", `曲を取得できませんでした: ${err}`));
+        run("getInfo");
         return;
       }
       // Ctrl/Cmd+↑/↓ で音量 ±0.05(0〜1 にクランプ)。input にフォーカス中でも効く。
@@ -993,50 +1195,31 @@ export default function App() {
       // Ctrl/Cmd+, で設定を開く (#254)。入力中でも効かせる。
       if (cmd && !e.shiftKey && !e.altKey && e.key === ",") {
         e.preventDefault();
-        setSettingsSection((cur) => cur ?? "general");
+        run("openSettings");
         return;
       }
 
       // 選曲ワークベンチ (#117): Ctrl/Cmd 系は入力中でも効かせる。
       if (cmd && e.key === "]") {
         e.preventDefault();
-        setRightRailVisible(true);
+        run("toggleRightPane");
         return;
       }
       if (cmd && !e.shiftKey && (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4")) {
         e.preventDefault();
-        setRightRailVisible(true);
-        const tab =
-          e.key === "1" ? "now" : e.key === "2" ? "next" : e.key === "3" ? "crate" : "similar";
-        setRailTab(tab);
+        run(
+          e.key === "1" ? "railNow" : e.key === "2" ? "railNext" : e.key === "3" ? "railCrate" : "railSimilar",
+        );
         return;
       }
       if (cmd && e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        const first =
-          selectedTrackIds.size > 0 ? Array.from(selectedTrackIds)[0] : null;
-        if (first != null) {
-          setRightRailVisible(true);
-          // Ctrl/Cmd+Shift+S は明示的な「似た曲を探す」操作 (#151)
-          setSimilarBase(first, { focus: true });
-        }
+        run("findSimilar");
         return;
       }
       if (cmd && e.shiftKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
-        if (selectedTrackIds.size === 0) return;
-        // 選択中の曲は一覧に読み込まれているとは限らないので、ID で取り直す
-        // (右クリックの「Crate に追加」と同じ、一覧の表示順)。
-        const tooLarge = selectionTooLargeMessage(selectedTrackIds.size, " Crate に追加");
-        if (tooLarge) {
-          pushToast("error", tooLarge);
-          return;
-        }
-        tracksInListOrder(listQuery, tracks, Array.from(selectedTrackIds))
-          .then((selected) => addTracksToCrate(selected))
-          .catch((err) => pushToast("error", `曲を取得できませんでした: ${err}`));
-        setRightRailVisible(true);
-        setRailTab("crate");
+        run("addToCrate");
         return;
       }
 
@@ -1114,26 +1297,17 @@ export default function App() {
 
       if (e.key === "/") {
         e.preventDefault();
-        document.getElementById("search-input")?.focus();
+        run("focusSearch");
       } else if (e.key === " ") {
         e.preventDefault();
-        if (isTauri) {
-          if (playback.isPlaying) playbackApi.pause();
-          else if (playback.currentTrackId !== null) playbackApi.resume();
-        }
+        if (isTauri) run("togglePlay");
       } else if (e.key === "Enter") {
         // Play the first selected track (通常再生: preview を閉じる)。
-        const first = selectedTrackIds.size > 0 ? Array.from(selectedTrackIds)[0] : null;
-        if (first != null && isTauri) {
-          audition
-            .ensureNormalPlay()
-            .then(() => playbackApi.playTrack(first))
-            .catch((err) => console.error(err));
-        }
+        if (isTauri) run("play");
       } else if (e.key.toLowerCase() === "a" && !e.shiftKey && !e.altKey && !cmd) {
         // Audition モード トグル
         e.preventDefault();
-        audition.toggleAuditionMode();
+        run("toggleAudition");
       } else if (e.key === "1" || e.key === "2" || e.key === "3") {
         // 曲内ジャンプ 25% / 50% / 75% (Audition ON 時、修飾キーなし)
         const { auditionMode } = useStore.getState();
@@ -1156,60 +1330,21 @@ export default function App() {
           if (isTauri) playbackApi.seek(pos).catch(() => {});
         }
       } else if (e.key.toLowerCase() === "j") {
-        if (isTauri) playbackApi.playPrev();
+        // 修飾キー付き (Ctrl/Cmd+K のパレットなど) は上で処理済み。ここは単独の J / K。
+        if (isTauri) run("prevTrack");
       } else if (e.key.toLowerCase() === "k") {
-        if (isTauri) playbackApi.playNext();
+        if (isTauri) run("nextTrack");
       } else if (e.key.toLowerCase() === "s") {
-        // backend に反映してからストアを更新する (Up Next が古い順を読まないように)。
-        const next = !shuffle;
-        void (async () => {
-          try {
-            if (isTauri) await playbackApi.setShuffle(next);
-            setShuffle(next);
-          } catch {
-            useStore.getState().pushToast("error", "シャッフルを切り替えられませんでした");
-          }
-        })();
+        run("toggleShuffle");
       } else if (e.key.toLowerCase() === "r") {
-        const order = ["off", "all", "one"] as const;
-        const i = order.indexOf(repeat);
-        const next = order[(i + 1) % order.length];
-        void (async () => {
-          try {
-            if (isTauri) await playbackApi.setRepeat(next);
-            setRepeat(next);
-          } catch {
-            useStore.getState().pushToast("error", "リピートを切り替えられませんでした");
-          }
-        })();
+        run("cycleRepeat");
       }
       // 矢印キーは TrackTable の選択移動に使うのでここでは扱わない。
       // 音量は PlayerBar の +/- とスライダーで調整できる。
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [
-    playback.isPlaying,
-    playback.currentTrackId,
-    selectedTrackIds,
-    tracks,
-    listQuery,
-    shuffle,
-    repeat,
-    volume,
-    setVolume,
-    setShuffle,
-    setRepeat,
-    setSearchQuery,
-    setViewMode,
-    setSelectedPlaylistId,
-    setRightRailVisible,
-    setRailTab,
-    setSimilarBase,
-    addTracksToCrate,
-    enterTriage,
-    exitTriage,
-  ]);
+  }, [volume, setVolume, enterTriage]);
 
   const isArtistView = viewMode === "artists";
 
@@ -1407,6 +1542,51 @@ export default function App() {
         />
       )}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
+      {palette.open && (
+        <CommandPalette
+          state={palette}
+          setState={setPalette}
+          getContext={getCommandContext}
+          onRun={runFromPalette}
+        />
+      )}
+      {/* コマンドパレットから開く確認 UI / ダイアログ (右クリックメニューと同じコンポーネント)。 */}
+      {deleteTargets && (
+        <DeleteTracksDialog
+          trackIds={deleteTargets}
+          onClose={() => setDeleteTargets(null)}
+          onDeleted={() => {
+            setSelectedTrackIds(new Set());
+            triggerReload();
+          }}
+        />
+      )}
+      {addTagTargetIds && (
+        <AddGenreTagDialog
+          value={newTag}
+          onChange={setNewTag}
+          onSubmit={() => {
+            const tag = newTag.trim();
+            const ids = addTagTargetIds;
+            setAddTagTargetIds(null);
+            if (!tag || ids.length === 0) return;
+            setNewTag("");
+            void runTrackAction((m) => pushToast("error", m), "addTag", async () => {
+              const warning = await addGenreTagToTracks(libraryApi, ids, tag);
+              triggerReload();
+              if (warning) pushToast("error", warning);
+            });
+          }}
+          onClose={() => setAddTagTargetIds(null)}
+        />
+      )}
+      {gigOpen && (
+        <GigReadinessDialog
+          onClose={() => setGigOpen(false)}
+          onOpenSync={() => setSyncProvisionOpen(true)}
+          onOpenSettings={() => setSettingsSection("library")}
+        />
+      )}
       {detectedDisc && (
         <DiscDetectedDialog
           disc={detectedDisc}

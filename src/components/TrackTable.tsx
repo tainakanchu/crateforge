@@ -379,9 +379,8 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
     if (!tag || !ids || ids.length === 0) return;
     setNewTag("");
     await run("addTag", async () => {
-      const result = await libraryApi.addGenreTag(ids, tag);
+      const warning = await trackActions.addGenreTagToTracks(libraryApi, ids, tag);
       onTracksChanged();
-      const warning = trackActions.genreFileWriteFailureMessage(result);
       if (warning) pushToast("error", warning);
     });
   }, [newTag, addTagTargetIds, onTracksChanged, run, pushToast]);

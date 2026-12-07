@@ -13,11 +13,7 @@ import * as audition from "../lib/audition";
 import { isCasting } from "../api/cast";
 import { buildSimilarReasons } from "../lib/similarReasons";
 import { effectiveKeyCamelot, formatKey } from "../lib/keyNotation";
-import {
-  buildConstrainedSmoothOrder,
-  hasAnyAnchor,
-  hasSectionSplits,
-} from "../lib/setSmooth";
+import { hasAnyAnchor, hasSectionSplits, smoothCrateOrder } from "../lib/setSmooth";
 import { lintSet } from "../lib/setLint";
 import { TRACK_IDS_MIME, parseTrackIds } from "../lib/trackDrag";
 import { Icon, Stars } from "./Icon";
@@ -723,31 +719,20 @@ export function RightRail({
   // 貪欲最近傍で crate を滑らかな並びへ (解析済みの曲が対象)。
   // Anchor / Section がある場合は範囲ごとに constrained smooth。
   const handleSmoothOrder = useCallback(async () => {
-    if (crate.length < 3) return;
-    const total = crate.length;
-    const idsIn = crate.map((t) => t.trackId);
-    const constrained =
-      hasAnyAnchor(crateAnchors, idsIn) ||
-      hasSectionSplits(crateSections, idsIn);
     try {
-      const ids = constrained
-        ? await buildConstrainedSmoothOrder(
-            idsIn,
-            crateAnchors,
-            crateSections,
-            (sub) => analysisApi.buildSmoothOrder(sub),
-          )
-        : await analysisApi.buildSmoothOrder(idsIn);
-      setCrateOrder(ids);
-      const arranged = ids.filter((id) => analysisByTrack.has(id)).length;
-      if (constrained) {
-        pushToast(
-          "success",
-          `Anchor を保持して並び替え (${arranged}/${total})`,
-        );
-      } else {
-        pushToast("success", `${arranged}/${total} 曲をスムーズに並び替えました`);
-      }
+      // 手順はコマンドパレットの「Crate を整列」と共通 (lib/setSmooth.ts)。
+      const result = await smoothCrateOrder(
+        {
+          trackIds: crate.map((t) => t.trackId),
+          anchors: crateAnchors,
+          sections: crateSections,
+          isAnalyzed: (id) => analysisByTrack.has(id),
+        },
+        (sub) => analysisApi.buildSmoothOrder(sub),
+      );
+      if (!result) return;
+      setCrateOrder(result.ids);
+      pushToast("success", result.message);
     } catch (err) {
       console.error("Failed to build smooth order:", err);
       pushToast("error", `スムーズ並び替えに失敗しました: ${err}`);

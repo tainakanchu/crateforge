@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **コマンドパレット（`Ctrl+K` / macOS は `Cmd+K`）**: 機能を名前で検索して実行できる。入力欄にフォーカスがあっても開き、もう一度押すと閉じる（ほかのダイアログが開いている間は開かない）。日本語のラベルと英語名で fuzzy に絞り込み（例 `sim` → 似た曲を探す）、`↑` `↓` / `Enter` / マウスで実行する。ショートカットのある機能は横にキーを表示する（ショートカット一覧と同じ表記）。曲の選択が要るコマンドは選択が無いと灰色になり実行しない。「プレイリストに追加…」「プレイリストを開く…」「レーティング…」はパレット内で次の候補へ進む（空欄で `Backspace` / `Esc` で戻る）。「ライブラリから削除…」は確認ダイアログを開くだけで即座には消さない。ショートカット一覧に `Ctrl/Cmd+K` を追加し、一覧のキー表記をコマンドの定義から作るようにした（キーの処理もパレットと同じコマンドを呼ぶ）。 (#130)
+
+### English
+
+#### Desktop
+- **Command palette (`Ctrl+K`, `Cmd+K` on macOS)**: search for a feature by name and run it. It opens even while a text field has focus and closes when pressed again (it does not open while another dialog is open). It filters fuzzily by the Japanese label and the English name (e.g. `sim` → Find Similar) and runs with `↑` `↓` / `Enter` / the mouse. Features with a shortcut show their keys next to the name (the same notation as the shortcut list). Commands that need selected tracks are greyed out and do nothing when nothing is selected. "Add to playlist…", "Open playlist…" and "Rating…" continue with a second list inside the palette (`Backspace` on an empty field or `Esc` goes back). "Delete from library…" only opens the confirmation dialog. The shortcut list gains `Ctrl/Cmd+K` and now builds its key labels from the command definitions (the key handlers call the same commands as the palette). (#130)
+
 ## [v0.24.0] - 2026-12-07
 
 ### 日本語
