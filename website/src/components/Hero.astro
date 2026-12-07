@@ -1,0 +1,132 @@
+---
+// Splash page as the record bin. A huge outlined wordmark is cut by a rule and
+// by the edge of its own box; a price sticker sits on it, and peeling the
+// sticker (a native <details>) shows what is printed underneath: the latest
+// release from CHANGELOG.md. The install button and the full list of guides
+// (the bin) are always on the same screen, without any peeling.
+import { guideLinks, pad2, release, releaseNotes, t } from "../lib/crate";
+
+const route = Astro.locals.starlightRoute;
+const { entry, sidebar, lang } = route;
+const s = t(lang);
+const { title = entry.data.title, tagline, actions = [] } = entry.data.hero || {};
+const links = guideLinks(sidebar as any);
+const bin = links.filter((l) => !l.isCurrent);
+const notes = releaseNotes(lang);
+const shown = notes.slice(0, 3);
+const ticker = bin.map((l) => l.label).join("  ／  ");
+---
+
+<div class="cf-hero">
+  <div class="cf-hero__strip" aria-hidden="true">
+    <span>CRATEFORGE — DOCUMENTATION</span>
+    <span>BIN A · {pad2(links.length)} DIVIDERS</span>
+    <span class="cf-hero__strip-langs">JA / EN / 繁中</span>
+  </div>
+
+  <div class="cf-hero__top">
+    <div class="cf-hero__wm" aria-hidden="true">
+      <span>CRATEFORGE</span>
+    </div>
+    {
+      release.version && (
+        <details class="cf-peel">
+          <summary class="cf-peel__sticker">
+            <span class="cf-peel__new" aria-hidden="true">NEW</span>
+            <span class="cf-peel__ver" translate="no">{release.version}</span>
+            <span class="cf-peel__hint cf-peel__hint--closed">{s.peel}</span>
+            <span class="cf-peel__hint cf-peel__hint--open">{s.peeled}</span>
+          </summary>
+          <div class="cf-peel__under">
+            <p class="cf-peel__head">
+              <span>{s.release}</span>
+              <b translate="no">{release.version}</b>
+              {release.date && <time datetime={release.date}>{release.date}</time>}
+            </p>
+            {s.notesLang && shown.length > 0 && <p class="cf-peel__lang">{s.notesLang}</p>}
+            {
+              shown.length > 0 && (
+                <ul lang={s.notesLang ? "en" : undefined}>
+                  {shown.map((n) => (
+                    <li>{n}</li>
+                  ))}
+                </ul>
+              )
+            }
+            {notes.length > shown.length && (
+              <p class="cf-peel__more">{s.more(notes.length - shown.length)}</p>
+            )}
+            <a class="cf-peel__link" href={release.url}>
+              {s.allChanges} →
+            </a>
+          </div>
+        </details>
+      )
+    }
+  </div>
+
+  <div class="cf-hero__grid">
+    <div class="cf-hero__copy">
+      <h1 id="_top" data-page-title set:html={title} />
+      {tagline && <div class="cf-hero__tagline" set:html={tagline} />}
+      {
+        actions.length > 0 && (
+          <div class="cf-hero__actions">
+            {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+              <a
+                href={href}
+                class:list={["cf-btn", `cf-btn--${variant ?? "primary"}`, className]}
+                {...attrs}
+              >
+                <span>{text}</span>
+                {icon?.html && <Fragment set:html={icon.html} />}
+              </a>
+            ))}
+          </div>
+        )
+      }
+      {
+        bin.length > 0 && (
+          <p class="cf-ticker" aria-hidden="true">
+            <span class="cf-ticker__label">▶ {s.nowPlaying}</span>
+            <span class="cf-ticker__window">
+              <span class="cf-ticker__track">
+                <span>{ticker}  ／  </span>
+                <span>{ticker}  ／  </span>
+              </span>
+            </span>
+          </p>
+        )
+      }
+    </div>
+
+    <nav class="cf-bin" aria-label={s.bin}>
+      <ol>
+        {
+          bin.map((l) => (
+            <li>
+              <a href={l.href}>
+                <span class="cf-bin__no" aria-hidden="true">
+                  {pad2(links.indexOf(l) + 1)}
+                </span>
+                <span class="cf-bin__label">{l.label}</span>
+                {l.badge && <span class="cf-sticker cf-sticker--magenta cf-bin__badge">{l.badge.text}</span>}
+              </a>
+            </li>
+          ))
+        }
+      </ol>
+    </nav>
+  </div>
+</div>
+
+<script>
+  // Esc puts the sticker back (the <details> itself needs no script).
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const peel = document.querySelector<HTMLDetailsElement>(".cf-peel[open]");
+    if (!peel) return;
+    peel.open = false;
+    peel.querySelector("summary")?.focus();
+  });
+</script>

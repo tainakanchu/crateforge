@@ -73,3 +73,15 @@ GitHub Pages の使い方ドキュメント（`website/src/content/docs/`）が�
 「ファイルが揃っているか」だけを見る（訳の鮮度・品質までは見ない）ので、訳の追従は
 このチェックリストで担保する。コード識別子・API パス・環境変数・フォーマット名・
 キー名・アプリ内 UI ラベルは翻訳せず据え置く。
+
+---
+
+## 3. 見た目（"crate" デザイン）の在り処
+
+- 色・フォントのトークンは `site/crate-tokens.css` に 1 つだけ置き、LP（`site/`）とドキュメント
+  （Starlight の `customCss`）の両方が読む。色を変えるときはここだけ直す。
+- ドキュメントの枠（ヘッダー・サイドバー・タイトル行・トップページ）は
+  `website/src/styles/crateforge.css` と `website/src/components/`（SiteTitle / PageTitle / Hero の上書き）。
+- バージョン表示と「めくる値札」の中身は、ビルド時に `CHANGELOG.md` の最新リリース節から作る
+  （`astro.config.mjs` の `readRelease`）。`/crateforge/docs/release.json` にも出力し、LP はそれを読む。
+  CHANGELOG の見出し形式（`## [vX.Y.Z] - YYYY-MM-DD` と `- **見出し**:`）を変えたら合わせて直す。

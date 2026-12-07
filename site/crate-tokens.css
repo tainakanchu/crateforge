@@ -1,0 +1,65 @@
+/* ==========================================================================
+   Crateforge "crate" design tokens — shared by the LP (site/) and the docs
+   (website/, loaded through Starlight's customCss). Edit colours here only.
+
+   Concept: a record-shop crate. Guide pages / features are divider cards and
+   sleeves in a bin. Light = newsprint (grey paper, thin ink rules), dark = the
+   same system on a CDJ / LCD screen.
+   Colour roles: blue = primary action (download / install), yellow =
+   navigation tabs, fluorescent orange / magenta = price stickers.
+
+   Theme switch: :root[data-theme="light"] (Starlight sets data-theme; the LP
+   sets it from the same localStorage key "starlight-theme"). Dark is default.
+   ========================================================================== */
+
+:root {
+  --cf-paper: #0d0f10;
+  --cf-paper-2: #121618;
+  --cf-card: #171b1d;
+  --cf-ink: #ecebe4;
+  --cf-ink-2: #c4c6bf;
+  --cf-mute: #8e938d;
+  --cf-rule: #4a5154;
+  --cf-hair: #2a2f31;
+  --cf-shadow: #000;
+  --cf-blue: #2b59ff;
+  --cf-link: #93b1ff;
+  --cf-lcd: #7fe3ff;
+  --cf-yellow: #ffe500;
+  --cf-sticker: #ff5b1f;
+  --cf-magenta: #ff3d96;
+  --cf-on-color: #111;
+  --cf-focus: #ffe500;
+  /* the little CDJ display (ticker, code screen): same in both themes */
+  --cf-screen: #0b0e0d;
+  --cf-amber: #ffb547;
+
+  --cf-display: "Arial Black", "Helvetica Neue", Helvetica, Arial, "Noto Sans",
+    sans-serif;
+  --cf-font: "Helvetica Neue", Helvetica, Arial, "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP",
+    "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
+  --cf-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+    "Noto Sans Mono", "Liberation Mono", monospace;
+}
+
+:root[data-theme="light"] {
+  --cf-paper: #ebeae4;
+  --cf-paper-2: #e2e1da;
+  --cf-card: #f6f5f0;
+  --cf-ink: #141414;
+  --cf-ink-2: #2b2b29;
+  --cf-mute: #5d5d58;
+  --cf-rule: #141414;
+  --cf-hair: #c6c4bb;
+  --cf-shadow: #141414;
+  --cf-blue: #0033ff;
+  --cf-link: #0029cc;
+  --cf-lcd: #0029cc;
+  --cf-focus: #0033ff;
+}
+
+:root:is(:lang(zh-TW), :lang(zh-Hant)) {
+  --cf-font: "Helvetica Neue", Helvetica, Arial, "PingFang TC", "Noto Sans TC",
+    "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif;
+}

@@ -1,4 +1,4 @@
-// Crateforge ランディングページ — 言語切替・スクロール演出
+// Crateforge ランディングページ — 言語切替・テーマ・Crate（特徴のレコード箱）・値札シール
 // 依存ゼロのバニラ JS。
 
 /* ============================================================
@@ -6,6 +6,19 @@
    ============================================================ */
 const I18N = {
   ja: {
+    "nav.theme": "ライト / ダーク切り替え",
+    "hero.docs": "ドキュメントを読む",
+    "download.docs": "インストール手順を読む",
+    "crate.next": "めくる",
+    "crate.prev": "前のレコードに戻す",
+    "crate.spread": "全部並べる",
+    "crate.stack": "箱に戻す",
+    "crate.show": "手前に出す",
+    "peel.peel": "シールをめくる",
+    "peel.back": "シールを戻す",
+    "peel.release": "最新リリース",
+    "peel.all": "変更点をすべて見る",
+    "peel.more": "ほか {n} 件",
     "nav.features": "特徴",
     "nav.analysis": "DJ 解析",
     "nav.ai": "AI 選曲",
@@ -85,6 +98,19 @@ const I18N = {
     "footer.built": "Tauri 2 + React 19 + Vite 6 + Rust 製",
   },
   en: {
+    "nav.theme": "Toggle light / dark",
+    "hero.docs": "Read the docs",
+    "download.docs": "Read the install guide",
+    "crate.next": "Flip",
+    "crate.prev": "Back to the previous record",
+    "crate.spread": "Spread them out",
+    "crate.stack": "Back in the crate",
+    "crate.show": "Pull to front",
+    "peel.peel": "Peel the sticker",
+    "peel.back": "Stick it back",
+    "peel.release": "Latest release",
+    "peel.all": "See every change",
+    "peel.more": "+{n} more",
     "nav.features": "Features",
     "nav.analysis": "DJ Analysis",
     "nav.ai": "AI Curation",
@@ -165,6 +191,19 @@ const I18N = {
     "footer.built": "Built with Tauri 2 + React 19 + Vite 6 + Rust",
   },
   "zh-Hant": {
+    "nav.theme": "切換淺色 / 深色",
+    "hero.docs": "閱讀文件",
+    "download.docs": "閱讀安裝指南",
+    "crate.next": "翻下一張",
+    "crate.prev": "回到上一張",
+    "crate.spread": "全部攤開",
+    "crate.stack": "放回箱子",
+    "crate.show": "拉到最前面",
+    "peel.peel": "撕開貼紙",
+    "peel.back": "貼回去",
+    "peel.release": "最新版本",
+    "peel.all": "查看所有變更",
+    "peel.more": "另有 {n} 項",
     "nav.features": "特色",
     "nav.analysis": "DJ 分析",
     "nav.ai": "AI 選曲",
@@ -243,14 +282,35 @@ const I18N = {
   },
 };
 
+
 /* ============================================================
    言語の決定・適用
    ============================================================ */
 const SUPPORTED = ["ja", "en", "zh-Hant"];
 const STORAGE_KEY = "crateforge-lang";
+// LP の言語 → ドキュメントのロケール（ja はルート）
+const DOCS_PREFIX = { ja: "./docs/", en: "./docs/en/", "zh-Hant": "./docs/zh-tw/" };
+
+const store = {
+  get(k) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, v);
+    } catch {}
+  },
+};
+
+let currentLang = "ja";
+const listeners = [];
 
 function detectLang() {
-  const saved = localStorage.getItem(STORAGE_KEY);
+  const saved = store.get(STORAGE_KEY);
   if (saved && SUPPORTED.includes(saved)) return saved;
   const nav = (navigator.language || "en").toLowerCase();
   if (nav.startsWith("ja")) return "ja";
@@ -258,33 +318,222 @@ function detectLang() {
   return "en";
 }
 
+function t(key) {
+  return I18N[currentLang][key] ?? I18N.ja[key] ?? "";
+}
+
 function applyLang(lang) {
   if (!SUPPORTED.includes(lang)) lang = "en";
+  currentLang = lang;
   const dict = I18N[lang];
-  document.documentElement.lang = lang === "zh-Hant" ? "zh-Hant" : lang;
+  document.documentElement.lang = lang;
   document.querySelectorAll("[data-i18n]").forEach((el) => {
-    const key = el.getAttribute("data-i18n");
-    const val = dict[key];
+    const val = dict[el.getAttribute("data-i18n")];
     if (val !== undefined) el.textContent = val;
+  });
+  document.querySelectorAll("[data-i18n-label]").forEach((el) => {
+    const val = dict[el.getAttribute("data-i18n-label")];
+    if (val !== undefined) el.setAttribute("aria-label", val);
   });
   document.querySelectorAll("[data-lang]").forEach((btn) => {
     const active = btn.getAttribute("data-lang") === lang;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
-  localStorage.setItem(STORAGE_KEY, lang);
+  // ドキュメントへのリンクは同じ言語のページへ
+  document.querySelectorAll("[data-docs-link]").forEach((a) => {
+    a.setAttribute("href", DOCS_PREFIX[lang] + (a.getAttribute("data-docs-link") || ""));
+  });
+  store.set(STORAGE_KEY, lang);
+  listeners.forEach((fn) => fn(lang));
+}
+
+/* ============================================================
+   テーマ — ドキュメント (Starlight) と同じ localStorage キーを共有
+   ============================================================ */
+function initTheme() {
+  const btn = document.querySelector("[data-theme-toggle]");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    store.set("starlight-theme", next);
+  });
+}
+
+/* ============================================================
+   NOW PLAYING ティッカー — 特徴の名前を流す（実データ）
+   ============================================================ */
+const FEATURE_KEYS = ["fast", "xml", "cd", "files", "playlist", "playback", "ai", "nix"];
+function renderTicker() {
+  const el = document.querySelector("[data-ticker]");
+  if (!el) return;
+  const line = FEATURE_KEYS.map((k, i) => `A${i + 1} ${t(`features.${k}.title`)}`).join("  ／  ") + "  ／  ";
+  el.innerHTML = "";
+  for (let i = 0; i < 2; i++) {
+    const s = document.createElement("span");
+    s.textContent = line;
+    el.appendChild(s);
+  }
+}
+
+/* ============================================================
+   値札シール — めくると最新リリース（docs の release.json = CHANGELOG.md）
+   ============================================================ */
+let release = null;
+function renderRelease() {
+  if (!release || !release.version) return;
+  document.querySelectorAll("[data-release-version]").forEach((el) => (el.textContent = release.version));
+  const date = document.querySelector("[data-release-date]");
+  if (date && release.date) {
+    date.textContent = release.date;
+    date.setAttribute("datetime", release.date);
+  }
+  const link = document.querySelector("[data-release-link]");
+  if (link && release.url) link.href = release.url;
+  // CHANGELOG は日本語と英語のみ。繁中は英語を表示する。
+  const notes = currentLang === "ja" ? release.ja : release.en;
+  const lang = document.querySelector("[data-release-lang]");
+  if (lang) lang.hidden = currentLang !== "zh-Hant";
+  const ul = document.querySelector("[data-release-notes]");
+  if (ul) {
+    ul.innerHTML = "";
+    ul.lang = currentLang === "ja" ? "ja" : "en";
+    (notes || []).slice(0, 3).forEach((n) => {
+      const li = document.createElement("li");
+      li.textContent = n;
+      ul.appendChild(li);
+    });
+  }
+  const more = document.querySelector("[data-release-more]");
+  const rest = (notes || []).length - 3;
+  if (more) {
+    more.hidden = rest <= 0;
+    more.textContent = t("peel.more").replace("{n}", String(rest));
+  }
+}
+function initPeel() {
+  const peel = document.querySelector("[data-peel]");
+  if (!peel) return;
+  fetch("./docs/release.json")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      release = data;
+      renderRelease();
+    })
+    .catch(() => {});
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && peel.open) {
+      peel.open = false;
+      peel.querySelector("summary").focus();
+    }
+  });
+}
+
+/* ============================================================
+   Crate — 特徴をレコード箱のように 1 枚ずつめくる
+   JS が無い / 「全部並べる」ではふつうのグリッド。
+   ============================================================ */
+function initCrate() {
+  const crate = document.querySelector("[data-crate]");
+  const controls = document.querySelector("[data-crate-controls]");
+  if (!crate || !controls) return;
+  const sleeves = [...crate.querySelectorAll(".sleeve")];
+  const n = sleeves.length;
+  const count = controls.querySelector("[data-crate-count]");
+  const spreadBtn = controls.querySelector("[data-crate-spread]");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const pad = (x) => String(x).padStart(2, "0");
+  let cur = 0;
+  let busy = false;
+
+  controls.hidden = false;
+  crate.classList.add("is-stacked");
+
+  function layout() {
+    sleeves.forEach((s, i) => {
+      const k = (i - cur + n) % n;
+      s.style.setProperty("--k", String(k));
+      s.classList.toggle("is-front", k === 0);
+      const tab = s.querySelector(".sleeve-tab");
+      if (k === 0) tab.setAttribute("aria-current", "true");
+      else tab.removeAttribute("aria-current");
+      tab.title = k === 0 ? t("crate.next") : t("crate.show");
+    });
+    count.textContent = `${pad(cur + 1)} / ${pad(n)}`;
+  }
+
+  // キーボードで操作中なら、新しく手前に来たレコードのタブへフォーカスを移す
+  function settle() {
+    const hadFocus = crate.contains(document.activeElement);
+    layout();
+    if (hadFocus) sleeves[cur].querySelector(".sleeve-tab").focus();
+  }
+
+  function go(to, flip) {
+    to = (to + n) % n;
+    if (to === cur || busy) return;
+    const spread = crate.classList.contains("is-spread");
+    if (flip && !reduce.matches && !spread) {
+      busy = true;
+      const front = sleeves[cur];
+      front.classList.add("is-flipping");
+      setTimeout(() => {
+        front.classList.remove("is-flipping");
+        cur = to;
+        settle();
+        busy = false;
+      }, 300);
+    } else {
+      cur = to;
+      settle();
+    }
+  }
+
+  controls.querySelector("[data-crate-next]").addEventListener("click", () => go(cur + 1, true));
+  controls.querySelector("[data-crate-prev]").addEventListener("click", () => go(cur - 1, false));
+  spreadBtn.addEventListener("click", () => {
+    const on = crate.classList.toggle("is-spread");
+    spreadBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  sleeves.forEach((s, i) => {
+    s.querySelector(".sleeve-tab").addEventListener("click", () => {
+      if (crate.classList.contains("is-spread")) return;
+      if (i === cur) go(cur + 1, true);
+      else go(i, false);
+    });
+    // 手前のレコード本体を押してもめくれる
+    s.addEventListener("click", (e) => {
+      if (crate.classList.contains("is-spread")) return;
+      if (s.classList.contains("is-front") && !e.target.closest("a, button")) go(cur + 1, true);
+    });
+  });
+  crate.addEventListener("keydown", (e) => {
+    if (crate.classList.contains("is-spread")) return;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      go(cur + 1, true);
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      go(cur - 1, false);
+    }
+  });
+  listeners.push(layout);
+  layout();
 }
 
 /* ============================================================
    初期化
    ============================================================ */
 document.addEventListener("DOMContentLoaded", () => {
+  listeners.push(renderTicker, renderRelease);
+  initTheme();
+  initCrate();
+  initPeel();
   applyLang(detectLang());
 
   document.querySelectorAll("[data-lang]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      applyLang(btn.getAttribute("data-lang"));
-    });
+    btn.addEventListener("click", () => applyLang(btn.getAttribute("data-lang")));
   });
 
   const navToggle = document.querySelector(".nav-toggle");
@@ -300,33 +549,5 @@ document.addEventListener("DOMContentLoaded", () => {
         navToggle.setAttribute("aria-expanded", "false");
       });
     });
-  }
-
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const revealables = document.querySelectorAll(".reveal");
-  if (reduce || !("IntersectionObserver" in window)) {
-    revealables.forEach((el) => el.classList.add("is-visible"));
-  } else {
-    const io = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-visible");
-            io.unobserve(entry.target);
-          }
-        });
-      },
-      { threshold: 0.12 },
-    );
-    revealables.forEach((el) => io.observe(el));
-  }
-
-  const nav = document.querySelector(".nav");
-  if (nav) {
-    const onScroll = () => {
-      nav.classList.toggle("is-scrolled", window.scrollY > 8);
-    };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
   }
 });

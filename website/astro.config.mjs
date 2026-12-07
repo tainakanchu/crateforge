@@ -1,6 +1,37 @@
 // @ts-check
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// The docs frame shows the latest release (header sticker, and the peelable
+// sticker on the splash page). Read it from the repo's CHANGELOG.md at build
+// time so it never drifts from the real release.
+const REPO = "https://github.com/tainakanchu/crateforge";
+function readRelease() {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  let version = "";
+  try {
+    version = JSON.parse(readFileSync(root + "package.json", "utf8")).version ?? "";
+  } catch {}
+  const empty = { version: version ? `v${version}` : "", date: "", ja: [], en: [], url: `${REPO}/releases/latest` };
+  let log = "";
+  try {
+    log = readFileSync(root + "CHANGELOG.md", "utf8");
+  } catch {
+    return empty;
+  }
+  // First released section: "## [v0.24.0] - 2026-12-07" (skips [Unreleased]).
+  const m = log.match(/^## \[(v[\d.]+[^\]]*)\] - (\S+)\s*$([\s\S]*?)(?=^## \[|(?![\s\S]))/m);
+  if (!m) return empty;
+  const [, tag, date, body] = m;
+  const titles = (block) =>
+    [...(block ?? "").matchAll(/^- \*\*(.+?)\*\*/gm)].map((x) => x[1].replace(/`/g, ""));
+  const ja = body.split(/^### English\s*$/m)[0];
+  const en = body.split(/^### English\s*$/m)[1];
+  return { version: tag, date, ja: titles(ja), en: titles(en), url: `${REPO}/releases/tag/${tag}` };
+}
+const release = readRelease();
 
 // GitHub Pages serves the LP (site/) at the repo root
 // (https://tainakanchu.github.io/crateforge/) and these docs live under
@@ -8,6 +39,11 @@ import starlight from "@astrojs/starlight";
 export default defineConfig({
   site: "https://tainakanchu.github.io",
   base: "/crateforge/docs",
+  vite: {
+    define: { __CF_RELEASE__: JSON.stringify(release) },
+    // crate-tokens.css lives in ../site (shared with the LP).
+    server: { fs: { allow: [".."] } },
+  },
   integrations: [
     starlight({
       title: "Crateforge Docs",
@@ -28,8 +64,30 @@ export default defineConfig({
         baseUrl:
           "https://github.com/tainakanchu/crateforge/edit/main/website/",
       },
-      // Dark theme is Starlight's default; pin it so the LP and docs match.
+      // "Crate" frame: newsprint (light) / CDJ-screen (dark). Only the frame is
+      // restyled; the reading column, search and code stay calm.
       // (Local full-text search via pagefind is enabled by default.)
+      customCss: ["../site/crate-tokens.css", "./src/styles/crateforge.css"],
+      components: {
+        SiteTitle: "./src/components/SiteTitle.astro",
+        PageTitle: "./src/components/PageTitle.astro",
+        Hero: "./src/components/Hero.astro",
+      },
+      expressiveCode: {
+        themes: ["github-dark", "github-light"],
+        styleOverrides: {
+          borderRadius: "0",
+          borderColor: "var(--cf-rule)",
+          codeFontFamily: "var(--__sl-font-mono)",
+          uiFontFamily: "var(--__sl-font-mono)",
+          frames: {
+            shadowColor: "transparent",
+            editorActiveTabIndicatorTopColor: "var(--cf-blue)",
+            editorActiveTabIndicatorBottomColor: "transparent",
+            terminalTitlebarDotsOpacity: "0.35",
+          },
+        },
+      },
       sidebar: [
         {
           // Link back to the LP at the site root. Use an absolute URL so

@@ -1,0 +1,20 @@
+---
+// Header wordmark: an outlined CRATEFORGE set larger than the header, so the
+// header's bottom rule cuts through it. A version price sticker sits beside it
+// and links straight to the release.
+import { release } from "../lib/crate";
+const { siteTitle, siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="cf-site-title" translate="no">
+  <span class="cf-site-title__wm" aria-hidden="true">CRATEFORGE</span>
+  <span class="cf-site-title__docs" aria-hidden="true">DOCS</span>
+  <span class="sr-only">{siteTitle}</span>
+</a>
+{
+  release.version && (
+    <a class="cf-sticker cf-version-sticker" href={release.url} translate="no">
+      {release.version}
+    </a>
+  )
+}

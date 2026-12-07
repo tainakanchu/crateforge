@@ -1,0 +1,78 @@
+---
+// Page title as a track row in a DJ library. The "track number" is this page's
+// position among the guide dividers in the sidebar, CUES is the number of
+// sections (h2) — the page's cue points — and READ is an estimated reading
+// time written like a track length. All three come from the page itself.
+import { guideLinks, pad2, readingSeconds, mmss, t } from "../lib/crate";
+
+const route = Astro.locals.starlightRoute;
+const { entry, sidebar, headings, lang } = route;
+const s = t(lang);
+const links = guideLinks(sidebar as any);
+const index = links.findIndex((l) => l.isCurrent);
+const current = index >= 0 ? links[index] : undefined;
+const cues = headings.filter((h) => h.depth === 2).length;
+const secs = readingSeconds(entry.body, lang);
+// Stagger the title's divider tab the same way as the sidebar tabs.
+const tabPos = index >= 0 ? index % 3 : 0;
+---
+
+<div class="cf-track" data-tab={tabPos}>
+  {
+    index >= 0 && (
+      <span class="cf-track__tab" aria-hidden="true">
+        {pad2(index + 1)}
+      </span>
+    )
+  }
+  <div class="cf-track__row">
+    <h1 id="_top">{entry.data.title}</h1>
+    {
+      current?.badge && (
+        <span class="cf-sticker cf-sticker--magenta cf-track__badge">
+          {current.badge.text}
+        </span>
+      )
+    }
+    <dl class="cf-track__meta">
+      {
+        index >= 0 && (
+          <div>
+            <dt aria-hidden="true">TRACK</dt>
+            <dd>
+              <span aria-hidden="true">
+                {pad2(index + 1)}
+                <small>/{pad2(links.length)}</small>
+              </span>
+              <span class="sr-only">
+                {s.track} {index + 1} / {links.length}
+              </span>
+            </dd>
+          </div>
+        )
+      }
+      <div>
+        <dt aria-hidden="true">CUES</dt>
+        <dd>
+          <span aria-hidden="true">{pad2(cues)}</span>
+          <span class="sr-only">
+            {s.cues}: {cues}
+          </span>
+        </dd>
+      </div>
+      {
+        secs > 0 && (
+          <div>
+            <dt aria-hidden="true">READ≈</dt>
+            <dd>
+              <span aria-hidden="true">{mmss(secs)}</span>
+              <span class="sr-only">
+                {s.read}: {s.min(secs)}
+              </span>
+            </dd>
+          </div>
+        )
+      }
+    </dl>
+  </div>
+</div>
