@@ -5,8 +5,12 @@
 // - pin 同期が別サーバーのプレイリストと混ざらない
 
 import { File } from "expo-file-system";
+import * as SecureStore from "expo-secure-store";
 
 import {
+  ApiClient,
+  SERVERS_STORE_KEYS,
+  serverTokenKey,
   useConnection,
   useDownloads,
   useSettings,
@@ -16,6 +20,7 @@ import {
   type Track,
 } from "@crateforge/core";
 import { resetTestState, setTestConnection } from "@/test-utils";
+import { usePendingEdits } from "@/store/pendingEdits";
 import { makeTrack } from "@/playback/__fixtures__/fakeNativeBridge";
 
 const HOME = "AAAAAAAAAAAAAAAA";
@@ -102,6 +107,7 @@ beforeEach(() => {
 afterEach(() => {
   textSpy.mockRestore();
   writeSpy.mockRestore();
+  (SecureStore.getItemAsync as jest.Mock).mockImplementation(async () => null);
 });
 
 describe("サーバーごとのスコープ", () => {
@@ -242,5 +248,269 @@ describe("pin 同期が別サーバーと混ざらない", () => {
     expect(saved.find((p) => p.serverId === PORTABLE)?.trackIds).toEqual([2]);
     // 母艦の曲 1 は消されていない。
     expect(savedIndex().some((e) => e.trackId === 1 && e.serverId === HOME)).toBe(true);
+  });
+});
+
+/** 音源の DL 呼び出し（アート以外）。 */
+const audioCalls = () => downloadFileAsync.mock.calls.filter((c) => !String(c[0]).includes("/artwork"));
+
+/** 次の音源 DL を止める。戻り値で終わらせる。 */
+function holdNextDownload(): () => void {
+  let finish: () => void = () => undefined;
+  downloadFileAsync.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ uri: "file:///mock/downloaded", size: 1, exists: true });
+      }),
+  );
+  return () => finish();
+}
+
+async function until(cond: () => boolean, label = "condition"): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+describe("一括 DL はサーバーが変わったら止まる", () => {
+  beforeEach(() => {
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    useConnection.setState({ servers: SERVERS });
+  });
+
+  it("downloadMany: 切替後は残りの曲を新しいサーバーから取らない", async () => {
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().downloadMany([5, 6, 7].map((n) => makeTrack(n) as Track));
+    await until(() => audioCalls().length === 1, "first download");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    finish();
+    await p;
+    expect(audioCalls()).toHaveLength(1);
+    expect(useDownloads.getState().entries).toEqual({});
+    expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`)).toEqual([`5@${HOME}`]);
+  });
+
+  it("downloadPlaylist: 切替後は残りの曲を取らない", async () => {
+    const finish = holdNextDownload();
+    const p = useDownloads
+      .getState()
+      .downloadPlaylist(10, "P", [5, 6].map((n) => makeTrack(n) as Track));
+    await until(() => audioCalls().length === 1, "first download");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    finish();
+    await p;
+    expect(audioCalls()).toHaveLength(1);
+  });
+
+  it("downloadAlbum: 曲一覧の取得中に切り替わったら何も取らない", async () => {
+    let resolveList: (t: Track[]) => void = () => undefined;
+    const spy = jest
+      .spyOn(ApiClient.prototype, "listTracks")
+      .mockImplementation(() => new Promise<Track[]>((r) => (resolveList = r)));
+    const p = useDownloads.getState().downloadAlbum("A");
+    await until(() => spy.mock.calls.length === 1, "listTracks");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    resolveList([{ ...(makeTrack(5) as Track), album: "A" }]);
+    await p;
+    expect(audioCalls()).toHaveLength(0);
+    spy.mockRestore();
+  });
+
+  it("retryFailed: 切替後は残りを再試行しない", async () => {
+    const tracks = [5, 6].map((n) => makeTrack(n) as Track);
+    useDownloads.setState({
+      failed: Object.fromEntries(
+        tracks.map((t) => [t.trackId, { trackId: t.trackId, label: "x", message: "x", at: 1, track: t }]),
+      ),
+    });
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().retryFailed();
+    await until(() => audioCalls().length === 1, "first download");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    finish();
+    await p;
+    expect(audioCalls()).toHaveLength(1);
+  });
+
+  it("pin 同期: メンバーの DL 中に切り替わったら残りを取らず、外れた曲も消さない", async () => {
+    files.set("playlists.json", JSON.stringify([playlist(10, [1], HOME)]));
+    files.set("index.json", JSON.stringify([dlEntry(1, HOME)]));
+    await useDownloads.getState().hydrate();
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().syncPinnedPlaylists(async () => [5, 6].map((n) => makeTrack(n) as Track));
+    await until(() => audioCalls().length === 1, "first download");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    finish();
+    await p;
+    expect(audioCalls()).toHaveLength(1);
+    expect(savedIndex().some((e) => e.trackId === 1 && e.serverId === HOME)).toBe(true);
+  });
+
+  it("同じサーバーのままなら最後まで取る", async () => {
+    await useDownloads.getState().downloadMany([5, 6, 7].map((n) => makeTrack(n) as Track));
+    expect(audioCalls()).toHaveLength(3);
+    expect(Object.keys(useDownloads.getState().entries).sort()).toEqual(["5", "6", "7"]);
+  });
+});
+
+/** SecureStore に 2 台の登録情報を入れる（アクティブ無し＝切断して一覧に残した状態）。 */
+function seedRegistry(extra: Record<string, unknown> = {}, active: string | null = null) {
+  const kv = new Map<string, string>([
+    [
+      SERVERS_STORE_KEYS.servers,
+      JSON.stringify({
+        v: 1,
+        servers: [SERVERS[HOME], SERVERS[PORTABLE]],
+        lastServerId: HOME,
+        legacyServerId: null,
+        pendingBaseUrl: null,
+        ...extra,
+      }),
+    ],
+    [serverTokenKey(HOME), "home-tok"],
+    [serverTokenKey(PORTABLE), "portable-tok"],
+  ]);
+  if (active) kv.set(SERVERS_STORE_KEYS.activeServerId, active);
+  (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (k: string) => kv.get(k) ?? null);
+}
+
+describe("切断状態で再起動したとき", () => {
+  beforeEach(() => {
+    files.set("index.json", JSON.stringify([dlEntry(1, HOME), dlEntry(3, PORTABLE)]));
+    seedRegistry();
+  });
+
+  it("直前のサーバー（lastServerId）の分だけを見せる（downloads → connection の順）", async () => {
+    await useDownloads.getState().hydrate();
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().activeServerId).toBeNull();
+    expect(Object.keys(useDownloads.getState().entries)).toEqual(["1"]);
+    expect(useDownloads.getState().otherServers).toEqual({ count: 1, bytes: 10 });
+  });
+
+  it("connection → downloads の順でも同じ", async () => {
+    await useConnection.getState().hydrate();
+    await useDownloads.getState().hydrate();
+    expect(Object.keys(useDownloads.getState().entries)).toEqual(["1"]);
+  });
+
+  it("オフライン編集はその曲のダウンロードを記録したサーバーのものとして積む", async () => {
+    await useDownloads.getState().hydrate();
+    await useConnection.getState().hydrate();
+    // 見えている曲 1 は HOME の分。
+    usePendingEdits.getState().enqueue({ kind: "rating", trackId: 1, rating: 80, baseRating: null });
+    // 他サーバーの記録が見えている（スコープ外の記録が混ざった）場合も、その記録のサーバーへ。
+    useDownloads.setState({ entries: { ...useDownloads.getState().entries, 3: dlEntry(3, PORTABLE) } });
+    usePendingEdits.getState().enqueue({ kind: "rating", trackId: 3, rating: 60, baseRating: null });
+    // 記録の無い曲は直前のサーバー。
+    usePendingEdits.getState().enqueue({ kind: "rating", trackId: 9, rating: 20, baseRating: null });
+    const owners = Object.fromEntries(usePendingEdits.getState().ops.map((o) => [o.trackId, o.serverId]));
+    expect(owners).toEqual({ 1: HOME, 3: PORTABLE, 9: HOME });
+  });
+});
+
+describe("serverId を返さない旧サーバー（合成 id）からの DL", () => {
+  const synth = "url-0badc0de";
+  function activateSynthetic() {
+    setTestConnection({ baseUrl: "http://10.0.0.3:8787" });
+    useConnection.setState({
+      servers: { ...SERVERS, [synth]: server(synth, "http://10.0.0.3:8787") },
+      activeServerId: synth,
+      serverId: null,
+      legacyServerId: null,
+    });
+  }
+
+  it("合成 id で記録し、別サーバーに切り替えても採用されない", async () => {
+    activateSynthetic();
+    await useDownloads.getState().downloadTrack(makeTrack(5) as Track);
+    expect(useDownloads.getState().entries[5].serverId).toBe(synth);
+    expect(String(audioCalls()[0][1].uri)).toContain(`/${synth}/5.`);
+
+    useConnection.setState({ activeServerId: PORTABLE, serverId: PORTABLE, legacyServerId: null });
+    expect(useDownloads.getState().entries[5]).toBeUndefined();
+    expect(savedIndex().find((e) => e.trackId === 5)?.serverId).toBe(synth);
+
+    useConnection.setState({ activeServerId: synth, serverId: null });
+    expect(useDownloads.getState().entries[5].serverId).toBe(synth);
+  });
+
+  it("合成 id の別の旧サーバーの記録は見せない", async () => {
+    const other = "url-12345678";
+    files.set("index.json", JSON.stringify([dlEntry(5, other), dlEntry(6, synth)]));
+    await useDownloads.getState().hydrate();
+    activateSynthetic();
+    useConnection.setState({
+      servers: { ...useConnection.getState().servers, [other]: server(other, "http://10.0.0.4:8787") },
+    });
+    expect(Object.keys(useDownloads.getState().entries)).toEqual(["6"]);
+  });
+
+  it("移行時刻より後に作られた serverId 無しの記録は旧データとして採用しない", async () => {
+    seedRegistry({ migratedAt: 1000, legacyServerId: HOME }, HOME);
+    const fresh = { ...dlEntry(3), createdAt: 5000 };
+    files.set("index.json", JSON.stringify([dlEntry(2), fresh]));
+    await useDownloads.getState().hydrate();
+    await useConnection.getState().hydrate(); // HOME は不達（オフライン）だがアクティブ
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+    const saved = savedIndex();
+    expect(saved.find((e) => e.trackId === 2)?.serverId).toBe(HOME);
+    expect(saved.find((e) => e.trackId === 3)?.serverId).toBeUndefined();
+  });
+});
+
+describe("削除したサーバーのダウンロード", () => {
+  let deleteSpy: jest.SpyInstance;
+  const deleted: string[] = [];
+  beforeEach(async () => {
+    deleted.length = 0;
+    deleteSpy = jest.spyOn(File.prototype, "delete").mockImplementation(function (this: MockFileThis) {
+      deleted.push(this.uri);
+    });
+    files.set("index.json", JSON.stringify([dlEntry(1, HOME), dlEntry(2, PORTABLE), dlEntry(3, PORTABLE)]));
+    files.set("playlists.json", JSON.stringify([playlist(10, [2], PORTABLE)]));
+    await useDownloads.getState().hydrate();
+    activate(HOME);
+  });
+  afterEach(() => deleteSpy.mockRestore());
+
+  it("他サーバーの分の件数・容量を出す", () => {
+    expect(useDownloads.getState().otherServers).toEqual({ count: 2, bytes: 20 });
+    expect(useDownloads.getState().serverBytes(PORTABLE)).toBe(20);
+    expect(useDownloads.getState().serverBytes(HOME)).toBe(10);
+  });
+
+  it("removeServer でそのサーバーの記録とファイルを消す（他は残る）", async () => {
+    await useConnection.getState().removeServer(PORTABLE);
+    expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`)).toEqual([`1@${HOME}`]);
+    expect(savedPlaylists()).toEqual([]);
+    expect(deleted.sort()).toEqual([dlEntry(2, PORTABLE).localUri, dlEntry(3, PORTABLE).localUri].sort());
+    expect(useDownloads.getState().otherServers).toEqual({ count: 0, bytes: 0 });
+    expect(useDownloads.getState().entries[1]).toBeDefined();
+  });
+
+  it("clearOtherServers で今見えていない分だけを消す", async () => {
+    await useDownloads.getState().clearOtherServers();
+    expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`)).toEqual([`1@${HOME}`]);
+    expect(deleted).toHaveLength(2);
+    expect(useDownloads.getState().otherServers).toEqual({ count: 0, bytes: 0 });
+    expect(Object.keys(useDownloads.getState().entries)).toEqual(["1"]);
+  });
+
+  it("移行元サーバーを削除したら、未採用の旧データ（serverId 無し）も消す", async () => {
+    const synth = "url-0badc0de";
+    // 移行元（合成 id）がまだ繋がっていない間は採用されない。
+    useConnection.setState({
+      servers: { ...SERVERS, [synth]: server(synth, "http://10.0.0.3:8787") },
+      activeServerId: HOME,
+      legacyServerId: synth,
+    });
+    files.set("index.json", JSON.stringify([dlEntry(1, HOME), dlEntry(4)]));
+    await useDownloads.getState().hydrate();
+    expect(savedIndex().find((e) => e.trackId === 4)?.serverId).toBeUndefined();
+    await useConnection.getState().removeServer(synth);
+    expect(savedIndex().map((e) => e.trackId)).toEqual([1]);
   });
 });

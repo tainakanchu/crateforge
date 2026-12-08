@@ -13,7 +13,7 @@
 import * as SecureStore from "expo-secure-store";
 import { create } from "zustand";
 
-import { getDataOwnerId, useConnection } from "@crateforge/core";
+import { getDataOwnerId, useConnection, useDownloads } from "@crateforge/core";
 
 import { REVIEW_LATER_TAG } from "@/features/triage/commonTags";
 
@@ -99,12 +99,18 @@ export function belongsTo(
 }
 
 /**
- * いま積む編集の持ち主。アクティブ → core の「データの持ち主」（切断中なら直前のサーバー。見えている
- * ダウンロードはそのサーバーの分なので、その曲の編集とみなす）の順。登録に無い・分からなければ null。
+ * いま積む編集の持ち主。アクティブ → （切断中は）その曲のダウンロードを記録したサーバー →
+ * core の「データの持ち主」（直前のサーバー）の順。登録に無い・分からなければ null。
+ * 切断中に見えているダウンロードが直前のサーバーの分とは限らない（スコープ外の記録・旧データ等）ので、
+ * 曲の記録の serverId を優先する。
  */
-export function currentEditOwner(): string | null {
+export function currentEditOwner(trackId?: number): string | null {
   const s = useConnection.getState();
   if (s.activeServerId) return s.activeServerId;
+  if (trackId != null) {
+    const recorded = useDownloads.getState().entries[trackId]?.serverId;
+    if (recorded != null) return s.servers[recorded] ? recorded : null;
+  }
   const owner = getDataOwnerId();
   return owner && s.servers[owner] ? owner : null;
 }
@@ -221,7 +227,8 @@ export const usePendingEdits = create<PendingEditsState>((set, get) => ({
   enqueue: (input) => {
     const op = {
       ...input,
-      serverId: "serverId" in input && input.serverId !== undefined ? input.serverId : currentEditOwner(),
+      serverId:
+        "serverId" in input && input.serverId !== undefined ? input.serverId : currentEditOwner(input.trackId),
       id: newId(),
       createdAt: new Date().toISOString(),
     } as PendingOp;

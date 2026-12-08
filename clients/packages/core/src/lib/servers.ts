@@ -103,24 +103,11 @@ export function matchDiscovered(
   const known: Record<string, string[]> = {};
   const unknown: DiscoveredCandidate[] = [];
   const seenUnknown = new Set<string>();
-  const entries = Object.values(servers);
-  const add = (id: string, url: string) => {
-    const list = (known[id] ??= []);
-    if (!list.includes(url)) list.push(url);
-  };
   for (const c of discovered) {
-    const sameUrl = entries.find((e) => e.baseUrl === c.baseUrl);
-    if (c.serverId != null) {
-      if (servers[c.serverId]) {
-        add(c.serverId, c.baseUrl);
-        continue;
-      }
-      if (sameUrl && isSyntheticServerId(sameUrl.id)) {
-        add(sameUrl.id, c.baseUrl);
-        continue;
-      }
-    } else if (sameUrl) {
-      add(sameUrl.id, c.baseUrl);
+    const id = registeredIdFor(servers, c);
+    if (id != null) {
+      const list = (known[id] ??= []);
+      if (!list.includes(c.baseUrl)) list.push(c.baseUrl);
       continue;
     }
     const key = `${c.serverId ?? ""}\n${c.baseUrl}`;
@@ -129,6 +116,59 @@ export function matchDiscovered(
     unknown.push(c);
   }
   return { known, unknown };
+}
+
+/** 発見候補が結び付く登録済みサーバーの id（未登録なら null）。規則は matchDiscovered と同じ。 */
+export function registeredIdFor(
+  servers: Record<string, ServerEntry>,
+  c: Pick<DiscoveredCandidate, "serverId" | "baseUrl">,
+): string | null {
+  const sameUrl = Object.values(servers).find((e) => e.baseUrl === c.baseUrl);
+  if (c.serverId != null) {
+    if (servers[c.serverId]) return c.serverId;
+    return sameUrl && isSyntheticServerId(sameUrl.id) ? sameUrl.id : null;
+  }
+  return sameUrl ? sameUrl.id : null;
+}
+
+/**
+ * 登録済みサーバーをペアリングし直す（トークンを取り直す）必要があるか。トークンが無い、または
+ * アクティブで 401（トークン不一致）になっている。
+ */
+export function serverNeedsPairing(
+  entry: Pick<ServerEntry, "id" | "hasToken">,
+  s: { activeServerId: string | null; status: string; errorKind: string | null },
+): boolean {
+  if (!entry.hasToken) return true;
+  return entry.id === s.activeServerId && s.status === "error" && s.errorKind === "unauthorized";
+}
+
+/** ペアリング候補として出す発見結果（registeredId は登録済みならその id）。 */
+export interface PairingCandidate extends DiscoveredCandidate {
+  registeredId: string | null;
+}
+
+/**
+ * 接続画面・サーバー一覧の「近くのサーバー」に出す候補。未登録のものに加え、includeRegistered(id) が
+ * true の登録済みサーバーも出す（トークンが失効したサーバーをペアリングし直せるように）。
+ * 登録済みを選んでペアリングすると、承認後の接続で同じエントリのトークンが更新される（重複登録しない）。
+ */
+export function pairingCandidates(
+  servers: Record<string, ServerEntry>,
+  discovered: readonly DiscoveredCandidate[],
+  includeRegistered: (id: string) => boolean,
+): PairingCandidate[] {
+  const out: PairingCandidate[] = [];
+  const seen = new Set<string>();
+  for (const c of discovered) {
+    const registeredId = registeredIdFor(servers, c);
+    if (registeredId != null && !includeRegistered(registeredId)) continue;
+    const key = `${c.serverId ?? ""}\n${c.baseUrl}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...c, registeredId });
+  }
+  return out;
 }
 
 /**

@@ -122,7 +122,7 @@ export interface ConnectionState {
 
   /**
    * 起動時に SecureStore から復元（旧形式なら移行）し、アクティブへ疎通確認する。
-   * 届かなければ他の登録サーバーへ自動で切り替える（再生中・明示切断中は除く）。
+   * 届かなければ他の登録サーバーへ自動で切り替える（キューがある・明示切断中は除く）。
    * 失敗しても必ず hydrated=true になる。
    */
   hydrate: () => Promise<void>;
@@ -144,7 +144,10 @@ export interface ConnectionState {
    * 失敗時は元のサーバーに留まる。再生中でも切り替える（キューは消える）ので、UI 側で確認すること。
    */
   switchServer: (id: string) => Promise<SwitchServerResult>;
-  /** 登録を削除する（トークンも消す）。アクティブなら切断状態になる（他へ自動では繋がない）。 */
+  /**
+   * 登録を削除する（トークンも消す）。アクティブなら切断状態になる（他へ自動では繋がない）。
+   * そのサーバーのダウンロードも消す（onServerRemoved → downloads）。
+   */
   removeServer: (id: string) => Promise<void>;
   /** 端末側の表示名を付ける（null/空文字で解除）。 */
   renameServer: (id: string, alias: string | null) => Promise<void>;
@@ -164,7 +167,8 @@ export interface ConnectionState {
   /**
    * アクティブが届かない（オフライン）とき、mDNS の代替 URL → 他の登録サーバーの順に疎通確認し、
    * 届いたものへ自動で切り替える。戻り値は接続が回復/切り替わったか。
-   * 再生中・明示切断中（activeServerId=null）・unauthorized のときは何もしない。
+   * キューがある（再生中・一時停止中）ときは別サーバーへは移らない（アクティブ自身の代替 URL への復帰だけ試す）。
+   * 明示切断中（activeServerId=null）・unauthorized のときは何もしない。
    */
   failover: () => Promise<boolean>;
   /**
@@ -210,18 +214,30 @@ export function serverIdOf(health: Pick<Health, "serverId"> | null | undefined):
   return isValidServerId(id) ? id : null;
 }
 
-/** baseUrl + token で疎通確認し、health を返す。失敗は例外。 */
-async function probe(baseUrl: string, token: string | null): Promise<Health> {
+/** baseUrl + token で疎通確認し、health を返す。失敗は例外。signal で途中で打ち切れる。 */
+async function probe(baseUrl: string, token: string | null, signal?: AbortSignal): Promise<Health> {
   const client = new ApiClient({ baseUrl, token });
   // タイムアウト付きで health を叩く（LAN 不通時に固まらないように）。
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onAbort);
+  }
   try {
     return await client.health(controller.signal);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
+
+/**
+ * 代替 URL が先に応答したとき、登録 URL の応答を待つ猶予（ms）。登録 URL が間に合えばそちらを優先する
+ * （登録 URL を不用意に書き換えない）。
+ */
+const PRIMARY_GRACE_MS = 300;
 
 /** 応答した serverId が登録エントリのサーバーと見なせるか。 */
 function sameServer(entryId: string, probedId: string | null): boolean {
@@ -250,6 +266,22 @@ interface PersistedRegistry {
   legacyServerId: string | null;
   /** 接続に失敗した入力の URL（トークンは pendingToken キー）。 */
   pendingBaseUrl: string | null;
+  /**
+   * 複数サーバー形式へ移行した時刻（epoch ms）。これより前に作られた serverId 無しのダウンロードだけを
+   * #92 以前の旧データとして採用する。無い（この項目を書く前の登録情報）なら区別しない。
+   */
+  migratedAt?: number;
+}
+
+/** 移行時刻（PersistedRegistry.migratedAt）。null は不明。 */
+let legacyCutoff: number | null = null;
+
+/**
+ * 複数サーバー形式へ移行した時刻（epoch ms。不明なら null）。downloads がこれより前に作られた
+ * serverId 無しの記録だけを旧データとして採用するのに使う。
+ */
+export function getLegacyCutoff(): number | null {
+  return legacyCutoff;
 }
 
 /** ストア外に持つ登録メタ（state に出さないもの）。 */
@@ -307,6 +339,7 @@ async function writeRegistry(
     lastServerId: m.lastServerId,
     legacyServerId,
     pendingBaseUrl: m.pendingBaseUrl,
+    ...(legacyCutoff != null ? { migratedAt: legacyCutoff } : {}),
   };
   await SecureStore.setItemAsync(SERVERS_STORE_KEYS.servers, JSON.stringify(body));
 }
@@ -345,6 +378,7 @@ function parseRegistry(raw: string): Omit<LoadedRegistry, "activeServerId" | "pe
       if (e) servers[e.id] = e;
     }
     const ref = (id: unknown) => (typeof id === "string" && servers[id] ? id : null);
+    legacyCutoff = typeof p.migratedAt === "number" && Number.isFinite(p.migratedAt) ? p.migratedAt : null;
     return {
       servers,
       legacyServerId: ref(p.legacyServerId),
@@ -370,6 +404,8 @@ async function migrateLegacy(): Promise<LoadedRegistry> {
     SecureStore.getItemAsync(LEGACY_KEY_LAST_URL),
     SecureStore.getItemAsync(LEGACY_KEY_LAST_TOKEN),
   ]);
+  // これ以降に作られる serverId 無しのダウンロードは旧データではない（servers JSON と一緒に保存される）。
+  legacyCutoff = Date.now();
   const empty: LoadedRegistry = {
     servers: {},
     activeServerId: null,
@@ -536,6 +572,35 @@ function notifyRemap(from: string, to: string): void {
   }
 }
 
+/**
+ * サーバーを登録から削除したときのリスナー。legacyOwner はそのサーバーが serverId 無しの旧データの
+ * 持ち主（legacyServerId）だったか。
+ */
+export type ServerRemovedListener = (id: string, legacyOwner: boolean) => void;
+
+const removedListeners = new Set<ServerRemovedListener>();
+
+/**
+ * サーバーの登録削除（removeServer / 一覧から消す disconnect）を購読する（戻り値で解除）。
+ * downloads がそのサーバーのダウンロードを消すのに使う。
+ */
+export function onServerRemoved(listener: ServerRemovedListener): () => void {
+  removedListeners.add(listener);
+  return () => {
+    removedListeners.delete(listener);
+  };
+}
+
+function notifyRemoved(id: string, legacyOwner: boolean): void {
+  for (const l of [...removedListeners]) {
+    try {
+      l(id, legacyOwner);
+    } catch (e) {
+      console.warn("[connection] server removed listener failed:", e);
+    }
+  }
+}
+
 /** アクティブになったサーバーを記録し、別サーバーならキューを消してリスナーへ通知する。 */
 function noteActive(id: string): void {
   if (id === dataOwnerId) return;
@@ -584,6 +649,7 @@ type ProbeOutcome =
 /** テスト用: ストアとモジュール内の状態を初期化する。 */
 export function resetConnection(): void {
   meta = { lastServerId: null, pendingBaseUrl: null };
+  legacyCutoff = null;
   tokenCache.clear();
   dataOwnerId = null;
   // リスナー（onActiveServerChange / onServerIdRemap）は呼び出し側が解除する。
@@ -658,30 +724,76 @@ export const useConnection = create<ConnectionState>((set, get) => {
     return urls.slice(0, MAX_ALT_URLS);
   };
 
-  /** 1 サーバーを登録 URL（＋ mDNS の代替 URL）で疎通確認する。代替より登録 URL を優先。 */
+  /**
+   * 1 サーバーを登録 URL（＋ mDNS の代替 URL）で並行して疎通確認する。このサーバーだと確かめられた
+   * 最初の応答で決め、残りは打ち切る（届かない URL のタイムアウトを待たない）。
+   * 代替 URL が先に応答しても、登録 URL が PRIMARY_GRACE_MS 以内に応答すれば登録 URL を優先する。
+   */
   const probeServer = async (entry: ServerEntry, withAlts: boolean): Promise<ProbeOutcome> => {
     const token = await readToken(entry.id);
     const urls = [entry.baseUrl, ...(withAlts ? altUrlsFor(entry) : [])];
-    const results = await Promise.all(
-      urls.map((url) =>
-        probe(url, token).then(
-          (health) => ({ url, health, error: null as unknown }),
-          (error: unknown) => ({ url, health: null as Health | null, error }),
-        ),
-      ),
-    );
-    for (const r of results) {
-      if (r.health && sameServer(entry.id, serverIdOf(r.health))) {
-        return { id: entry.id, ok: true, url: r.url, token, health: r.health };
-      }
-    }
-    const primary = results[0];
-    return {
-      id: entry.id,
-      ok: false,
-      error: primary.error,
-      mismatch: primary.health != null,
-    };
+    const controller = new AbortController();
+    return new Promise<ProbeOutcome>((resolve) => {
+      let done = false;
+      let pending = urls.length;
+      let primary: { health: Health | null; error: unknown } | null = null;
+      let altWin: { url: string; health: Health } | null = null;
+      let grace: ReturnType<typeof setTimeout> | null = null;
+      const finish = (o: ProbeOutcome) => {
+        if (done) return;
+        done = true;
+        if (grace) clearTimeout(grace);
+        controller.abort();
+        resolve(o);
+      };
+      const ok = (url: string, health: Health): ProbeOutcome => ({ id: entry.id, ok: true, url, token, health });
+      const settleAll = () => {
+        if (altWin) {
+          finish(ok(altWin.url, altWin.health));
+          return;
+        }
+        finish({
+          id: entry.id,
+          ok: false,
+          error: primary?.error ?? null,
+          mismatch: primary?.health != null,
+        });
+      };
+      urls.forEach((url, i) => {
+        probe(url, token, controller.signal)
+          .then(
+            (health) => ({ health: health as Health | null, error: null as unknown }),
+            (error: unknown) => ({ health: null as Health | null, error }),
+          )
+          .then((r) => {
+            if (done) return;
+            const matched = r.health != null && sameServer(entry.id, serverIdOf(r.health));
+            if (i === 0) {
+              primary = r;
+              if (matched && r.health) {
+                finish(ok(url, r.health));
+                return;
+              }
+              // 登録 URL が外れた。先に応答していた代替 URL があればそれで決める。
+              if (altWin) {
+                finish(ok(altWin.url, altWin.health));
+                return;
+              }
+            } else if (matched && r.health && !altWin) {
+              // 登録 URL が既に外れていれば待たない。
+              if (primary) {
+                finish(ok(url, r.health));
+                return;
+              }
+              altWin = { url, health: r.health };
+              const win = altWin;
+              grace = setTimeout(() => finish(ok(win.url, win.health)), PRIMARY_GRACE_MS);
+            }
+            pending -= 1;
+            if (pending === 0) settleAll();
+          });
+      });
+    });
   };
 
   /**
@@ -756,7 +868,29 @@ export const useConnection = create<ConnectionState>((set, get) => {
     noteActive(targetId);
   };
 
-  const isPlaying = () => usePlayer.getState().isPlaying;
+  /**
+   * 自動で別サーバーへ移ってはいけないか（再生中、または一時停止中でもキューがある）。
+   * 移るとキューが消えるので、手動切替の確認（confirmQueueLoss）と同じく自動では移らない。
+   */
+  const holdsQueue = () => {
+    const p = usePlayer.getState();
+    return p.isPlaying || p.queue.length > 0;
+  };
+
+  /**
+   * hydrate が後発の利用者操作に追い越されたときの後始末。アクティブがまだ同じで hydrate が立てた
+   * "connecting" のまま残っていれば（後発の操作が失敗した・アクティブ以外を消しただけ等）、
+   * hydrate 自身のアクティブの確認結果で状態を戻す（"connecting" のまま止まって監視も止まるのを防ぐ）。
+   */
+  const settleSupersededHydrate = async (active: ServerEntry, res: ProbeOutcome | null) => {
+    const cur = get();
+    if (cur.activeServerId !== active.id || cur.status !== "connecting" || cur.baseUrl !== active.baseUrl) return;
+    if (res?.ok) {
+      await commit({ baseUrl: res.url, token: res.token, health: res.health, fromId: active.id });
+      return;
+    }
+    set(res ? outcomeFailState(res) : { status: "idle" as const });
+  };
 
   /** 届いたサーバーの中から自動選択の対象を選ぶ（unauthorized・別サーバー応答は ok にならない）。 */
   const pickReachable = (outcomes: ProbeOutcome[], exclude: string | null) => {
@@ -789,6 +923,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
 
     hydrate: async () => {
       const gen = ++opGen;
+      let activeEntry: ServerEntry | null = null;
       try {
         const reg = await loadRegistry();
         if (gen !== opGen) return;
@@ -816,6 +951,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
 
         const token = await readToken(active.id);
         if (gen !== opGen) return;
+        activeEntry = active;
         set({ baseUrl: active.baseUrl, token, status: "connecting", error: null, errorKind: null });
         // 他の登録サーバーも並行して確かめておく（アクティブが届かないときの自動切替を待たせない）。
         const others = Object.values(reg.servers).filter((e) => e.id !== active.id);
@@ -824,7 +960,10 @@ export const useConnection = create<ConnectionState>((set, get) => {
             ? Promise.all(others.map((e) => probeServer(e, true))).catch((): ProbeOutcome[] => [])
             : null;
         const res = await probeServer(active, true);
-        if (gen !== opGen) return;
+        if (gen !== opGen) {
+          await settleSupersededHydrate(active, res);
+          return;
+        }
         if (res.ok) {
           await commit({ baseUrl: res.url, token: res.token, health: res.health, fromId: active.id });
           set({ hydrated: true });
@@ -835,9 +974,13 @@ export const useConnection = create<ConnectionState>((set, get) => {
           set({ ...failState(res.error), hydrated: true });
           return;
         }
-        const best = otherProbes && !isPlaying() ? pickReachable(await otherProbes, active.id) : null;
-        if (gen !== opGen) return;
-        if (best && !isPlaying()) {
+        // キューがある（再生中・一時停止中）ときは別サーバーへ自動で移らない（failover と同じ）。
+        const best = otherProbes && !holdsQueue() ? pickReachable(await otherProbes, active.id) : null;
+        if (gen !== opGen) {
+          await settleSupersededHydrate(active, res);
+          return;
+        }
+        if (best && !holdsQueue()) {
           await commit({ baseUrl: best.url, token: best.token, health: best.health, fromId: best.id });
           set({ hydrated: true });
           return;
@@ -847,7 +990,11 @@ export const useConnection = create<ConnectionState>((set, get) => {
       } catch (e) {
         // SecureStore 自体の失敗（web 等）でも起動を止めない。
         console.warn("[connection] hydrate failed:", e);
-        if (gen === opGen && get().status === "connecting") set({ status: "idle" });
+        const cur = get();
+        const mine =
+          gen === opGen ||
+          (activeEntry != null && cur.activeServerId === activeEntry.id && cur.baseUrl === activeEntry.baseUrl);
+        if (mine && cur.status === "connecting") set({ status: "idle" });
       } finally {
         if (!get().hydrated) set({ hydrated: true });
       }
@@ -961,10 +1108,13 @@ export const useConnection = create<ConnectionState>((set, get) => {
       const wasActive = cur.activeServerId === id;
       if (meta.lastServerId === id) meta = { ...meta, lastServerId: null };
       // 旧ダウンロードの採用先が消えたら、最初に serverId が分かったサーバーへ採用させる（ネイティブと同じ）。
-      const legacyServerId = cur.legacyServerId === id ? null : cur.legacyServerId;
+      const legacyOwner = cur.legacyServerId === id;
+      const legacyServerId = legacyOwner ? null : cur.legacyServerId;
       if (wasActive) await writeActive(null);
       await persist(servers, legacyServerId);
       await deleteToken(id);
+      // そのサーバーのダウンロード等を消す（downloads が購読）。
+      notifyRemoved(id, legacyOwner);
       if (wasActive) {
         // 別サーバーへ自動では繋がない: 削除は「このサーバーをやめる」操作で、勝手に別サーバーへ繋ぐと
         // キューが消える・意図しないライブラリが出るため。接続先は一覧から選んでもらう。
@@ -991,7 +1141,9 @@ export const useConnection = create<ConnectionState>((set, get) => {
     renameServer: async (id, alias) => {
       const cur = get().servers[id];
       if (!cur) return;
-      const next = alias?.trim() ? alias.trim() : null;
+      // サーバー名と同じ（変更なしで保存した）なら別名にしない（サーバー側の名前変更に追従させる）。
+      const trimmed = alias?.trim() ?? "";
+      const next = trimmed !== "" && trimmed !== cur.name ? trimmed : null;
       if (next === cur.alias) return;
       const servers = { ...get().servers, [id]: { ...cur, alias: next } };
       set({ servers });
@@ -1007,8 +1159,11 @@ export const useConnection = create<ConnectionState>((set, get) => {
       const keepToken = keepUrl && !!opts?.keepToken && !!cur.token;
       const servers = { ...cur.servers };
       let legacyServerId = cur.legacyServerId;
+      let removedId: string | null = null;
+      const legacyOwner = id != null && cur.legacyServerId === id;
       if (entry && id) {
         if (!keepUrl) {
+          removedId = id;
           // 既定: 一覧からもトークンごと消す（従来の「接続先を破棄」）。
           delete servers[id];
           if (legacyServerId === id) legacyServerId = null;
@@ -1048,6 +1203,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
         lastOkAt: null,
         switchingTo: null,
       });
+      if (removedId) notifyRemoved(removedId, legacyOwner);
     },
 
     recheck: (opts) => {
@@ -1123,24 +1279,19 @@ export const useConnection = create<ConnectionState>((set, get) => {
         const s = get();
         const activeId = s.activeServerId;
         if (!s.hydrated || !activeId || !selectIsOffline(s) || s.switchingTo != null) return false;
-        // 再生中は切り替えない（キューの trackId が別サーバーのものになる）。
-        if (isPlaying()) return false;
+        // キューがある（再生中・一時停止中）ときは別サーバーへは移らない（キューが消える。手動切替の確認と同じ）。
+        // アクティブ自身（mDNS の代替 URL）への復帰は同じサーバーなので試す。
+        const keepQueue = holdsQueue();
         const gen = opGen;
-        const entries = Object.values(s.servers);
+        const entries = Object.values(s.servers).filter((e) => !keepQueue || e.id === activeId);
         const outcomes = await Promise.all(entries.map((e) => probeServer(e, true)));
         const cur = get();
-        if (
-          gen !== opGen ||
-          cur.activeServerId !== activeId ||
-          !selectIsOffline(cur) ||
-          cur.switchingTo != null ||
-          isPlaying()
-        ) {
+        if (gen !== opGen || cur.activeServerId !== activeId || !selectIsOffline(cur) || cur.switchingTo != null) {
           return false;
         }
         // アクティブが（mDNS の代替 URL などで）届いたならそのまま復帰する。
         const self = outcomes.find((o) => o.id === activeId);
-        const target = self?.ok ? self : pickReachable(outcomes, activeId);
+        const target = self?.ok ? self : holdsQueue() ? null : pickReachable(outcomes, activeId);
         if (!target || !target.ok) return false;
         await commit({ baseUrl: target.url, token: target.token, health: target.health, fromId: target.id });
         return true;

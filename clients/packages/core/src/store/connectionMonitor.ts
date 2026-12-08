@@ -3,7 +3,7 @@
 // - 前面かつ接続中は一定間隔で軽い health 確認（死活監視）。届かなくなったらオフラインへ。
 // - 届かない（オフライン）間は一定間隔で再試行し、戻ったら自動で "connected" に復帰する。
 // - 前面復帰時・オフライン再試行時にアクティブへ届かなければ、他の登録サーバーへの自動切替（failover）を試す
-//   （再生中は切り替えない。判定は useConnection.failover 側）。
+//   （キューがあるときは別サーバーへ移らない。判定は useConnection.failover 側）。
 // 実際の遷移ロジックは useConnection.recheck / reportError にある。
 
 import { useEffect } from "react";

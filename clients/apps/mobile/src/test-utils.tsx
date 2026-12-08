@@ -98,5 +98,5 @@ export function resetTestState(): void {
     token: null,
     error: null,
   });
-  useDownloads.setState({ entries: {}, downloading: {}, playlists: {} });
+  useDownloads.setState({ entries: {}, downloading: {}, playlists: {}, otherServers: { count: 0, bytes: 0 } });
 }

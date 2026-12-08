@@ -6,9 +6,15 @@ import * as SecureStore from "expo-secure-store";
 
 import {
   getDataOwnerId,
+  getLegacyCutoff,
   matchDiscovered,
   onActiveServerChange,
   onServerIdRemap,
+  onServerRemoved,
+  pairingCandidates,
+  registeredIdFor,
+  serverNeedsPairing,
+  useDownloads,
   resetConnection,
   serverTokenKey,
   SERVERS_STORE_KEYS,
@@ -48,8 +54,12 @@ interface FakeServer {
   token?: string;
 }
 let net: Record<string, FakeServer>;
+/** origin → 応答を止めておく Promise（gate() で作り、release で解く）。 */
+let gates: Record<string, Promise<void>>;
 const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
   const u = new URL(url);
+  const g = gates[u.origin];
+  if (g) await g;
   const srv = net[u.origin];
   if (!srv) throw new TypeError("Network request failed");
   const sent = (init?.headers as Record<string, string> | undefined)?.["X-API-Token"] ?? null;
@@ -93,11 +103,34 @@ function seedTwoServers(opts: { active?: string | null; homeLast?: number; porta
   installFakeSecureStore(store);
 }
 
+/** その origin への応答を止める。戻り値で解く（解いた時点の net で応答する）。 */
+function gate(origin: string): () => void {
+  let open: () => void = () => undefined;
+  gates[origin] = new Promise<void>((r) => (open = r));
+  return () => {
+    delete gates[origin];
+    open();
+  };
+}
+
+/** 条件が満たされるまで待つ（タイマー・マイクロタスクを回す）。 */
+async function until(cond: () => boolean, label = "condition"): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+const HOME_URL = "http://10.0.0.1:8787";
+const PORTABLE_URL = "http://10.0.0.2:8787";
+
 beforeEach(() => {
   jest.clearAllMocks();
   resetTestState();
   resetConnection();
   net = {};
+  gates = {};
   fetchMock.mockClear();
   global.fetch = fetchMock as unknown as typeof fetch;
   installFakeSecureStore();
@@ -649,5 +682,387 @@ describe("データの持ち主と id 付け替え", () => {
     expect(change).not.toHaveBeenCalled();
     off1();
     off2();
+  });
+});
+
+describe("競合: 後から始まった操作を優先する", () => {
+  function bothReachable() {
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+  }
+
+  it("switchServer: 確認中に切断されたら結果を捨てる（切り替えない）", async () => {
+    seedTwoServers();
+    bothReachable();
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+
+    const release = gate(PORTABLE_URL);
+    const p = useConnection.getState().switchServer(PORTABLE);
+    await until(() => fetchMock.mock.calls.some((c) => String(c[0]).startsWith(PORTABLE_URL)), "portable probe");
+    await useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    release();
+    await expect(p).resolves.toMatchObject({ ok: false, error: "別の操作で中断しました" });
+    const st = useConnection.getState();
+    expect(st.activeServerId).toBeNull();
+    expect(st.status).toBe("idle");
+    expect(st.switchingTo).toBeNull();
+  });
+
+  it("addServer: 確認中に別サーバーへ切り替えたら登録も切替もしない", async () => {
+    seedTwoServers();
+    bothReachable();
+    await useConnection.getState().hydrate();
+    const NEW_URL = "http://10.0.0.9:8787";
+    net[NEW_URL] = { serverId: "CCCCCCCCCCCCCCCC", token: "new-tok" };
+
+    const release = gate(NEW_URL);
+    const p = useConnection.getState().addServer(NEW_URL, "new-tok");
+    await until(() => fetchMock.mock.calls.some((c) => String(c[0]).startsWith(NEW_URL)), "new probe");
+    await expect(useConnection.getState().switchServer(PORTABLE)).resolves.toEqual({ ok: true });
+    release();
+    await expect(p).resolves.toMatchObject({ ok: false, error: "別の操作で中断しました" });
+    const st = useConnection.getState();
+    expect(st.activeServerId).toBe(PORTABLE);
+    expect(st.servers.CCCCCCCCCCCCCCCC).toBeUndefined();
+    expect(kv.get(serverTokenKey("CCCCCCCCCCCCCCCC"))).toBeUndefined();
+  });
+
+  it("recheck: 確認中に別サーバーへ切り替えたら古い結果を書き込まない", async () => {
+    seedTwoServers();
+    bothReachable();
+    await useConnection.getState().hydrate();
+
+    const release = gate(HOME_URL);
+    const p = useConnection.getState().recheck();
+    await until(() => !!gates[HOME_URL] && fetchMock.mock.calls.length > 0, "recheck probe");
+    await expect(useConnection.getState().switchServer(PORTABLE)).resolves.toEqual({ ok: true });
+    release();
+    await expect(p).resolves.toBe(false);
+    const st = useConnection.getState();
+    expect(st.activeServerId).toBe(PORTABLE);
+    expect(st.serverId).toBe(PORTABLE);
+    expect(st.baseUrl).toBe(PORTABLE_URL);
+    expect(st.status).toBe("connected");
+  });
+
+  it("failover: 切替中（switchingTo）なら何もしない", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate(); // 全滅 → オフライン
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    useConnection.setState({ switchingTo: PORTABLE });
+    fetchMock.mockClear();
+    await expect(useConnection.getState().failover()).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+  });
+
+  it("failover: 確認中に手動の切替が始まったら自動では切り替えない", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    const release = gate(PORTABLE_URL);
+    const p = useConnection.getState().failover();
+    await until(() => fetchMock.mock.calls.some((c) => String(c[0]).startsWith(PORTABLE_URL)), "failover probe");
+    useConnection.setState({ switchingTo: PORTABLE });
+    release();
+    await expect(p).resolves.toBe(false);
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+  });
+
+  it("failover: 確認中にキューができたら別サーバーへは移らない", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    const release = gate(PORTABLE_URL);
+    const p = useConnection.getState().failover();
+    await until(() => fetchMock.mock.calls.some((c) => String(c[0]).startsWith(PORTABLE_URL)), "failover probe");
+    usePlayer.setState({ queue: [makeTrack(1) as Track] });
+    release();
+    await expect(p).resolves.toBe(false);
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+    expect(usePlayer.getState().queue).toHaveLength(1);
+  });
+});
+
+describe("hydrate が利用者の操作に追い越されても connecting のまま残らない", () => {
+  it("確認中に別サーバーへの切替が失敗しても、アクティブの確認結果で接続済みになる", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    const release = gate(HOME_URL);
+    const p = useConnection.getState().hydrate();
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    // PORTABLE は不達 → 切替は失敗して元に留まる。
+    await expect(useConnection.getState().switchServer(PORTABLE)).resolves.toMatchObject({ ok: false });
+    release();
+    await p;
+    const st = useConnection.getState();
+    expect(st.status).toBe("connected");
+    expect(st.activeServerId).toBe(HOME);
+    expect(st.client).not.toBeNull();
+    expect(st.hydrated).toBe(true);
+  });
+
+  it("確認中にアクティブ以外を削除し、アクティブが届かなければオフライン（error）になる", async () => {
+    seedTwoServers();
+    const release = gate(HOME_URL);
+    const p = useConnection.getState().hydrate();
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    await useConnection.getState().removeServer(PORTABLE);
+    release(); // HOME は不達
+    await p;
+    const st = useConnection.getState();
+    expect(st.status).toBe("error");
+    expect(st.errorKind).toBe("network");
+    expect(st.activeServerId).toBe(HOME);
+    expect(st.hydrated).toBe(true);
+  });
+
+  it("確認中にアクティブを削除したら、hydrate の結果で戻さない", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    const release = gate(HOME_URL);
+    const p = useConnection.getState().hydrate();
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    await useConnection.getState().removeServer(HOME);
+    release();
+    await p;
+    const st = useConnection.getState();
+    expect(st.activeServerId).toBeNull();
+    expect(st.status).toBe("idle");
+    expect(st.servers[HOME]).toBeUndefined();
+  });
+});
+
+describe("probeServer は最初に確かめられた応答で決める", () => {
+  it("登録 URL が応答しなくても、mDNS の代替 URL が答えたら待たずに切り替える", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net["http://10.0.0.7:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL); // 登録 URL は応答しないまま
+    try {
+      await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+      expect(useConnection.getState().baseUrl).toBe("http://10.0.0.7:8787");
+    } finally {
+      release();
+    }
+  });
+
+  it("登録 URL が猶予内に答えれば登録 URL を優先する", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net["http://10.0.0.7:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL);
+    setTimeout(release, 50);
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+    expect(useConnection.getState().baseUrl).toBe(HOME_URL);
+  });
+
+  it("serverId を返さない応答は、本物の id で登録したサーバーとはみなさない", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { token: "home-tok" };
+    await useConnection.getState().hydrate();
+    const st = useConnection.getState();
+    expect(st.status).toBe("error");
+    expect(st.client).toBeNull();
+  });
+});
+
+describe("キューがあるときは自動で別サーバーへ移らない", () => {
+  it("一時停止中（キューあり）の failover は別サーバーへ移らない", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    usePlayer.setState({ isPlaying: false, queue: [makeTrack(1) as Track] });
+    await expect(useConnection.getState().failover()).resolves.toBe(false);
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+    expect(usePlayer.getState().queue).toHaveLength(1);
+  });
+
+  it("一時停止中（キューあり）は起動時の自動選択もしない", async () => {
+    seedTwoServers();
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    usePlayer.setState({ isPlaying: false, queue: [makeTrack(1) as Track] });
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+    expect(useConnection.getState().status).toBe("error");
+  });
+
+  it("キューがあってもアクティブ自身の代替 URL へは復帰する（キューは残る）", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    usePlayer.setState({ isPlaying: true, queue: [makeTrack(1) as Track] });
+    net["http://10.0.0.9:8787"] = { serverId: HOME, token: "home-tok" };
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    useConnection.setState({ discovered: [{ baseUrl: "http://10.0.0.9:8787", serverId: HOME, serverName: null, name: null }] });
+    await expect(useConnection.getState().failover()).resolves.toBe(true);
+    const st = useConnection.getState();
+    expect(st.activeServerId).toBe(HOME);
+    expect(st.baseUrl).toBe("http://10.0.0.9:8787");
+    expect(usePlayer.getState().queue).toHaveLength(1);
+  });
+
+  it("mDNS の発見で（オフライン中なら）自動で failover する", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    net["http://10.0.0.9:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.9", port: 8787, serverId: HOME }]);
+    await until(() => useConnection.getState().status === "connected", "connected");
+    expect(useConnection.getState().baseUrl).toBe("http://10.0.0.9:8787");
+  });
+
+  it("未登録の serverId を出す候補にはトークンを送らない", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    net["http://10.0.0.8:8787"] = { serverId: "EEEEEEEEEEEEEEEE", token: "home-tok" };
+    fetchMock.mockClear();
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.8", port: 8787, serverId: "EEEEEEEEEEEEEEEE" }]);
+    await useConnection.getState().failover();
+    const called = fetchMock.mock.calls.map((c) => new URL(c[0] as string).origin);
+    expect(called).not.toContain("http://10.0.0.8:8787");
+  });
+});
+
+describe("名前の変更", () => {
+  it("サーバー名と同じ（変更なしで保存）なら別名にせず、既存の別名も外す", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok", name: "Studio" };
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().servers[HOME].name).toBe("Studio");
+    await useConnection.getState().renameServer(HOME, "Studio");
+    expect(useConnection.getState().servers[HOME].alias).toBeNull();
+    await useConnection.getState().renameServer(HOME, "リビング");
+    expect(useConnection.getState().servers[HOME].alias).toBe("リビング");
+    await useConnection.getState().renameServer(HOME, " Studio ");
+    expect(useConnection.getState().servers[HOME].alias).toBeNull();
+    expect(registry().servers.find((e) => e.id === HOME)?.alias).toBeNull();
+  });
+});
+
+describe("登録の削除の通知", () => {
+  it("removeServer は onServerRemoved に通知し、移行元なら legacyServerId を外す", async () => {
+    seedTwoServers();
+    const reg = registry();
+    kv.set(SERVERS_STORE_KEYS.servers, JSON.stringify({ ...reg, legacyServerId: PORTABLE }));
+    await useConnection.getState().hydrate();
+    const removed = jest.fn();
+    const off = onServerRemoved(removed);
+    await useConnection.getState().removeServer(PORTABLE);
+    expect(removed).toHaveBeenCalledWith(PORTABLE, true);
+    expect(useConnection.getState().legacyServerId).toBeNull();
+    expect(registry().legacyServerId).toBeNull();
+    await useConnection.getState().removeServer(HOME);
+    expect(removed).toHaveBeenLastCalledWith(HOME, false);
+    off();
+  });
+
+  it("一覧から消す disconnect は通知し、一覧に残す disconnect は通知しない", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    const removed = jest.fn();
+    const off = onServerRemoved(removed);
+    await useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    expect(removed).not.toHaveBeenCalled();
+    await useConnection.getState().switchServer(HOME);
+    await useConnection.getState().disconnect();
+    expect(removed).toHaveBeenCalledWith(HOME, false);
+    off();
+  });
+});
+
+describe("移行時刻（旧ダウンロードの判定用）", () => {
+  it("旧形式から移行したら移行時刻を保存し、再起動後も読み戻す", async () => {
+    installFakeSecureStore({ "crateforge.baseUrl": HOME_URL, "crateforge.token": "tok" });
+    await useConnection.getState().hydrate();
+    const cutoff = getLegacyCutoff();
+    expect(typeof cutoff).toBe("number");
+    expect(JSON.parse(kv.get(SERVERS_STORE_KEYS.servers) ?? "{}").migratedAt).toBe(cutoff);
+    const saved = new Map(kv);
+    resetConnection();
+    installFakeSecureStore(Object.fromEntries(saved));
+    await useConnection.getState().hydrate();
+    expect(getLegacyCutoff()).toBe(cutoff);
+  });
+
+  it("移行時刻の無い登録情報では区別しない（null）", async () => {
+    seedTwoServers();
+    await useConnection.getState().hydrate();
+    expect(getLegacyCutoff()).toBeNull();
+  });
+});
+
+describe("合成 id のダウンロードの付け替え", () => {
+  it("合成 id で記録したダウンロードは、本物の serverId が分かったらその id に付け替える", async () => {
+    installFakeSecureStore({ "crateforge.baseUrl": HOME_URL, "crateforge.token": "tok" });
+    const synth = syntheticServerId(HOME_URL);
+    await useConnection.getState().hydrate(); // オフライン: 合成 id のまま
+    useDownloads.setState({
+      entries: {
+        5: {
+          trackId: 5,
+          track: makeTrack(5) as Track,
+          localUri: `file:///mock/document/downloads/${synth}/5.aac`,
+          quality: "aac192",
+          bytes: 1,
+          createdAt: Date.now(),
+          serverId: synth,
+        },
+      },
+    });
+    net[HOME_URL] = { serverId: HOME, token: "tok" };
+    await expect(useConnection.getState().recheck()).resolves.toBe(true);
+    expect(useDownloads.getState().entries[5]?.serverId).toBe(HOME);
+  });
+});
+
+describe("ペアリングし直しの候補（近くのサーバー）", () => {
+  const servers = {
+    [HOME]: entry(HOME, HOME_URL),
+    [PORTABLE]: entry(PORTABLE, PORTABLE_URL, { hasToken: false }),
+  };
+  const found: DiscoveredCandidate[] = [
+    { baseUrl: "http://10.0.0.5:8787", serverId: HOME, serverName: null, name: null },
+    { baseUrl: PORTABLE_URL, serverId: null, serverName: null, name: null },
+    { baseUrl: "http://10.0.0.9:8787", serverId: "CCCCCCCCCCCCCCCC", serverName: null, name: null },
+  ];
+
+  it("registeredIdFor は matchDiscovered と同じ規則で登録 id を返す", () => {
+    expect(registeredIdFor(servers, found[0])).toBe(HOME);
+    expect(registeredIdFor(servers, found[1])).toBe(PORTABLE);
+    expect(registeredIdFor(servers, found[2])).toBeNull();
+  });
+
+  it("未登録に加え、指定した登録済みサーバーも registeredId 付きで出す", () => {
+    expect(pairingCandidates(servers, found, () => false).map((c) => c.registeredId)).toEqual([null]);
+    const all = pairingCandidates(servers, found, () => true);
+    expect(all.map((c) => c.registeredId)).toEqual([HOME, PORTABLE, null]);
+  });
+
+  it("serverNeedsPairing: トークン無し、またはアクティブが 401", () => {
+    const conn = { activeServerId: HOME, status: "connected", errorKind: null };
+    expect(serverNeedsPairing(servers[HOME], conn)).toBe(false);
+    expect(serverNeedsPairing(servers[PORTABLE], conn)).toBe(true);
+    expect(serverNeedsPairing(servers[HOME], { ...conn, status: "error", errorKind: "unauthorized" })).toBe(true);
+    expect(serverNeedsPairing(servers[HOME], { ...conn, status: "error", errorKind: "network" })).toBe(false);
+  });
+
+  it("登録済みサーバーをペアリングし直す（connect）と同じエントリのトークンを更新する（重複登録しない）", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "rotated" };
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().errorKind).toBe("unauthorized");
+    // 近くのサーバーから選んでペアリング → 承認で受け取ったトークンで connect。
+    await expect(useConnection.getState().connect(HOME_URL, "rotated")).resolves.toBe(true);
+    const st = useConnection.getState();
+    expect(Object.keys(st.servers).sort()).toEqual([HOME, PORTABLE].sort());
+    expect(st.activeServerId).toBe(HOME);
+    expect(kv.get(serverTokenKey(HOME))).toBe("rotated");
+    expect(kv.get(serverTokenKey(PORTABLE))).toBe("portable-tok");
   });
 });
