@@ -402,26 +402,27 @@ function currentServerId(): string | undefined {
 /**
  * 音源とアルバムアートを取得し、記録用のエントリを作る（state/永続化には触れない）。
  * downloadTrack と redownloadTrack の共通部分。失敗は例外。
+ * 保存先は「書き込み中」として数えたまま返す。呼び出し側は記録または破棄と同じ同期処理の中で
+ * release() する（アート取得〜記録の間に、古い DL の後始末が同じパスのファイルを消さないように）。
  */
 async function fetchTrackFiles(
   client: ApiClient,
   track: Track,
   quality: DownloadQuality,
   serverId: string | undefined,
-): Promise<DownloadEntry> {
+): Promise<{ entry: DownloadEntry; release: () => void }> {
   ensureDir();
   const url = client.downloadUrl(track.trackId, quality);
   const ext = extFor(track, quality);
   // serverId が分かるサーバーはサブディレクトリへ（別サーバーの同じ trackId と衝突させない）。
   const dest = new File(serverId ? ensureServerDir(serverId) : downloadsDir(), `${track.trackId}.${ext}`);
-  inflightDests.set(dest.uri, (inflightDests.get(dest.uri) ?? 0) + 1);
+  const release = holdDest(dest.uri);
   let f: File;
   try {
     f = await File.downloadFileAsync(url, dest, { idempotent: true });
-  } finally {
-    const n = (inflightDests.get(dest.uri) ?? 1) - 1;
-    if (n > 0) inflightDests.set(dest.uri, n);
-    else inflightDests.delete(dest.uri);
+  } catch (e) {
+    release();
+    throw e;
   }
 
   // アルバムアートをサムネとして保存（失敗しても音源DLは成功扱い）。
@@ -454,7 +455,20 @@ async function fetchTrackFiles(
     artworkUri,
   };
   if (serverId) entry.serverId = serverId;
-  return entry;
+  return { entry, release };
+}
+
+/** 保存先を「書き込み中」として数える。戻り値で外す（何度呼んでも 1 回だけ外す）。 */
+function holdDest(uri: string): () => void {
+  inflightDests.set(uri, (inflightDests.get(uri) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const n = (inflightDests.get(uri) ?? 1) - 1;
+    if (n > 0) inflightDests.set(uri, n);
+    else inflightDests.delete(uri);
+  };
 }
 
 /**
@@ -594,8 +608,10 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       return { downloading: { ...s.downloading, [track.trackId]: true }, failed };
     });
     try {
-      const entry = await fetchTrackFiles(client, track, quality, serverId);
+      const { entry, release } = await fetchTrackFiles(client, track, quality, serverId);
       set((s) => {
+        // 記録・破棄と同じ同期処理の中で外す（この間に他の DL の後始末が割り込まない）。
+        release();
         const downloading = { ...s.downloading };
         delete downloading[track.trackId];
         if (discardIfServerRemoved(entry, epoch, s.entries)) return { downloading };
@@ -646,7 +662,9 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       const serverId = old.serverId ?? currentServerId();
       const epoch = removalEpoch(serverId);
       if (old.serverId && old.serverId !== currentServerId()) throw new Error("server changed");
-      const entry = await fetchTrackFiles(client, old.track, quality, serverId);
+      const { entry, release } = await fetchTrackFiles(client, old.track, quality, serverId);
+      // 以降の破棄・記録は await を挟まない同期処理なので、ここで外しても割り込まれない。
+      release();
       if (discardIfServerRemoved(entry, epoch, get().entries)) throw new Error("server removed");
       if (gen !== scopeGen) {
         // 切替後も旧記録は退避側に残る。別のパスに書いた新ファイルはどこからも参照されないので消す

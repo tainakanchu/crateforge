@@ -728,6 +728,47 @@ describe("削除したサーバーのダウンロード", () => {
     expect(deleted.slice(before)).not.toContain(dest);
   });
 
+  it("新しい DL がアルバムアートを取得中（音源は書き終えた）でも、古い DL はそのファイルを消さない", async () => {
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    let finishOld: () => void = () => undefined;
+    downloadFileAsync.mockImplementationOnce(
+      (_url: string, dest: { uri: string }) =>
+        new Promise((resolve) => {
+          finishOld = () => resolve({ uri: dest.uri, size: 1, exists: true });
+        }),
+    );
+    const old = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    await until(() => audioCalls().length === 1, "old download");
+    await useConnection.getState().removeServer(HOME);
+    activate(HOME);
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    // 新しい DL: 音源はすぐ書き終え、アルバムアートの取得で止める。
+    downloadFileAsync.mockImplementationOnce(async (_url: string, dest: { uri: string }) => ({
+      uri: dest.uri,
+      size: 1,
+      exists: true,
+    }));
+    let finishArt: () => void = () => undefined;
+    downloadFileAsync.mockImplementationOnce(
+      (_url: string, dest: { uri: string }) =>
+        new Promise((resolve) => {
+          finishArt = () => resolve({ uri: dest.uri, size: 1, exists: true });
+        }),
+    );
+    const fresh = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    const artCalls = () => downloadFileAsync.mock.calls.filter((c) => String(c[0]).includes("/artwork")).length;
+    await until(() => artCalls() === 1, "new artwork");
+    const dest = String((audioCalls()[1][1] as { uri: string }).uri);
+    const before = deleted.length;
+    finishOld();
+    await old;
+    expect(deleted.slice(before)).not.toContain(dest);
+    finishArt();
+    await fresh;
+    expect(useDownloads.getState().entries[7]?.localUri).toBe(dest);
+    expect(deleted.slice(before)).not.toContain(dest);
+  });
+
   it("移行元サーバーを削除したら、未採用の旧データ（serverId 無し）も消す", async () => {
     const synth = "url-0badc0de";
     // 移行元（合成 id）がまだ繋がっていない間は採用されない。
