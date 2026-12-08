@@ -36,7 +36,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::usb_export::wire::{self, Envelope, ErrorLine, VersionInfo};
 
 /// crateforge が取得・想定する rbx-cli のバージョン。
-pub const RBX_CLI_VERSION: &str = "0.2.0";
+pub const RBX_CLI_VERSION: &str = "0.3.0";
 
 /// rbx-cli の GitHub Release のダウンロード元。
 const RELEASE_BASE: &str = "https://github.com/tainakanchu/rbx-cli/releases/download";
@@ -52,20 +52,24 @@ pub const OVERRIDE_STATE_KEY: &str = "rbx_cli_path";
 /// 該当アセットが無い場合に限り `SHA256SUMS` にフォールバックする (転送破損の検知が主)。
 pub const PINNED_SHA256: &[(&str, &str)] = &[
     (
-        "rbx-cli-0.2.0-aarch64-apple-darwin.tar.gz",
-        "043366c1e64bdd9ebb6ba3a56463be02dab0e87b7eb98ab1ae81ffa94658da65",
+        "rbx-cli-0.3.0-aarch64-apple-darwin.tar.gz",
+        "9a4b0c77e33920dcbac5172752bca94fb547f30b12443f9f2104872b791afdd5",
     ),
     (
-        "rbx-cli-0.2.0-x86_64-apple-darwin.tar.gz",
-        "9209fbf13ab3d055ae28fded6a5ee7538c0012e192061ed0e3942a19748da97a",
+        "rbx-cli-0.3.0-x86_64-apple-darwin.tar.gz",
+        "58686ea0f93fba4e7ffb6ec7220fd91dcf58936118ac5d44feae090d5e425ca8",
     ),
     (
-        "rbx-cli-0.2.0-x86_64-pc-windows-msvc.zip",
-        "79398fedc409f79345a12ed18c9e98243a56db46bcbe44bed85f359284107df9",
+        "rbx-cli-0.3.0-aarch64-pc-windows-msvc.zip",
+        "39e473f7c52bc4277600f755332025301e591fa9b69a5250f57dc203a27da560",
     ),
     (
-        "rbx-cli-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
-        "990721bde4524df2d2486e805037416c8e210b4cd8ace934b9a82e974597fb5c",
+        "rbx-cli-0.3.0-x86_64-pc-windows-msvc.zip",
+        "19baf9168df0c77251e3ad5d4d4dacc334724b9d0d8bdcaf03dbb8b15ee6705d",
+    ),
+    (
+        "rbx-cli-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+        "b102c9a9ad6100c7312f7a81c0deadc0ecc40cbd5de24028294982cd394e0c56",
     ),
 ];
 
@@ -74,6 +78,7 @@ pub const PINNED_SHA256: &[(&str, &str)] = &[
 const RELEASE_TARGETS: &[&str] = &[
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
+    "aarch64-pc-windows-msvc",
     "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
 ];
@@ -119,6 +124,8 @@ pub fn target_triple() -> Option<&'static str> {
         Some("aarch64-apple-darwin")
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Some("x86_64-apple-darwin")
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        Some("aarch64-pc-windows-msvc")
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         Some("x86_64-pc-windows-msvc")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
