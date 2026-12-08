@@ -546,7 +546,8 @@ pub fn refresh_tech_meta_from_file(
 ///
 /// サイズの確認は stat 1 回だけで、DB のトランザクションは張らない (書き込みは対象曲ごとの
 /// 単発 UPDATE)。未取得の曲でファイルが無いものは `missing` に、読めないものは `failed` に数える。
-/// 列が埋まっていてファイルが無い曲は対象にしない (リンク切れの扱いは別の処理に任せる)。
+/// 列が埋まっていてファイルが無い / stat できない曲は対象にせず `unchecked` に数える
+/// (リンク切れの扱いは別の処理に任せる。保存先がオフラインなら全件ここに入る)。
 /// `on_progress(done, total)` の total は確認する曲数 (場所がある全曲) で、最初に `0/total` を
 /// 1 回通知する。結果の `total` は実際に読み直しの対象になった曲数。
 pub fn refresh_missing_tech_meta(
@@ -570,7 +571,14 @@ pub fn refresh_missing_tech_meta(
                 false
             }
         } else {
-            size_mismatch(path, *stored_size)
+            summary.checked += 1;
+            match size_mismatch(path, *stored_size) {
+                Some(mismatch) => mismatch,
+                None => {
+                    summary.unchecked += 1;
+                    false
+                }
+            }
         };
         if target {
             summary.total += 1;
@@ -587,12 +595,12 @@ pub fn refresh_missing_tech_meta(
     Ok(summary)
 }
 
-/// 実ファイルのサイズが記録と違うか。ファイルが無い / stat できないときは false
-/// (不一致ではなくリンク切れとして別処理に任せる)。
-fn size_mismatch(path: &Path, stored_size: Option<i64>) -> bool {
+/// 実ファイルのサイズが記録と違うか。ファイルが無い / stat できないときは None
+/// (不一致ではなく「確認できなかった」。リンク切れの扱いは別処理に任せる)。
+fn size_mismatch(path: &Path, stored_size: Option<i64>) -> Option<bool> {
     match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => i64::try_from(m.len()).ok() != stored_size,
-        _ => false,
+        Ok(m) if m.is_file() => Some(i64::try_from(m.len()).ok() != stored_size),
+        _ => None,
     }
 }
 
@@ -1174,6 +1182,8 @@ mod tests {
         assert_eq!(summary.updated, 1);
         assert_eq!(summary.missing, 0);
         assert_eq!(summary.failed, 0);
+        assert_eq!(summary.checked, 3);
+        assert_eq!(summary.unchecked, 1);
         // 進捗は確認した曲数 (場所がある全曲) で数える。
         assert_eq!(last, (3, 3));
 
@@ -1194,6 +1204,54 @@ mod tests {
         // 読み直した後はサイズが揃うので、次回は何もしない。
         let again = refresh_missing_tech_meta(&db, |_, _| {}).unwrap();
         assert_eq!(again.total, 0);
+    }
+
+    /// #291: アプリ内のタグ書き戻し (genre 編集) でファイルサイズが変わっても、
+    /// file_size_bytes が追従するので次の一括再読み取りで不一致扱いにならない。
+    #[test]
+    fn tag_writeback_keeps_file_size_in_sync() {
+        let tmp = TempDir::new().unwrap();
+        let wav = tmp.path().join("song.wav");
+        crate::metadata::tech::write_test_wav(&wav);
+        let db = Database::open_memory().unwrap();
+        let id = add_track_at(&db, "Song", &wav);
+        assert_eq!(refresh_missing_tech_meta(&db, |_, _| {}).unwrap().updated, 1);
+        let before = fs::metadata(&wav).unwrap().len();
+
+        let out =
+            crate::library::genre::edit_genre_tags(&db, &[id], &["Techno"], &[]).unwrap();
+        assert_eq!((out.updated, out.file_write_failed), (1, 0));
+        let after = fs::metadata(&wav).unwrap().len();
+        assert_ne!(before, after, "タグ書き込みでサイズが変わる前提");
+        let t = db.get_track_by_track_id(id).unwrap().unwrap();
+        assert_eq!(t.file_size_bytes, Some(after as i64));
+
+        let s = refresh_missing_tech_meta(&db, |_, _| {}).unwrap();
+        assert_eq!((s.total, s.checked, s.unchecked), (0, 1, 0));
+    }
+
+    /// #291: 保存先に届かない (stat できない) 曲は不一致にも対象にもせず unchecked に数える。
+    #[test]
+    fn unreachable_files_are_counted_as_unchecked() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_memory().unwrap();
+        for i in 0..3 {
+            let id = add_track_at(&db, "Offline", &tmp.path().join(format!("nas/{i}.flac")));
+            db.set_track_tech_meta(
+                id,
+                &tech::TechMeta {
+                    bitrate_kbps: Some(900),
+                    sample_rate_hz: Some(44_100),
+                    bit_depth: Some(16),
+                    channels: Some(2),
+                    file_size_bytes: Some(1000),
+                    codec: Some("FLAC".to_string()),
+                },
+            )
+            .unwrap();
+        }
+        let s = refresh_missing_tech_meta(&db, |_, _| {}).unwrap();
+        assert_eq!((s.total, s.missing, s.checked, s.unchecked), (0, 0, 3, 3));
     }
 
     /// テスト用: 指定パスを location に持つ曲を 1 件追加して track_id を返す。

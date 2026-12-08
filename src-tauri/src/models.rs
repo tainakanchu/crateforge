@@ -658,6 +658,13 @@ pub struct TechMetaRefreshSummary {
     pub missing: usize,
     /// ファイルはあるが読めなかった曲数 (非対応形式・破損など)。
     pub failed: usize,
+    /// サイズを確認した曲数 (技術列が埋まっている曲)。
+    #[serde(default)]
+    pub checked: usize,
+    /// サイズを確認しようとして stat できなかった曲数 (ファイルが無い・保存先に届かない)。
+    /// 保存先がオフラインだと全件ここに入り、`total` は 0 になる。
+    #[serde(default)]
+    pub unchecked: usize,
 }
 
 /// リンク切れ再チェック (全曲の実ファイル有無の再確認) の結果。

@@ -117,6 +117,10 @@ export interface TechMetaRefreshSummary {
   missing: number;
   /** ファイルはあるが読めなかった曲数 (非対応形式・破損など) */
   failed: number;
+  /** サイズを確認した曲数 (技術列が埋まっている曲) */
+  checked: number;
+  /** サイズを確認できなかった曲数 (ファイルが無い・保存先に届かない) */
+  unchecked: number;
 }
 
 /** リンク切れ再チェック (全曲の実ファイル有無の再確認) の結果 (Rust: FileCheckSummary)。 */

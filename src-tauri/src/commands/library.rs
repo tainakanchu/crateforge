@@ -105,7 +105,7 @@ pub async fn refresh_tech_metadata(app: AppHandle) -> Result<TechMetaRefreshSumm
         let db = open_db(&worker_app)?;
         let event_app = worker_app.clone();
         importer::refresh_missing_tech_meta(&db, move |done, total| {
-            if done == 0 || done == total || done % 25 == 0 {
+            if done == 0 || done == total || done % 250 == 0 {
                 let _ = event_app.emit(
                     "tech-meta-progress",
                     serde_json::json!({ "done": done, "total": total }),

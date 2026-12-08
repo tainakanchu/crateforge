@@ -2030,7 +2030,9 @@ pub async fn set_track_artwork(
             return Err(ApiError::not_found("no file path for this track"));
         }
         crate::artwork::set_picture(path_str, body.to_vec())
-            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let _ = db.record_file_size_after_write(track_id, path_str);
+        Ok(())
     })
     .await?;
     state.notify_artwork_changed();
@@ -2060,7 +2062,9 @@ pub async fn delete_track_artwork(
             return Err(ApiError::not_found("no file path for this track"));
         }
         crate::artwork::remove_cover(path_str)
-            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let _ = db.record_file_size_after_write(track_id, path_str);
+        Ok(())
     })
     .await?;
     state.notify_artwork_changed();

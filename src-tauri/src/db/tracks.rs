@@ -1873,6 +1873,24 @@ impl Database {
         Ok(n > 0)
     }
 
+    /// アプリがファイルをその場で書き換えた後 (タグの書き戻し / アートワークの差し替え・削除)、
+    /// `file_size_bytes` を実ファイルのサイズに揃える (#291)。揃えておかないと、技術情報の
+    /// 一括再読み取りで「サイズ不一致」として毎回読み直しの対象になる。
+    /// stat はトランザクションの外で 1 回だけ。ファイルが無い / stat できないときは何もしない。
+    /// 書き込み中に場所が変わった行 (`location_path` が `path` でない) は更新しない。
+    pub fn record_file_size_after_write(&self, track_id: i64, path: &str) -> Result<bool> {
+        let len = match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => i64::try_from(m.len()).ok(),
+            _ => None,
+        };
+        let Some(len) = len else { return Ok(false) };
+        let n = self.conn.execute(
+            "UPDATE tracks SET file_size_bytes = ?1 WHERE track_id = ?2 AND location_path = ?3",
+            params![len, track_id, path],
+        )?;
+        Ok(n > 0)
+    }
+
     /// 技術メタデータ再読み取りの候補 (場所がある全曲) を
     /// `(track_id, location_path, 未取得の列があるか, 記録済みの file_size_bytes)` で返す。
     /// 未取得の判定は [`Self::tracks_missing_tech_meta`] と同じ (bit_depth は含めない)。
