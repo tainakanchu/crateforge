@@ -532,6 +532,23 @@ pub(crate) async fn pair_poll(
     }
 }
 
+/// 認証に失敗した LAN リクエストへの 401。どのサーバーが断ったかを `X-Crateforge-Server-Id` で返す
+/// (クライアントが「アドレスが別の Crateforge に変わった」= 別サーバーの 401 と、自分のトークンの失効を
+/// 区別するため。serverId は mDNS の TXT で LAN に既に出している値なので、新たに明かす情報ではない)。
+fn unauthorized_response(state: &ApiState) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut resp = axum::http::StatusCode::UNAUTHORIZED.into_response();
+    if let Some(id) = crate::server_identity::cached_server_id(state.app_data_dir()) {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&id) {
+            resp.headers_mut().insert(SERVER_ID_HEADER, v);
+        }
+    }
+    resp
+}
+
+/// 401 応答に載せる serverId のヘッダ名。
+pub(crate) const SERVER_ID_HEADER: &str = "x-crateforge-server-id";
+
 /// LAN からのリクエストを認証するミドルウェア。
 /// - ループバック (127.x, ::1) は無条件通過。
 /// - public パス (PWA 資産) はトークン不要で通過。
@@ -619,7 +636,7 @@ async fn auth_guard(
     let role = provided.as_deref().and_then(|t| state.tokens.role_for(t));
 
     if role.is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return unauthorized_response(&state);
     }
 
     // LAN からの書き込みは原則 /api/remote/* と GET のみ許可する。
@@ -4006,6 +4023,12 @@ mod tests {
         );
         let resp = app.clone().oneshot(bad).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        // 401 には断ったサーバーの serverId を載せる（health と同じ値）。
+        let expected_id = crate::server_identity::ensure_server_id(&db).unwrap();
+        assert_eq!(
+            resp.headers().get(SERVER_ID_HEADER).and_then(|v| v.to_str().ok()),
+            Some(expected_id.as_str())
+        );
 
         // 4. 読み取り専用 lookup POST は、有効トークン付き LAN から許可する。
         let lookup = with_lan(

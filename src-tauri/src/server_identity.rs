@@ -24,6 +24,24 @@ pub fn ensure_server_id(db: &Database) -> Result<String, rusqlite::Error> {
     db.get_or_create_state(KEY_SERVER_ID, &generated)
 }
 
+/// serverId をデータディレクトリごとに覚えておく（一度決まった serverId は変わらない）。
+/// 認証に失敗した LAN リクエストの応答に載せるため、そのたびに DB を開かない。
+static SERVER_ID_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+> = std::sync::OnceLock::new();
+
+/// そのデータディレクトリの serverId（初回だけ DB から読む・無ければ生成）。DB が開けなければ None。
+pub fn cached_server_id(app_data_dir: &std::path::Path) -> Option<String> {
+    let cache = SERVER_ID_CACHE.get_or_init(Default::default);
+    if let Some(id) = cache.lock().ok()?.get(app_data_dir) {
+        return Some(id.clone());
+    }
+    let db = Database::open(app_data_dir).ok()?;
+    let id = ensure_server_id(&db).ok()?;
+    cache.lock().ok()?.insert(app_data_dir.to_path_buf(), id.clone());
+    Some(id)
+}
+
 /// 未設定時に使う既定名 (OS のホスト名。複数台の区別に使う)。
 pub fn default_server_name() -> String {
     crate::mdns::instance_name()
