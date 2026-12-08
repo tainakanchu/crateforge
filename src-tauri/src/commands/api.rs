@@ -64,11 +64,38 @@ fn notify_cast(app: &AppHandle) {
     }
 }
 
-/// app_data_dir を取得する (setup / コマンド双方から使う想定)。
-fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data dir: {}", e))
+/// API サーバーを起動する。`api::start` は AppHandle を受け取らない (#88) ので、
+/// ここで managed state から AppCtx と共有物 (Media Ticket・解析ワーカ・今の曲・
+/// 間引きの状態) を集め、デスクトップ専用のサービスとして AppHandle を添えて渡す。
+fn start_server(
+    app: &AppHandle,
+    port: u16,
+    lan_enabled: bool,
+    valid_tokens: ValidTokens,
+    pairings: PairingRegistry,
+) -> Result<api::ServerControl, String> {
+    let ctx = crate::app_ctx::AppCtx::of(app)?;
+    let services = api::ApiServices {
+        tokens: valid_tokens,
+        pairings,
+        // Media Ticket は managed state と共有する (未登録の構成では空のレジストリ = 全拒否)。
+        cast_tickets: app
+            .try_state::<crate::cast::media_ticket::MediaTickets>()
+            .map(|t| t.inner().clone())
+            .unwrap_or_default(),
+        library_coalescer: app
+            .try_state::<api::notify::SharedCoalescer>()
+            .map(|c| c.inner().clone())
+            .unwrap_or_default(),
+        analyzer: app
+            .try_state::<crate::analyzer::Analyzer>()
+            .map(|a| a.inner().clone()),
+        now_playing: app
+            .try_state::<crate::now_playing::NowPlayingService>()
+            .map(|n| n.inner().clone()),
+        desktop: Some(api::DesktopServices { app: app.clone() }),
+    };
+    api::start(ctx, port, lan_enabled, services)
 }
 
 /// 設定 (enabled, port, lan_enabled, token) を DB から読む。
@@ -193,14 +220,12 @@ pub fn set_api_server_config(
 
     // 3. enabled なら起動する。失敗時は running=false でエラーを返す。
     if enabled {
-        let dir = app_data_dir(&app)?;
         let (_, _, lan_enabled, _) = read_full_config(&app)?;
         // api::start が起動時に DB から有効トークン集合を再構築するので、
         // ここでは共有の ValidTokens (Arc) を渡すだけでよい。
-        match api::start(
-            dir,
+        match start_server(
+            &app,
             port,
-            app.clone(),
             lan_enabled,
             valid_tokens.inner().clone(),
             pairings.inner().clone(),
@@ -241,11 +266,9 @@ pub fn start_if_enabled(
         db.set_state(KEY_TOKEN, &new_token)
             .map_err(|e| e.to_string())?;
     }
-    let dir = app_data_dir(app)?;
-    let ctrl = api::start(
-        dir,
+    let ctrl = start_server(
+        app,
         port,
-        app.clone(),
         lan_enabled,
         valid_tokens.clone(),
         pairings.clone(),
@@ -294,11 +317,9 @@ pub fn set_api_lan_enabled(
     // 3. api_server_enabled が true なら再起動する。
     let (api_enabled, port, lan_enabled, _) = read_full_config(&app)?;
     if api_enabled {
-        let dir = app_data_dir(&app)?;
-        match api::start(
-            dir,
+        match start_server(
+            &app,
             port,
-            app.clone(),
             lan_enabled,
             valid_tokens.inner().clone(),
             pairings.inner().clone(),
@@ -356,11 +377,9 @@ pub fn regenerate_api_token(
     // 3. api_server_enabled が true なら再起動する。
     let (api_enabled, port, lan_enabled, _) = read_full_config(&app)?;
     if api_enabled {
-        let dir = app_data_dir(&app)?;
-        match api::start(
-            dir,
+        match start_server(
+            &app,
             port,
-            app.clone(),
             lan_enabled,
             valid_tokens.inner().clone(),
             pairings.inner().clone(),

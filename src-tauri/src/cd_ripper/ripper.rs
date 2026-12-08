@@ -2,7 +2,7 @@ use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::Command;
 
-use tauri::{AppHandle, Emitter};
+use crate::app_ctx::EventSink;
 
 use crate::cd_ripper::encoder::{self, EncodeMeta};
 use crate::db::Database;
@@ -15,8 +15,9 @@ use crate::organizer;
 ///
 /// `ffmpeg` は Windows でのみ Some（自動 DL 済みパス）。FLAC/MP3/ALAC のエンコードに使う。
 /// Unix では None で、従来どおり cdparanoia + flac/lame を使う。
+/// 進捗 `rip-progress` は `events` へ送る (AppHandle 無しでも動くように、#88)。
 pub fn rip_cd(
-    app: &AppHandle,
+    events: &EventSink,
     db: &Database,
     req: RipRequest,
     ffmpeg: Option<PathBuf>,
@@ -101,7 +102,7 @@ pub fn rip_cd(
         .collect();
 
     let total = tracks_to_rip.len();
-    let _ = app.emit("rip-progress", RipProgress::Start { total });
+    events.emit("rip-progress", RipProgress::Start { total });
 
     for (idx, &track_num) in tracks_to_rip.iter().enumerate() {
         // 置き換え: 対象の既存曲を先に引く (無ければこのトラックはリップしない)。
@@ -139,7 +140,7 @@ pub fn rip_cd(
             })
             .unwrap_or_else(|| format!("Track {:02}", track_num));
 
-        let _ = app.emit(
+        events.emit(
             "rip-progress",
             RipProgress::TrackStart {
                 index: idx,
@@ -152,7 +153,7 @@ pub fn rip_cd(
         let wav_path = output_dir.join(format!(".tmp_track_{:02}.wav", track_num));
 
         // 読み取り開始 (0%)。Windows はこの後セクタ単位で進捗を送る。
-        emit_track_progress(app, idx, 0, RipStage::Reading);
+        emit_track_progress(events, idx, 0, RipStage::Reading);
 
         // Unix: cdparanoia 経由で WAV を取得。
         #[cfg(not(windows))]
@@ -190,7 +191,7 @@ pub fn rip_cd(
                 let pct = reading_percent(done, total_sectors);
                 if pct != last_pct {
                     last_pct = pct;
-                    emit_track_progress(app, idx, pct, RipStage::Reading);
+                    emit_track_progress(events, idx, pct, RipStage::Reading);
                 }
             })?;
             crate::cd_ripper::win_cd::write_wav(&wav_path, &pcm)?;
@@ -222,7 +223,7 @@ pub fn rip_cd(
         }
 
         // 3. Encode (or copy WAV).
-        emit_track_progress(app, idx, READ_SHARE_PERCENT, RipStage::Encoding);
+        emit_track_progress(events, idx, READ_SHARE_PERCENT, RipStage::Encoding);
         encoder::encode(
             req.format,
             &wav_path,
@@ -276,7 +277,7 @@ pub fn rip_cd(
                         moved_old_files.push(to);
                     }
                     written_files.push(out.new_path.clone());
-                    let _ = app.emit(
+                    events.emit(
                         "rip-progress",
                         RipProgress::TrackDone {
                             index: idx,
@@ -352,7 +353,7 @@ pub fn rip_cd(
             added_tracks += 1;
         }
 
-        let _ = app.emit(
+        events.emit(
             "rip-progress",
             RipProgress::TrackDone {
                 index: idx,
@@ -363,12 +364,12 @@ pub fn rip_cd(
 
     if replaced_tracks > 0 {
         // 置き換えた曲は埋め込みアートワークが変わりうるので WebView に取り直させる。
-        let _ = app.emit(
+        events.emit(
             "library-changed",
             serde_json::json!({ "playlistId": null, "artworkChanged": true }),
         );
     }
-    let _ = app.emit(
+    events.emit(
         "rip-progress",
         RipProgress::Done {
             written_files,
@@ -395,8 +396,8 @@ fn reading_percent(done: u32, total: u32) -> u8 {
     (done * READ_SHARE_PERCENT as u64 / total as u64) as u8
 }
 
-fn emit_track_progress(app: &AppHandle, index: usize, percent: u8, stage: RipStage) {
-    let _ = app.emit(
+fn emit_track_progress(events: &EventSink, index: usize, percent: u8, stage: RipStage) {
+    events.emit(
         "rip-progress",
         RipProgress::TrackProgress {
             index,

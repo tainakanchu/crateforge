@@ -546,12 +546,16 @@ mod tests {
         master.set_state("organize_enabled", "1").unwrap();
         drop(master);
         let app = api::router(ApiState {
-            app_data_dir: master_dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: ValidTokens::default(),
             pairings: PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

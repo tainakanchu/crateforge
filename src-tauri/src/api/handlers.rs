@@ -80,11 +80,24 @@ pub async fn health(State(state): State<ApiState>) -> Result<Json<Value>, ApiErr
     let stats = db.library_stats()?;
     let server_id = crate::server_identity::ensure_server_id(&db)?;
     let name = crate::server_identity::effective_server_name(&db)?;
+    // mode / pid / capabilities は #88 で追加 (既存フィールドは変えない)。
+    // health は public パスではない (LAN はトークン必須) ので、pid もそのまま返す。
     Ok(Json(json!({
         "name": name,
         "serverId": server_id,
         "version": env!("CARGO_PKG_VERSION"),
         "trackCount": stats.track_count,
+        "mode": state.ctx.mode,
+        "pid": std::process::id(),
+        "capabilities": {
+            // `/api/remote/*` が使えるか (デスクトップのサービスがあるときだけ)。
+            "remotePlayback": state.desktop.is_some(),
+            // `POST /api/tracks/analyze` が受け付けられるか。
+            "analysis": state.analyzer.is_some(),
+            // AAC 変換配信 (`?fmt=aac`) は ffmpeg が見つかれば使える。毎回の探索は重いので
+            // ここでは「機能として持っているか」だけを返す (常に true)。
+            "transcode": true,
+        },
     })))
 }
 
@@ -371,9 +384,10 @@ fn list_tracks_blocking(
     }
     // analyzed: 解析済み track_id 集合との包含で絞り込む。
     if let Some(want_analyzed) = q.analyzed {
+        // 解析キャッシュ (Tauri と共用) から track_id だけ取る。
         let analyzed_ids: std::collections::HashSet<i64> = db
-            .get_all_analysis()?
-            .into_iter()
+            .get_all_analysis_cached()?
+            .iter()
             .map(|a| a.track_id)
             .collect();
         tracks.retain(|t| analyzed_ids.contains(&t.track_id) == want_analyzed);
@@ -879,7 +893,7 @@ pub async fn prepare_track_upload(
     let upload_lock = track_upload_lock(&metadata.persistent_id).await;
     let _guard = upload_lock.lock().await;
     let db = state.db()?;
-    let pending_dir = state.app_data_dir.join(".sync-uploads");
+    let pending_dir = state.app_data_dir().join(".sync-uploads");
     let target = pending_dir.join(format!("{}.json", metadata.persistent_id));
     if let Some(track) = existing_track(&db, &metadata.persistent_id)? {
         if existing_track_file_matches(&track, metadata.file_size) {
@@ -952,7 +966,7 @@ pub async fn upload_track_body(
         ));
     }
     let metadata_path = state
-        .app_data_dir
+        .app_data_dir()
         .join(".sync-uploads")
         .join(format!("{upload_id}.json"));
     let metadata: TrackUploadMetadata = serde_json::from_reader(
@@ -984,7 +998,7 @@ pub async fn upload_track_body(
     let root = db
         .organize_root()
         .map(PathBuf::from)
-        .unwrap_or_else(|| state.app_data_dir.join("Synced Uploads"));
+        .unwrap_or_else(|| state.app_data_dir().join("Synced Uploads"));
     let track_meta = crate::organizer::TrackMeta {
         title: metadata.name.as_deref(),
         artist: metadata.artist.as_deref(),
@@ -1353,11 +1367,7 @@ pub async fn get_similar_tracks(
 /// このセッションの履歴。デスクトップの DJ アシストと同じ状態。テスト環境など
 /// アプリが無いときは今の曲なし。
 pub async fn get_now_playing(State(state): State<ApiState>) -> Json<Value> {
-    let snap = state
-        .app
-        .as_ref()
-        .and_then(|app| app.try_state::<crate::now_playing::NowPlayingService>())
-        .map(|svc| svc.snapshot());
+    let snap = state.now_playing.as_ref().map(|svc| svc.snapshot());
     match snap {
         Some(s) => Json(serde_json::to_value(s).unwrap_or(Value::Null)),
         None => Json(json!({ "current": null, "history": [], "icecast": null })),
@@ -1455,20 +1465,13 @@ pub async fn analyze_tracks(
         ));
     }
 
-    let app = state.app.as_ref().ok_or_else(|| {
+    // 解析ワーカは ApiState が持つハンドルへ投入する (AppHandle の managed state を経由しない、#88)。
+    let analyzer = state.analyzer.as_ref().ok_or_else(|| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "analyzer is not available (app handle missing)",
+            "analyzer is not available (not initialized)",
         )
     })?;
-    let analyzer = app
-        .try_state::<crate::analyzer::Analyzer>()
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "analyzer is not available (not initialized)",
-            )
-        })?;
 
     let plan = plan_analysis(&state.db()?, &ids, body.force)?;
     if plan.unknown.len() == ids.len() {
@@ -1494,11 +1497,7 @@ pub async fn analyze_tracks(
 /// ワーカが取得できない場合 (API 単体起動 / 未初期化) は null。
 pub async fn get_analysis_status(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let (analyzed, total) = state.db()?.analysis_status()?;
-    let pending = state
-        .app
-        .as_ref()
-        .and_then(|app| app.try_state::<crate::analyzer::Analyzer>())
-        .map(|analyzer| analyzer.pending());
+    let pending = state.analyzer.as_ref().map(|analyzer| analyzer.pending());
     Ok(Json(json!({
         "analyzed": analyzed,
         "total": total,
@@ -2446,11 +2445,8 @@ pub async fn stream_track(
         }
         StreamMode::Aac(br_kbps) => {
             // AAC へトランスコードしてバッファリング配信する。
-            let app = state
-                .app
-                .as_ref()
-                .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "no app handle"))?;
-            let ffmpeg_path = match crate::ffmpeg::resolve(app).map(|(p, _)| p) {
+            // ffmpeg の探索はディレクトリだけで済むので AppHandle は要らない (#88)。
+            let ffmpeg_path = match crate::ffmpeg::resolve_ctx(&state.ctx).map(|(p, _)| p) {
                 Some(p) => p,
                 None => {
                     crate::logging::write_line(
@@ -2482,11 +2478,11 @@ pub async fn stream_track(
 
 // ===== リモートコントロール =====
 
+/// リモート再生に使う AppHandle。デスクトップのサービスが無い (ヘッドレス) ときは 503
+/// ([`ApiState::desktop`])。リモート再生は再生エンジン・Cast・キュー操作の Tauri コマンドを
+/// そのまま呼ぶので、ここだけは AppHandle に依存したままにしている。
 fn remote_app(state: &ApiState) -> Result<&tauri::AppHandle, ApiError> {
-    state
-        .app
-        .as_ref()
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "no app handle"))
+    state.desktop().map(|d| &d.app)
 }
 
 /// 再生操作の振り分け先。Cast 中は Cast 端末へ作用する。
@@ -2546,10 +2542,7 @@ async fn play_by_id_for_remote(
 /// `trackIds` は `ordered_track_ids()` の順序 (シャッフル込みの再生順)、
 /// `currentIndex` は `order_pos()` (再生中ならその位置、無ければ null)。
 pub async fn remote_get_queue(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
-    let app = state
-        .app
-        .as_ref()
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "no app handle"))?;
+    let app = remote_app(&state)?;
     let player = app.state::<std::sync::Mutex<crate::audio::AudioPlayer>>();
     let guard = player
         .lock()
@@ -2800,10 +2793,7 @@ pub async fn remote_set_queue(
     State(state): State<ApiState>,
     ExtractJson(body): ExtractJson<RemoteSetQueueBody>,
 ) -> Result<StatusCode, ApiError> {
-    let app = state
-        .app
-        .as_ref()
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "no app handle"))?;
+    let app = remote_app(&state)?;
     let start_tid = {
         let player = app.state::<std::sync::Mutex<crate::audio::AudioPlayer>>();
         let mut guard = player
@@ -2855,10 +2845,7 @@ pub async fn remote_shuffle(
     State(state): State<ApiState>,
     ExtractJson(body): ExtractJson<RemoteShuffleBody>,
 ) -> Result<StatusCode, ApiError> {
-    let app = state
-        .app
-        .as_ref()
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "no app handle"))?;
+    let app = remote_app(&state)?;
     app.state::<std::sync::Mutex<crate::audio::AudioPlayer>>()
         .lock()
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -2878,10 +2865,7 @@ pub async fn remote_repeat(
     State(state): State<ApiState>,
     ExtractJson(body): ExtractJson<RemoteRepeatBody>,
 ) -> Result<StatusCode, ApiError> {
-    let app = state
-        .app
-        .as_ref()
-        .ok_or_else(|| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "no app handle"))?;
+    let app = remote_app(&state)?;
     let mode = match body.mode.as_str() {
         "off" => crate::audio::RepeatMode::Off,
         "all" => crate::audio::RepeatMode::All,
@@ -3528,13 +3512,19 @@ pub async fn start_convert_replace(
             "bitrateKbps must be between 32 and 512",
         ));
     }
-    let ffmpeg = match &state.app {
-        Some(app) => crate::ffmpeg::ensure(app)
+    // デスクトップでは従来どおり、見つからなければ (Windows は) 自動取得する。
+    // デスクトップのサービスが無い構成 (ヘッドレス / テスト) では勝手にダウンロードはせず、
+    // キャッシュ・同梱・PATH にあるものだけを使う (#88)。
+    let ffmpeg = if state.desktop.is_some() {
+        crate::ffmpeg::ensure_ctx(&state.ctx)
             .await
-            .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?,
-        None => crate::ffmpeg::resolve_on_path().ok_or_else(|| {
-            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ffmpeg is not available")
-        })?,
+            .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e))?
+    } else {
+        crate::ffmpeg::resolve_ctx(&state.ctx)
+            .map(|(p, _)| p)
+            .ok_or_else(|| {
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "ffmpeg is not available")
+            })?
     };
     let total = ids.len();
     let opts = crate::converter::in_place::InPlaceOptions {
