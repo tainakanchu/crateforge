@@ -251,10 +251,14 @@ let hiddenPlaylists: DownloadedPlaylist[] = [];
 /** スコープが変わるたびに増える世代（進行中の DL・同期の結果を古いスコープに混ぜない）。 */
 let scopeGen = 0;
 /**
- * 登録から削除したサーバー id。削除時に進行中だった DL が後から終わっても記録しない（ファイルも消す）。
- * 同じ id がまた登録されたら外す。
+ * サーバー id ごとの削除回数。DL の開始時と終了時で違えば、その間に登録から削除された
+ * （削除後に同じ id がまた登録されていても）ので、終わった DL を記録せずファイルも消す。
  */
-const removedServerIds = new Set<string>();
+const removalEpochs = new Map<string, number>();
+
+function removalEpoch(serverId: string | undefined): number {
+  return serverId == null ? 0 : (removalEpochs.get(serverId) ?? 0);
+}
 
 function inScope(serverId: string | undefined, sc: DownloadScope): boolean {
   if (sc.kind === "all") return true;
@@ -330,7 +334,6 @@ function sameScope(a: DownloadScope, b: DownloadScope): boolean {
 /** テスト用: スコープと退避分を初期化する（全件表示に戻す）。 */
 export function resetDownloadsScope(): void {
   scope = { kind: "all" };
-  removedServerIds.clear();
   hiddenEntries = [];
   hiddenPlaylists = [];
   scopeGen++;
@@ -573,6 +576,7 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     // 開始時のサーバーで記録する（DL 中にサーバーが切り替わっても別サーバーの番号として混ぜない）。
     const serverId = currentServerId();
     const gen = scopeGen;
+    const epoch = removalEpoch(serverId);
     set((s) => {
       const failed = { ...s.failed };
       delete failed[track.trackId];
@@ -583,7 +587,7 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       set((s) => {
         const downloading = { ...s.downloading };
         delete downloading[track.trackId];
-        if (discardIfServerRemoved(entry)) return { downloading };
+        if (discardIfServerRemoved(entry, epoch)) return { downloading };
         if (gen !== scopeGen && !inScope(entry.serverId, scope)) {
           // 切替後に終わった別サーバーの DL は退避側へ（記録は残す）。
           hiddenEntries = [...hiddenEntries.filter((e) => !sameTrack(e, entry)), entry];
@@ -629,9 +633,10 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     try {
       // 取り直しは元の記録と同じサーバーから行う（serverId が無い旧データは接続中のサーバーで記録する）。
       const serverId = old.serverId ?? currentServerId();
+      const epoch = removalEpoch(serverId);
       if (old.serverId && old.serverId !== currentServerId()) throw new Error("server changed");
       const entry = await fetchTrackFiles(client, old.track, quality, serverId);
-      if (discardIfServerRemoved(entry)) throw new Error("server removed");
+      if (discardIfServerRemoved(entry, epoch)) throw new Error("server removed");
       if (gen !== scopeGen) {
         // 切替後も旧記録は退避側に残る。別のパスに書いた新ファイルはどこからも参照されないので消す
         // （同じパスなら旧記録が指しているので残す）。
@@ -875,17 +880,17 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   count: () => Object.keys(get().entries).length,
 }));
 
-/** 音源ファイルを消す（個別の失敗は無視）。 */
 /**
- * 取得し終えた記録のサーバーが、DL 中に登録から削除されていたら新しいファイルを消して true
- * （呼び出し側は記録しない）。downloadTrack / redownloadTrack 共通。
+ * 取得し終えた記録のサーバーが、DL 中（開始時の削除回数 epoch から後）に登録から削除されていたら
+ * 新しいファイルを消して true（呼び出し側は記録しない）。downloadTrack / redownloadTrack 共通。
  */
-function discardIfServerRemoved(entry: DownloadEntry): boolean {
-  if (entry.serverId == null || !removedServerIds.has(entry.serverId)) return false;
+function discardIfServerRemoved(entry: DownloadEntry, epoch: number): boolean {
+  if (entry.serverId == null || removalEpoch(entry.serverId) === epoch) return false;
   deleteFiles([entry]);
   return true;
 }
 
+/** 音源ファイルを消す（個別の失敗は無視）。 */
 function deleteFiles(entries: readonly DownloadEntry[]): void {
   for (const e of entries) {
     try {
@@ -1017,7 +1022,7 @@ onServerIdRemap((from, to) => {
 // サーバーを登録から削除したら、そのサーバーのダウンロードも消す（見えないまま容量を使い続けない）。
 onServerRemoved((id, legacyOwner) => {
   // 進行中の DL・同期を止め、終わったものも記録させない。
-  removedServerIds.add(id);
+  removalEpochs.set(id, removalEpoch(id) + 1);
   // 見せているサーバーなら、そのサーバーの一括 DL・同期も止める（他サーバーの削除では止めない）。
   if (scope.kind === "server" && scope.id === id) scopeGen++;
   const { entries, playlists } = allRecords();
@@ -1035,7 +1040,6 @@ onServerRemoved((id, legacyOwner) => {
 
 // アクティブサーバーの切替（と合成 id → serverId の付け替え）に追従する。
 useConnection.subscribe((s, prev) => {
-  for (const id of removedServerIds) if (s.servers[id]) removedServerIds.delete(id);
   if (
     s.activeServerId === prev.activeServerId &&
     s.servers === prev.servers &&
