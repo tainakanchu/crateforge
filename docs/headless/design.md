@@ -22,15 +22,17 @@
 | 引数 | 動作 |
 | --- | --- |
 | なし / ファイルパス / 未知のフラグ | 従来どおりデスクトップ起動（「このアプリで開く」のパスや OS が付けるフラグで止めない） |
-| `--server`（`--headless` 付きでもよい） | サーバー常駐 |
+| `--data-dir PATH`（`--server` 無し） | デスクトップ起動。データ（DB・キャッシュ・ログ・WebView のデータ・ウィンドウの位置）を `PATH` の下に置く |
+| `--server`（`--headless` 付きでもよい） | サーバー常駐（トレイ常駐かヘッドレス。下記） |
 | 先頭が `pair` | `pair list` / `pair approve`（起動中のインスタンスへの管理操作） |
+| 先頭が `autostart` | `autostart enable` / `disable` / `status`（ログイン時の自動起動。デスクトップビルドのみ） |
 | `--help` / `--version` | 表示して終了 |
 
 - 使い方の誤りは終了コード 64。`pair` は 0（成功）/ 2（コードが見つからない）/ 3（サーバーに繋がらない）/ 1（そのほか）。
-- ヘッドレスにするのは、`--headless` が付いているとき、または Linux / BSD で `DISPLAY` も `WAYLAND_DISPLAY` も
-  空のとき（`should_run_headless`）。Windows / macOS は環境変数を見ない。
-- **P1a の暫定**: 表示のある環境の `--server` も、今は同じヘッドレス実行に回す（注記を stderr に出す）。
-  ウィンドウ無しの Tauri + トレイは P1b。
+- `--server` の動かし方は `cli::server_launch` で決める。ヘッドレスにするのは、`--headless` が付いているとき、
+  Linux / BSD で `DISPLAY` も `WAYLAND_DISPLAY` も空のとき（`should_run_headless`。Windows / macOS は環境変数を見ない）、
+  またはサーバー専用ビルドのとき。それ以外（表示のあるデスクトップビルド）は**トレイ常駐**（§4b）。
+- `autostart` は 0（成功）/ 1（失敗）。サーバー専用ビルドでは案内を出して 64。
 - Windows のリリースビルドはコンソールが無い（`windows_subsystem = "windows"`）ので、CLI の出力先が無いときだけ
   親プロセスのコンソールへつなぐ（`AttachConsole`）。
 
@@ -64,6 +66,48 @@
    `pairing requested: code=… device=… — approve with: crateforge pair approve CODE`。
    端末名は相手の申告なので Debug 表記（制御文字をエスケープ）で出す。購読はサーバー起動より前に始める（取りこぼし防止）。
 7. Ctrl+C / SIGTERM で `ServerControl::stop` して終了コード 0。
+
+## 4b. トレイ常駐（P1b、`desktop_mode.rs`）
+
+表示のある環境のデスクトップビルドで `--server`（`--headless` 無し）を付けると、Tauri の App をウィンドウ無しで起動する。
+
+- **メインウィンドウはコードで作る**。属性は `tauri.conf.json` の `app.windows`（label `main`、`create: false`）に残し、
+  Tauri の自動生成と同じ `WebviewWindowBuilder::from_config` で作る。通常起動は setup の先頭で作る（以前の自動生成は
+  setup の直前だったので、順序もほぼ同じ）。window-state プラグインはウィンドウの生成時に復元するので、そのまま効く。
+  capabilities の `windows: ["main"]` も同じ label なのでそのまま。
+- トレイ常駐では、ウィンドウを作らずトレイアイコン（`tray-icon` feature）を出す。メニューは「ウィンドウを開く」「終了」、
+  左クリックでも開く（Linux の AppIndicator はクリックを通知しないのでメニューから）。トレイを作れない
+  （Linux で AppIndicator のライブラリが無い → tray-icon が panic する）ときは、ログと stderr に残してサーバーは続ける。
+- API サーバーは設定の「有効」に関係なく起動し、ポート・LAN 公開は起動引数が優先（`commands::api::ServerOverride`。
+  決め方はヘッドレスと共通の `server_mode::resolve_listen`）。設定画面から LAN・トークン・ポートを変えて再起動しても、
+  上書きは続く（`effective_config`）。起動できなければ終了コード 1。
+- `AppCtx` の mode は `Server`。再生エンジン（`DesktopServices`）は生きているので `remotePlayback` は true。
+- 起動行はヘッドレスと同じ形式で標準出力とログへ。ペアリング要求の行も同じ形式で常に出し、メインウィンドウが無いときは
+  OS 通知（`tauri-plugin-notification`。トレイ常駐のときだけ登録）も出す。ウィンドウがあればフロントの承認ダイアログ。
+- 閉じたとき: トレイ常駐では `RunEvent::ExitRequested` の `code` が `None`（最後のウィンドウを閉じた）なら `prevent_exit`。
+  ウィンドウは通常どおり破棄されるので WebView のメモリは返る。通常起動は従来どおり終了（`should_prevent_exit`）。
+  トレイの「終了」は API サーバーを止めてから `app.exit(0)`。
+- **single-instance**: 2 回目の起動の argv に `--server` があれば何もしない。それ以外はメインウィンドウを出す（無ければ作る）→
+  「このアプリで開く」のパスを `open_with::receive` へ（`classify_second_instance`）。メインウィンドウが破棄されたら
+  `PendingOpen` の「フロント準備済み」を戻すので、ウィンドウが無いときに届いたファイルは次のフロントがマウント時に取り出す。
+- Windows の SMTC はメインウィンドウの HWND が要るので、ウィンドウ無しで起動したときはウィンドウを作ったときに初期化し、
+  破棄したら捨てる（実機未確認）。
+- **`server.lock` はデスクトップも取る**（通常起動・トレイ常駐とも。setup の先頭、single-instance の転送より後）。
+  ヘッドレスのサーバーが同じデータで動いていれば、ダイアログ（「サーバー（crateforge --server）が同じライブラリで動いています。
+  止めてから開いてください。」）を出し、閉じたら終了コード 1。このときは何も初期化せず、終了時の保存（再生キュー）もしない。
+  ロックファイルを作れない環境では、警告をログに出して従来どおり起動する。
+
+## 4c. ログイン時の自動起動（`autostart.rs`）
+
+- `auto-launch` クレートを直接使う（`tauri-plugin-autostart` は `AppHandle` が要り、Tauri を起動しない CLI から使えない。
+  プラグインの中身も `auto-launch`）。登録名は `Crateforge`、引数は `--server`。
+- Windows は HKCU の `Run`（管理者権限不要）、macOS は LaunchAgent、Linux は XDG autostart。
+- 登録するパスは `current_exe`（AppImage は `$APPIMAGE`）。Windows のポータブル版の自己更新は同じパスの exe を差し替えるので
+  登録はそのまま使える。アプリを移動したら登録し直す必要がある（起動時に自動で書き換えはしない。開発ビルドなど別の
+  コピーを起動しただけで登録先が変わるのを避けるため）。
+- 状態は OS の登録をそのまま読む（DB には持たない）。Tauri コマンド `get_autostart` / `set_autostart`、
+  CLI `crateforge autostart enable|disable|status`。
+- 表示の無い Linux サーバーでは XDG autostart は効かない（ガイドで systemd を案内）。
 
 ## 5. 管理 API と admin-token の脅威モデル（`api/admin.rs`）
 
@@ -114,13 +158,12 @@
   実ポートを設定より優先するのは、設定のポートが使用中でフォールバックしたときや `--port` で上書きして起動したときに食い違うため。
 - `--data-dir` で起動したサーバーには、`pair` にも同じ `--data-dir` を付ける（`admin-token` と `server-port` の場所が変わる）。
 
-## 7. P1b 以降の残り
+## 7. 残り
 
-- **トレイ常駐**: 表示のある環境の `--server` を、ウィンドウ無しの Tauri + トレイで動かす（再生・Cast・SMTC も生きる）。
-  今は注記を出してヘッドレスに回している（`server_mode::run` の TODO）。
-- **single-instance**: デスクトップ起動とサーバーの同時起動を一本化する（2 回目の起動はウィンドウを開く）。
-  今は `server.lock` でサーバー同士の二重起動を防ぐだけで、デスクトップ版との排他はしていない。
-- **autostart**: ログイン時の自動起動の設定（systemd の `--user` unit の例はガイドにある）。
+- トレイ常駐・single-instance でのウィンドウ再生成・デスクトップとヘッドレスの排他・autostart は P1b で入れた（§4b / §4c）。
+- **Windows / macOS の実機確認**: トレイ・通知・SMTC の再初期化・autostart の登録は CI のビルドだけで、実機では見ていない。
+- **ウィンドウ無しのときの承認待ちの表示**: ウィンドウを開いたとき、それより前に届いたペアリング要求は承認ダイアログに出ない
+  （設定の「モバイル・API」の承認待ち一覧か `crateforge pair approve` で承認する）。
 - **GTK 無しビルド**: 今のバイナリは GTK / WebKitGTK の共有ライブラリにリンクしている。ディスプレイが無くても起動できるが、
   ライブラリ自体は入っている必要がある。GTK を必要としない軽量ビルドを別 PR で用意する。
 - **aarch64**: Orange Pi などの aarch64 サーバー向けのビルド・配布物（GTK 無しビルドとセット）。
