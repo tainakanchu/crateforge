@@ -348,7 +348,7 @@ pub fn rip_cd(
                 new_track_id,
                 std::path::Path::new(&final_path_str),
             ) {
-                eprintln!("rip: tech meta read failed ({})", e);
+                crate::elog!("rip: tech meta read failed ({})", e);
             }
             added_tracks += 1;
         }

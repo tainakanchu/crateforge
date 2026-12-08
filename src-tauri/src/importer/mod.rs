@@ -224,7 +224,7 @@ pub fn collect_audio_files_capped(roots: &[PathBuf], max: usize) -> Result<Vec<P
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) => {
-                eprintln!("collect_audio_files: skip {} ({})", dir.display(), e);
+                crate::elog!("collect_audio_files: skip {} ({})", dir.display(), e);
                 continue;
             }
         };
@@ -289,7 +289,7 @@ pub fn import_folders(
                     existing.insert(&as_str);
                 }
                 Err(e) => {
-                    eprintln!("import_folders: failed {} ({})", as_str, e);
+                    crate::elog!("import_folders: failed {} ({})", as_str, e);
                     summary.failed += 1;
                 }
             }
@@ -322,7 +322,7 @@ pub fn import_files(db: &Database, paths: &[String]) -> ImportFileResult {
         match read_and_insert(db, path, root.as_deref()) {
             Ok(_) => added += 1,
             Err(e) => {
-                eprintln!("import_files: skipped {} ({})", raw_path, e);
+                crate::elog!("import_files: skipped {} ({})", raw_path, e);
                 skipped += 1;
             }
         }
@@ -491,7 +491,7 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
         let target = organizer::target_path(root, &meta, path);
         match organizer::relocate(path, &target, organizer::Mode::Copy) {
             Ok(dest) => location_path = dest.to_string_lossy().to_string(),
-            Err(e) => eprintln!("organize on import failed: {}", e),
+            Err(e) => crate::elog!("organize on import failed: {}", e),
         }
     }
     let location_url = path_to_file_url(&location_path);
@@ -521,7 +521,7 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
         let _ = db.set_track_grouping(track_id, &g);
     }
     if let Err(e) = db.set_track_tech_meta(track_id, &tech) {
-        eprintln!("import: tech meta update failed for {} ({})", track_id, e);
+        crate::elog!("import: tech meta update failed for {} ({})", track_id, e);
     }
 
     Ok(track_id)
@@ -585,7 +585,7 @@ pub fn refresh_missing_tech_meta(
             match refresh_tech_meta_from_file(db, *track_id, path) {
                 Ok(()) => summary.updated += 1,
                 Err(e) => {
-                    eprintln!("refresh_tech_meta: failed {} ({})", location_path, e);
+                    crate::elog!("refresh_tech_meta: failed {} ({})", location_path, e);
                     summary.failed += 1;
                 }
             }
@@ -672,7 +672,7 @@ pub fn relocate_track(db: &Database, track_id: i64, new_path: &str) -> Result<Tr
     db.relink_track_location(track_id, new_path, &path_to_file_url(new_path))
         .map_err(|e| format!("db update failed: {e}"))?;
     if let Err(e) = refresh_tech_meta_from_file(db, track_id, path) {
-        eprintln!(
+        crate::elog!(
             "relocate: tech meta refresh failed for {} ({})",
             new_path, e
         );
@@ -865,7 +865,7 @@ pub fn import_with_actions(
             },
         };
         if let Err(e) = outcome {
-            eprintln!("import_with_actions: failed {} ({})", item.path, e);
+            crate::elog!("import_with_actions: failed {} ({})", item.path, e);
             summary.failed += 1;
             result.ok = false;
             result.error = Some(e);

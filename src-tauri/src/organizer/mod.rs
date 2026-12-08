@@ -514,7 +514,7 @@ pub fn write_tags_to_location(loc: Option<&str>, w: &TagWrite) -> bool {
         return false;
     }
     if let Err(e) = write_tags(path, w) {
-        eprintln!("write_tags failed for {loc}: {e}");
+        crate::elog!("write_tags failed for {loc}: {e}");
         return true;
     }
     false

@@ -459,6 +459,30 @@ fn is_sync_write(method: &axum::http::Method, path: &str) -> bool {
 
 // ────────────────────── ペアリングエンドポイント ──────────────────────────
 
+/// `POST /api/pair/start` の本文の上限 (バイト)。端末名とプラットフォームだけなので小さくてよい。
+/// トークン無しで叩けるので、大きな本文でメモリやログを膨らませられないようにする。
+pub(crate) const PAIR_START_BODY_LIMIT: usize = 4 * 1024;
+/// 端末名・プラットフォームの最大文字数 (超えた分は切る)。ログ・標準出力・通知・承認画面に出る。
+pub(crate) const PAIR_LABEL_MAX_CHARS: usize = 64;
+/// 承認待ちのセッションがこれ以上あれば、新しいペアリング要求を 429 で断る
+/// (トークン無しで叩けるので、要求の連打でログや通知を埋められないようにする)。
+pub(crate) const PAIR_PENDING_LIMIT: usize = 20;
+
+/// クライアントが申告した端末名・プラットフォームを整える: 制御文字を落とし、前後の空白を除き、
+/// [`PAIR_LABEL_MAX_CHARS`] 文字で切る。空になれば `None`。
+pub(crate) fn sanitize_pair_label(s: Option<String>) -> Option<String> {
+    let cleaned: String = s?
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(PAIR_LABEL_MAX_CHARS)
+        .collect();
+    let cleaned = cleaned.trim_end().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// POST /api/pair/start のリクエストボディ (全フィールド任意・後方互換)。
 /// 本文なし・不正 JSON でも `Default` で全 None にフォールバックする。
 #[derive(serde::Deserialize, Default)]
@@ -475,18 +499,28 @@ struct PairStartBody {
 /// (`Json` 抽出子は必須化されてしまうため使わない)。
 /// レスポンス: `{ "session": String, "code": String }`
 /// 併せて `pairing-requested` イベントを発火し、デスクトップに承認ポップアップを促す。
+/// 本文は [`PAIR_START_BODY_LIMIT`] まで (超えると 413)、端末名・プラットフォームは
+/// [`sanitize_pair_label`] で整え、承認待ちが [`PAIR_PENDING_LIMIT`] 件以上なら 429。
 pub(crate) async fn pair_start(
     axum::extract::State(state): axum::extract::State<ApiState>,
     body: String,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if state.pairings.pending_count() >= PAIR_PENDING_LIMIT {
+        return (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({ "error": "too many pending pairing requests" })),
+        )
+            .into_response();
+    }
     // 非空のときだけ JSON 解釈する。空 / 失敗時は全 None。
     let parsed: PairStartBody = if body.trim().is_empty() {
         PairStartBody::default()
     } else {
         serde_json::from_str(&body).unwrap_or_default()
     };
-    let device_name = parsed.device_name;
-    let platform = parsed.platform;
+    let device_name = sanitize_pair_label(parsed.device_name);
+    let platform = sanitize_pair_label(parsed.platform);
 
     let (session, code) = state
         .pairings
@@ -501,7 +535,7 @@ pub(crate) async fn pair_start(
         0,
     );
 
-    axum::Json(serde_json::json!({ "session": session, "code": code }))
+    axum::Json(serde_json::json!({ "session": session, "code": code })).into_response()
 }
 
 /// GET /api/pair/poll?session=<id> — ペアリング結果をポーリングする。
@@ -893,7 +927,10 @@ pub fn router(state: ApiState) -> Router {
             ),
         )
         // ペアリング (public: トークン不要)
-        .route("/api/pair/start", post(pair_start))
+        .route(
+            "/api/pair/start",
+            post(pair_start).layer(axum::extract::DefaultBodyLimit::max(PAIR_START_BODY_LIMIT)),
+        )
         .route("/api/pair/poll", get(pair_poll))
         // 管理 API (#88)。ヘッドレス起動でペアリングを承認する `crateforge pair approve` が叩く。
         // auth_guard でループバック専用 (LAN は 403) にしたうえで、このルートだけに掛ける
@@ -5531,7 +5568,7 @@ mod tests {
     #[tokio::test]
     async fn case_convert_replace_job_end_to_end() {
         if !ffmpeg_on_path() {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         }
         let (dir, app) = setup();
@@ -6354,6 +6391,53 @@ mod tests {
         let ctrl = start(ctx, 0, false, ApiServices::default()).expect("start (desktop)");
         assert!(!port_file.exists(), "desktop must not write server-port");
         ctrl.stop();
+    }
+
+    /// `POST /api/pair/start` はトークン無しで叩けるので、本文の大きさ・端末名の長さ・承認待ちの
+    /// 数を抑える (ログ・標準出力・通知を埋められないように)。
+    #[tokio::test]
+    async fn pair_start_limits_body_labels_and_pending_count() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        let pairings = state.pairings.clone();
+        let app = router(state);
+
+        // 大きすぎる本文は 413 (セッションを作らない)。
+        let huge = json!({ "deviceName": "x".repeat(PAIR_START_BODY_LIMIT * 2) });
+        let (status, _) = req(app.clone(), "POST", "/api/pair/start", Some(huge)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(pairings.pending_count(), 0);
+
+        // 制御文字は落とし、長い名前は切る。
+        let long = format!("Evil\n\u{1b}[31m{}", "y".repeat(500));
+        let body = json!({ "deviceName": long, "platform": "  ios  " });
+        let (status, _) = req(app.clone(), "POST", "/api/pair/start", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        let pending = pairings.pending_list();
+        let name = pending[0].device_name.clone().unwrap();
+        assert!(name.chars().all(|c| !c.is_control()), "{name:?}");
+        assert_eq!(name.chars().count(), PAIR_LABEL_MAX_CHARS);
+        assert!(name.starts_with("Evil[31m"), "{name:?}");
+        assert_eq!(pending[0].platform.as_deref(), Some("ios"));
+
+        // 承認待ちが上限に達したら 429。
+        for _ in 1..PAIR_PENDING_LIMIT {
+            let (status, _) = req(app.clone(), "POST", "/api/pair/start", None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, _) = req(app, "POST", "/api/pair/start", None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(pairings.pending_count(), PAIR_PENDING_LIMIT);
+    }
+
+    #[test]
+    fn pair_labels_are_sanitized() {
+        assert_eq!(sanitize_pair_label(None), None);
+        assert_eq!(sanitize_pair_label(Some(" \n\t ".into())), None);
+        assert_eq!(
+            sanitize_pair_label(Some("Pixel\r\n 9 ".into())).as_deref(),
+            Some("Pixel 9")
+        );
     }
 
     #[test]

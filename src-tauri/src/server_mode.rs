@@ -143,7 +143,7 @@ pub fn run(args: ServerArgs) -> i32 {
         // TODO(#88 P1b): 表示サーバーのある環境 (Windows / macOS / デスクトップの Linux) では、
         // ウィンドウ無しの Tauri App + トレイで動かす (再生・Cast・SMTC も生きる、
         // single-instance で 2 回目の起動はウィンドウを開く)。P1a では暫定でヘッドレス実行に回す。
-        eprintln!(
+        crate::elog!(
             "crateforge: note: tray mode is not implemented yet; running headless (no remote playback)"
         );
     }
@@ -154,7 +154,7 @@ fn run_headless(args: ServerArgs) -> i32 {
     let dirs = match resolve_dirs(args.data_dir.as_deref()) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("crateforge: {e}");
+            crate::elog!("crateforge: {e}");
             return 1;
         }
     };
@@ -165,14 +165,14 @@ fn run_headless(args: ServerArgs) -> i32 {
     let _lock = match acquire_lock(&dirs.data) {
         Ok(Some(f)) => f,
         Ok(None) => {
-            eprintln!(
+            crate::elog!(
                 "crateforge: a server is already running with this data directory ({})",
                 dirs.data.display()
             );
             return 1;
         }
         Err(e) => {
-            eprintln!(
+            crate::elog!(
                 "crateforge: cannot lock {}: {e}",
                 dirs.data.join(LOCK_FILE).display()
             );
@@ -208,7 +208,7 @@ fn run_headless(args: ServerArgs) -> i32 {
             Err(e) => {
                 let msg = format!("cannot open the library database: {e}");
                 crate::logging::write_line("error", &msg);
-                eprintln!("crateforge: {msg}");
+                crate::elog!("crateforge: {msg}");
                 return 1;
             }
         };
@@ -217,7 +217,7 @@ fn run_headless(args: ServerArgs) -> i32 {
             // `api_server_enabled` は見ない: サーバー常駐なので設定が off でも起動する。
             Ok((_enabled, port, lan, token)) => (port, lan, token),
             Err(e) => {
-                eprintln!("crateforge: cannot read settings: {e}");
+                crate::elog!("crateforge: cannot read settings: {e}");
                 return 1;
             }
         }
@@ -229,7 +229,7 @@ fn run_headless(args: ServerArgs) -> i32 {
         .map_err(|e| e.to_string())
         .and_then(|db| crate::commands::api::ensure_lan_token(&db, lan, token.as_deref()))
     {
-        eprintln!("crateforge: cannot create the LAN token: {e}");
+        crate::elog!("crateforge: cannot create the LAN token: {e}");
         return 1;
     }
 
@@ -253,7 +253,7 @@ fn run_headless(args: ServerArgs) -> i32 {
         Ok(c) => c,
         Err(e) => {
             crate::logging::write_line("error", &format!("API server start failed: {e}"));
-            eprintln!("crateforge: cannot start the API server: {e}");
+            crate::elog!("crateforge: cannot start the API server: {e}");
             return 1;
         }
     };

@@ -250,7 +250,7 @@ pub fn run() {
             // SMTC is best-effort: failure here shouldn't block app launch.
             let handle = app.handle().clone();
             if let Err(e) = smtc::init(&handle) {
-                eprintln!("SMTC init failed (non-fatal): {}", e);
+                crate::elog!("SMTC init failed (non-fatal): {}", e);
                 logging::write_line("warn", &format!("SMTC init failed (non-fatal): {}", e));
             }
 
@@ -299,7 +299,7 @@ pub fn run() {
                     &pairing_reg,
                     &valid,
                 ) {
-                    eprintln!("API server auto-start failed (non-fatal): {}", e);
+                    crate::elog!("API server auto-start failed (non-fatal): {}", e);
                     logging::write_line(
                         "warn",
                         &format!("API server auto-start failed (non-fatal): {}", e),

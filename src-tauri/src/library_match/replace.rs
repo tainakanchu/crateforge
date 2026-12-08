@@ -235,7 +235,7 @@ pub fn finalize_replacement(
         let old_str = old_path.as_deref().unwrap().to_string_lossy().to_string();
         if let Some((data, _mime)) = crate::artwork::extract_picture(&old_str) {
             if let Err(e) = crate::artwork::set_picture(&new_path.to_string_lossy(), data) {
-                eprintln!("replace: artwork embed failed ({e})");
+                crate::elog!("replace: artwork embed failed ({e})");
             }
         }
     }
