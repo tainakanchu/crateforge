@@ -85,11 +85,11 @@ Get Info の保存のように 1 操作で複数コマンドを呼ぶ場合、�
 - 対象が 5000 件を超える操作は before / after を保存せず、記録だけ残して Undo 不可にする (DB の肥大化を避ける)。
 - アートワークは画像を保存しない (Undo 不可)。
 
-### 妥協点: プレイリストの曲順は track_id 列
+### プレイリストの曲順も persistent ID で持つ
 
-プレイリストの曲順は `track_id` (行 ID) の列で保存している。曲側は persistent ID ではない。
-プレイリスト自体は persistent ID で識別するが、曲順の復元は記録時点の行 ID に頼る。行が作り直されて行 ID が変わると、
-その曲は「見つからない」衝突として扱う。曲の persistent ID への置き換えは第 2 段以降で検討する。
+プレイリストの曲順 (曲目の変更の before / after、削除したプレイリストの曲順) は `{ "pid": "<persistent ID>", "id": <track_id> }` の列で保存する。
+persistent ID のある曲はそれで識別し、persistent ID の無い曲だけ track_id で引く。Undo と衝突判定 (いまの曲順が after と同じか、
+戻す先の曲が残っているか) は、persistent ID をいまの track_id に解決してから行うので、再取り込みなどで track_id が振り直されても戻せる。
 
 ## UI / API
 
