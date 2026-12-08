@@ -380,8 +380,10 @@ fn nonempty_tag(v: Option<String>) -> Option<String> {
 
 /// 音声ファイルのタグを読む (DB には触れない)。
 pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
+    // 埋め込みカバーは使わない (アートワークは表示時に `artwork://` が別途読む) ので読み込まない。
     let tagged = Probe::open(path)
         .map_err(|e| format!("open failed: {}", e))?
+        .options(lofty::config::ParseOptions::new().read_cover_art(false))
         .read()
         .map_err(|e| format!("probe failed: {}", e))?;
 

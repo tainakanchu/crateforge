@@ -107,3 +107,36 @@ export function hasSectionSplits(
     (s) => idSet.has(s.startTrackId) && trackIds[0] !== s.startTrackId,
   );
 }
+
+/** Crate の整列 (Smooth) ができる最小の曲数。 */
+export const SMOOTH_MIN_TRACKS = 3;
+
+/**
+ * Crate を滑らかな並びにする (右ペインの「整列」とコマンドパレットの共通手順)。
+ * Anchor / Section があれば範囲ごとに constrained smooth、無ければ全体を buildSmooth に渡す。
+ * 並べ替えた ID と、完了トーストの文言を返す。曲数が足りなければ null (何もしない)。
+ * 失敗は throw する (通知は呼び出し側)。
+ */
+export async function smoothCrateOrder(
+  input: {
+    trackIds: number[];
+    anchors: CrateAnchors;
+    sections: CrateSection[];
+    /** 解析済みか (整列の対象になった曲数の表示に使う)。 */
+    isAnalyzed: (trackId: number) => boolean;
+  },
+  buildSmooth: SmoothOrderFn,
+): Promise<{ ids: number[]; message: string } | null> {
+  const { trackIds, anchors, sections, isAnalyzed } = input;
+  if (trackIds.length < SMOOTH_MIN_TRACKS) return null;
+  const total = trackIds.length;
+  const constrained = hasAnyAnchor(anchors, trackIds) || hasSectionSplits(sections, trackIds);
+  const ids = constrained
+    ? await buildConstrainedSmoothOrder(trackIds, anchors, sections, buildSmooth)
+    : await buildSmooth(trackIds);
+  const arranged = ids.filter(isAnalyzed).length;
+  const message = constrained
+    ? `Anchor を保持して並び替え (${arranged}/${total})`
+    : `${arranged}/${total} 曲をスムーズに並び替えました`;
+  return { ids, message };
+}

@@ -11,15 +11,21 @@
 pub mod thumb;
 
 use image::DynamicImage;
-use lofty::config::WriteOptions;
+use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::Tag;
 
 /// 指定ファイルの先頭埋め込み画像を `(バイト列, MIME)` で返す。無ければ `None`。
+///
+/// 画像しか使わないので、音声ストリームのプロパティ (MP3 のフレーム走査・VBR ヘッダ等) は読まない。
 pub fn extract_picture(path: &str) -> Option<(Vec<u8>, String)> {
-    let tagged = Probe::open(path).ok()?.read().ok()?;
+    let tagged = Probe::open(path)
+        .ok()?
+        .options(ParseOptions::new().read_properties(false))
+        .read()
+        .ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     // CoverFront を優先（複数枚や型ゆらぎに強くする）。無ければ先頭。
     let pic = tag
