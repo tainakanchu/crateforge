@@ -256,6 +256,9 @@ let scopeGen = 0;
  */
 const removalEpochs = new Map<string, number>();
 
+/** 書き込み中の DL の保存先（uri → 件数）。古い DL の後始末で、まだ書いている新しい DL のファイルを消さない。 */
+const inflightDests = new Map<string, number>();
+
 function removalEpoch(serverId: string | undefined): number {
   return serverId == null ? 0 : (removalEpochs.get(serverId) ?? 0);
 }
@@ -411,7 +414,15 @@ async function fetchTrackFiles(
   const ext = extFor(track, quality);
   // serverId が分かるサーバーはサブディレクトリへ（別サーバーの同じ trackId と衝突させない）。
   const dest = new File(serverId ? ensureServerDir(serverId) : downloadsDir(), `${track.trackId}.${ext}`);
-  const f = await File.downloadFileAsync(url, dest, { idempotent: true });
+  inflightDests.set(dest.uri, (inflightDests.get(dest.uri) ?? 0) + 1);
+  let f: File;
+  try {
+    f = await File.downloadFileAsync(url, dest, { idempotent: true });
+  } finally {
+    const n = (inflightDests.get(dest.uri) ?? 1) - 1;
+    if (n > 0) inflightDests.set(dest.uri, n);
+    else inflightDests.delete(dest.uri);
+  }
 
   // アルバムアートをサムネとして保存（失敗しても音源DLは成功扱い）。
   let artworkUri: string | null = null;
@@ -587,7 +598,7 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       set((s) => {
         const downloading = { ...s.downloading };
         delete downloading[track.trackId];
-        if (discardIfServerRemoved(entry, epoch)) return { downloading };
+        if (discardIfServerRemoved(entry, epoch, s.entries)) return { downloading };
         if (gen !== scopeGen && !inScope(entry.serverId, scope)) {
           // 切替後に終わった別サーバーの DL は退避側へ（記録は残す）。
           hiddenEntries = [...hiddenEntries.filter((e) => !sameTrack(e, entry)), entry];
@@ -636,11 +647,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       const epoch = removalEpoch(serverId);
       if (old.serverId && old.serverId !== currentServerId()) throw new Error("server changed");
       const entry = await fetchTrackFiles(client, old.track, quality, serverId);
-      if (discardIfServerRemoved(entry, epoch)) throw new Error("server removed");
+      if (discardIfServerRemoved(entry, epoch, get().entries)) throw new Error("server removed");
       if (gen !== scopeGen) {
         // 切替後も旧記録は退避側に残る。別のパスに書いた新ファイルはどこからも参照されないので消す
         // （同じパスなら旧記録が指しているので残す）。
-        if (entry.localUri !== old.localUri) deleteFiles([entry]);
+        if (entry.localUri !== old.localUri) deleteUnreferenced(entry, get().entries);
         throw new Error("server changed");
       }
       // 新ファイルの保存に成功してから旧ファイルを消す（同じパスなら上書き済みなので残す）。
@@ -884,10 +895,26 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
  * 取得し終えた記録のサーバーが、DL 中（開始時の削除回数 epoch から後）に登録から削除されていたら
  * 新しいファイルを消して true（呼び出し側は記録しない）。downloadTrack / redownloadTrack 共通。
  */
-function discardIfServerRemoved(entry: DownloadEntry, epoch: number): boolean {
+function discardIfServerRemoved(
+  entry: DownloadEntry,
+  epoch: number,
+  entries: Record<number, DownloadEntry>,
+): boolean {
   if (entry.serverId == null || removalEpoch(entry.serverId) === epoch) return false;
-  deleteFiles([entry]);
+  deleteUnreferenced(entry, entries);
   return true;
+}
+
+/**
+ * 記録しない DL のファイルを消す。ただし同じパスを今の記録（見えている分・退避分）や書き込み中の DL が
+ * 指していれば消さない（削除→再登録後に同じ曲を DL し直した新しい記録のファイルを、古い DL が消さない）。
+ */
+function deleteUnreferenced(entry: DownloadEntry, entries: Record<number, DownloadEntry>): void {
+  const uri = entry.localUri;
+  if ((inflightDests.get(uri) ?? 0) > 0) return;
+  if (Object.values(entries).some((e) => e.localUri === uri)) return;
+  if (hiddenEntries.some((e) => e.localUri === uri)) return;
+  deleteFiles([entry]);
 }
 
 /** 音源ファイルを消す（個別の失敗は無視）。 */

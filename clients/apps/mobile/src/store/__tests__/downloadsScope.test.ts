@@ -677,6 +677,57 @@ describe("削除したサーバーのダウンロード", () => {
     expect(deleted).toContain("file:///mock/downloaded");
   });
 
+  it("削除→再登録後に同じ曲を DL し直した記録のファイルを、削除前の古い DL が消さない", async () => {
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finishOld = holdNextDownload();
+    const old = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    await until(() => audioCalls().length === 1, "old download");
+    await useConnection.getState().removeServer(HOME);
+    activate(HOME);
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    await useDownloads.getState().downloadTrack(makeTrack(7) as Track); // 新しい DL（同じパス）が先に記録
+    expect(useDownloads.getState().entries[7]?.localUri).toBe("file:///mock/downloaded");
+    const before = deleted.length;
+    finishOld();
+    await old;
+    expect(deleted.slice(before)).toEqual([]);
+    expect(useDownloads.getState().entries[7]?.localUri).toBe("file:///mock/downloaded");
+    expect(savedIndex().some((e) => e.trackId === 7 && e.serverId === HOME)).toBe(true);
+  });
+
+  it("削除→再登録後の新しい DL がまだ書き込み中なら、古い DL はそのファイルを消さない", async () => {
+    /** 保存先と同じ uri を返す DL を止める。 */
+    const holdToDest = () => {
+      let finish: () => void = () => undefined;
+      downloadFileAsync.mockImplementationOnce(
+        (_url: string, dest: { uri: string }) =>
+          new Promise((resolve) => {
+            finish = () => resolve({ uri: dest.uri, size: 1, exists: true });
+          }),
+      );
+      return () => finish();
+    };
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finishOld = holdToDest();
+    const old = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    await until(() => audioCalls().length === 1, "old download");
+    await useConnection.getState().removeServer(HOME);
+    activate(HOME);
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finishNew = holdToDest();
+    const fresh = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    await until(() => audioCalls().length === 2, "new download");
+    const dest = String((audioCalls()[1][1] as { uri: string }).uri);
+    const before = deleted.length;
+    finishOld();
+    await old;
+    expect(deleted.slice(before)).not.toContain(dest);
+    finishNew();
+    await fresh;
+    expect(useDownloads.getState().entries[7]?.localUri).toBe(dest);
+    expect(deleted.slice(before)).not.toContain(dest);
+  });
+
   it("移行元サーバーを削除したら、未採用の旧データ（serverId 無し）も消す", async () => {
     const synth = "url-0badc0de";
     // 移行元（合成 id）がまだ繋がっていない間は採用されない。
