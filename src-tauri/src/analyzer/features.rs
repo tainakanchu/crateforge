@@ -9,9 +9,9 @@
 use rustfft::{num_complex::Complex, FftPlanner};
 
 /// スペクトル解析の作業サンプリングレート (ネイティブからダウンサンプルする)。
-const ANALYSIS_RATE: u32 = 22_050;
-const FFT_SIZE: usize = 2_048;
-const HOP: usize = 512;
+pub(super) const ANALYSIS_RATE: u32 = 22_050;
+pub(super) const FFT_SIZE: usize = 2_048;
+pub(super) const HOP: usize = 512;
 
 pub struct Features {
     pub bpm: Option<f64>,
@@ -26,17 +26,23 @@ pub struct Features {
 }
 
 /// 波形表示用のピーク本数。
-const PEAK_BARS: usize = 160;
+pub(super) const PEAK_BARS: usize = 160;
 
 /// ネイティブレートのモノラルサンプルから全特徴量を抽出する。
-pub fn extract(native_mono: &[f32], native_rate: u32) -> Features {
+///
+/// メモリを抑えるため `native_mono` を受け取って使い回す (#298):
+/// ラウドネスとピークをネイティブレートで測ったあと、同じバッファの中で解析レートへ
+/// ダウンサンプルし、STFT は全フレームを保持せず 1 フレームずつ集計する。
+/// 結果は旧実装 (全フレームの `Vec<Vec<f32>>` を作ってから集計) とビット単位で一致する
+/// (`golden_tests` で固定)。
+pub fn extract(native_mono: Vec<f32>, native_rate: u32) -> Features {
     // ラウドネスはネイティブレートのまま計測する (R128 はレート依存)。
-    let (lufs, replaygain) = loudness(native_mono, native_rate);
+    let (lufs, replaygain) = loudness(&native_mono, native_rate);
     // 波形オーバービューはフル解像度の max-abs 包絡から作る。
-    let peaks = compute_peaks(native_mono, PEAK_BARS);
+    let peaks = compute_peaks(&native_mono, PEAK_BARS);
 
-    // スペクトル系は解析レートへ落としてから。
-    let mono = downsample(native_mono, native_rate, ANALYSIS_RATE);
+    // スペクトル系は解析レートへ落としてから (ネイティブのバッファを上書きして再利用)。
+    let mono = downsample_in_place(native_mono, native_rate, ANALYSIS_RATE);
 
     if mono.len() < FFT_SIZE * 2 {
         return Features {
@@ -51,14 +57,14 @@ pub fn extract(native_mono: &[f32], native_rate: u32) -> Features {
         };
     }
 
-    let frames = stft_magnitudes(&mono);
-    let onset = onset_envelope(&frames);
+    let Spectral {
+        onset,
+        chroma,
+        centroid,
+    } = spectral_pass(&mono, ANALYSIS_RATE);
     let bpm = estimate_bpm(&onset, ANALYSIS_RATE);
-
-    let chroma = chromagram(&frames, ANALYSIS_RATE);
     let (camelot, key_name, _strength) = estimate_key(&chroma);
 
-    let centroid = spectral_centroid(&frames, ANALYSIS_RATE);
     let onset_rate = if onset.is_empty() {
         0.0
     } else {
@@ -81,7 +87,7 @@ pub fn extract(native_mono: &[f32], native_rate: u32) -> Features {
 }
 
 /// フル解像度サンプルを `n` 個のバケットに分け、各 max-abs を取って 0..1 に正規化。
-fn compute_peaks(samples: &[f32], n: usize) -> Vec<f32> {
+pub(super) fn compute_peaks(samples: &[f32], n: usize) -> Vec<f32> {
     if samples.is_empty() || n == 0 {
         return Vec::new();
     }
@@ -110,21 +116,28 @@ fn compute_peaks(samples: &[f32], n: usize) -> Vec<f32> {
 }
 
 /// ボックス平均による簡易ダウンサンプル (アンチエイリアス兼用)。`to >= from` なら無加工。
-fn downsample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if input.is_empty() || to >= from {
-        return input.to_vec();
+///
+/// 出力 `i` が読む入力区間の先頭は `floor(i * ratio) >= i` なので、まだ読んでいない入力を
+/// 潰さずに同じバッファへ前から書き込める (ネイティブ PCM とは別に解析レート用の
+/// バッファを確保しない)。計算式・加算順は旧実装 (別バッファへ出力) と同じ。
+fn downsample_in_place(mut buf: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
+    if buf.is_empty() || to >= from {
+        return buf;
     }
     let ratio = from as f64 / to as f64;
-    let out_len = (input.len() as f64 / ratio).floor() as usize;
-    let mut out = Vec::with_capacity(out_len);
+    let len = buf.len();
+    let out_len = (len as f64 / ratio).floor() as usize;
     for i in 0..out_len {
         let start = (i as f64 * ratio) as usize;
         let end = (((i + 1) as f64) * ratio) as usize;
-        let end = end.min(input.len()).max(start + 1);
-        let slice = &input[start..end];
-        out.push(slice.iter().copied().sum::<f32>() / slice.len() as f32);
+        let end = end.min(len).max(start + 1);
+        debug_assert!(start >= i);
+        let slice = &buf[start..end];
+        buf[i] = slice.iter().copied().sum::<f32>() / slice.len() as f32;
     }
-    out
+    buf.truncate(out_len);
+    buf.shrink_to_fit();
+    buf
 }
 
 fn hann(n: usize) -> Vec<f32> {
@@ -136,54 +149,133 @@ fn hann(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// STFT の各フレームの振幅スペクトル (片側、FFT_SIZE/2+1 ビン)。
-fn stft_magnitudes(mono: &[f32]) -> Vec<Vec<f32>> {
+/// STFT を 1 パスで回して得る集計値。
+pub(super) struct Spectral {
+    /// スペクトルフラックス (正の差分の総和) のオンセット包絡。平均を引いて整流済み。
+    pub onset: Vec<f32>,
+    /// 全フレームを集計した 12 音クロマ (合計 1 に正規化)。
+    pub chroma: [f64; 12],
+    /// フレームごとのスペクトル重心 (Hz) の平均。
+    pub centroid: f64,
+}
+
+/// STFT (Hann 窓, FFT_SIZE / HOP, 片側 FFT_SIZE/2+1 ビンの振幅) を 1 フレームずつ計算し、
+/// オンセット包絡・クロマ・スペクトル重心をその場で集計する。
+///
+/// 旧実装は全フレームの振幅を `Vec<Vec<f32>>` に溜めてから 3 回走査していた
+/// (60 分のミックスで約 15 万フレーム × 1025 ビン ≒ 635 MB)。ここでは直前フレームと
+/// 現フレームの 2 本だけを使い回す。各集計の加算順は旧実装と同じ (フレーム順 → ビン順)
+/// なので結果はビット単位で一致する。
+pub(super) fn spectral_pass(mono: &[f32], rate: u32) -> Spectral {
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(FFT_SIZE);
     let window = hann(FFT_SIZE);
     let bins = FFT_SIZE / 2 + 1;
 
-    let mut frames = Vec::new();
+    // ビン → ピッチクラス を事前計算 (A0=27.5Hz 〜 5kHz の楽音域に限定)。
+    let mut pc_of_bin: Vec<Option<usize>> = vec![None; bins];
+    for (b, slot) in pc_of_bin.iter_mut().enumerate().skip(1) {
+        let f = b as f64 * rate as f64 / FFT_SIZE as f64;
+        if !(27.5..=5000.0).contains(&f) {
+            continue;
+        }
+        let midi = 69.0 + 12.0 * (f / 440.0).log2();
+        *slot = Some((midi.round() as i64).rem_euclid(12) as usize);
+    }
+
+    let n_frames = if mono.len() >= FFT_SIZE {
+        (mono.len() - FFT_SIZE) / HOP + 1
+    } else {
+        0
+    };
+    let mut env: Vec<f32> = Vec::with_capacity(n_frames);
+    let mut chroma = [0.0f64; 12];
+    let mut centroid_total = 0.0f64;
+    let mut centroid_count = 0usize;
+
     let mut buf = vec![Complex::new(0.0f32, 0.0); FFT_SIZE];
+    let mut cur = vec![0.0f32; bins];
+    let mut prev = vec![0.0f32; bins];
     let mut i = 0;
     while i + FFT_SIZE <= mono.len() {
         for j in 0..FFT_SIZE {
             buf[j] = Complex::new(mono[i + j] * window[j], 0.0);
         }
         fft.process(&mut buf);
-        frames.push(buf[..bins].iter().map(|c| c.norm()).collect());
-        i += HOP;
-    }
-    frames
-}
+        for (m, c) in cur.iter_mut().zip(&buf[..bins]) {
+            *m = c.norm();
+        }
 
-/// スペクトルフラックス (正の差分の総和) によるオンセット包絡。平均を引いて整流する。
-fn onset_envelope(frames: &[Vec<f32>]) -> Vec<f32> {
-    if frames.len() < 2 {
-        return Vec::new();
-    }
-    let mut env = Vec::with_capacity(frames.len());
-    env.push(0.0);
-    for k in 1..frames.len() {
-        let mut flux = 0.0f32;
-        let (cur, prev) = (&frames[k], &frames[k - 1]);
-        for b in 0..cur.len().min(prev.len()) {
-            let d = cur[b] - prev[b];
-            if d > 0.0 {
-                flux += d;
+        // オンセット: 先頭フレームは 0、以降は直前フレームとの正の差分の総和。
+        if i == 0 {
+            env.push(0.0);
+        } else {
+            let mut flux = 0.0f32;
+            for b in 0..bins {
+                let d = cur[b] - prev[b];
+                if d > 0.0 {
+                    flux += d;
+                }
+            }
+            env.push(flux);
+        }
+
+        // クロマ。
+        for (b, &m) in cur.iter().enumerate() {
+            if let Some(pc) = pc_of_bin[b] {
+                chroma[pc] += m as f64;
             }
         }
-        env.push(flux);
+
+        // スペクトル重心。
+        let mut num = 0.0f64;
+        let mut den = 0.0f64;
+        for (b, &m) in cur.iter().enumerate() {
+            let f = b as f64 * rate as f64 / FFT_SIZE as f64;
+            num += f * m as f64;
+            den += m as f64;
+        }
+        if den > 0.0 {
+            centroid_total += num / den;
+            centroid_count += 1;
+        }
+
+        std::mem::swap(&mut cur, &mut prev);
+        i += HOP;
     }
-    let mean = env.iter().sum::<f32>() / env.len() as f32;
-    for v in env.iter_mut() {
-        *v = (*v - mean).max(0.0);
+
+    // オンセット包絡: フレームが 2 未満なら空 (旧実装と同じ)。平均を引いて整流する。
+    if env.len() < 2 {
+        env.clear();
+    } else {
+        let mean = env.iter().sum::<f32>() / env.len() as f32;
+        for v in env.iter_mut() {
+            *v = (*v - mean).max(0.0);
+        }
     }
-    env
+
+    let sum: f64 = chroma.iter().sum();
+    if sum > 0.0 {
+        for c in chroma.iter_mut() {
+            *c /= sum;
+        }
+    }
+
+    let centroid = if centroid_count == 0 {
+        0.0
+    } else {
+        centroid_total / centroid_count as f64
+    };
+
+    Spectral {
+        onset: env,
+        chroma,
+        centroid,
+    }
 }
 
 /// オンセット包絡の自己相関でテンポ (BPM) を推定。典型的な DJ レンジへ折り返す。
-fn estimate_bpm(onset: &[f32], rate: u32) -> Option<f64> {
+pub(super) fn estimate_bpm(onset: &[f32], rate: u32) -> Option<f64> {
     if onset.len() < 16 {
         return None;
     }
@@ -221,41 +313,8 @@ fn estimate_bpm(onset: &[f32], rate: u32) -> Option<f64> {
     Some((bpm * 10.0).round() / 10.0)
 }
 
-/// 全フレームを集計した 12 音クロマ (合計 1 に正規化)。
-fn chromagram(frames: &[Vec<f32>], rate: u32) -> [f64; 12] {
-    let mut chroma = [0.0f64; 12];
-    let bins = frames.first().map(|f| f.len()).unwrap_or(0);
-
-    // ビン → ピッチクラス を事前計算 (A0=27.5Hz 〜 5kHz の楽音域に限定)。
-    let mut pc_of_bin = vec![None; bins];
-    for (b, slot) in pc_of_bin.iter_mut().enumerate().skip(1) {
-        let f = b as f64 * rate as f64 / FFT_SIZE as f64;
-        if !(27.5..=5000.0).contains(&f) {
-            continue;
-        }
-        let midi = 69.0 + 12.0 * (f / 440.0).log2();
-        *slot = Some((midi.round() as i64).rem_euclid(12) as usize);
-    }
-
-    for frame in frames {
-        for (b, &m) in frame.iter().enumerate() {
-            if let Some(Some(pc)) = pc_of_bin.get(b) {
-                chroma[*pc] += m as f64;
-            }
-        }
-    }
-
-    let sum: f64 = chroma.iter().sum();
-    if sum > 0.0 {
-        for c in chroma.iter_mut() {
-            *c /= sum;
-        }
-    }
-    chroma
-}
-
 /// Krumhansl-Schmuckler。12 主音 × {major, minor} の相関最大を選び Camelot へ。
-fn estimate_key(chroma: &[f64; 12]) -> (Option<String>, Option<String>, f64) {
+pub(super) fn estimate_key(chroma: &[f64; 12]) -> (Option<String>, Option<String>, f64) {
     if chroma.iter().sum::<f64>() <= 0.0 {
         return (None, None, 0.0);
     }
@@ -327,33 +386,7 @@ fn key_name(pc: usize, is_minor: bool) -> String {
     format!("{} {}", NAMES[pc], if is_minor { "minor" } else { "major" })
 }
 
-fn spectral_centroid(frames: &[Vec<f32>], rate: u32) -> f64 {
-    if frames.is_empty() {
-        return 0.0;
-    }
-    let mut total = 0.0f64;
-    let mut count = 0usize;
-    for frame in frames {
-        let mut num = 0.0f64;
-        let mut den = 0.0f64;
-        for (b, &m) in frame.iter().enumerate() {
-            let f = b as f64 * rate as f64 / FFT_SIZE as f64;
-            num += f * m as f64;
-            den += m as f64;
-        }
-        if den > 0.0 {
-            total += num / den;
-            count += 1;
-        }
-    }
-    if count == 0 {
-        0.0
-    } else {
-        total / count as f64
-    }
-}
-
-fn rms(x: &[f32]) -> f64 {
+pub(super) fn rms(x: &[f32]) -> f64 {
     if x.is_empty() {
         return 0.0;
     }
@@ -361,7 +394,7 @@ fn rms(x: &[f32]) -> f64 {
     (s / x.len() as f64).sqrt()
 }
 
-fn compute_energy(rms: f64, centroid: f64, onset_rate: f64) -> f64 {
+pub(super) fn compute_energy(rms: f64, centroid: f64, onset_rate: f64) -> f64 {
     let rms_db = if rms > 1e-9 {
         20.0 * rms.log10()
     } else {
@@ -374,7 +407,7 @@ fn compute_energy(rms: f64, centroid: f64, onset_rate: f64) -> f64 {
 }
 
 /// EBU R128 統合ラウドネス (LUFS) と ReplayGain 相当ゲイン (dB)。
-fn loudness(mono: &[f32], rate: u32) -> (Option<f64>, Option<f64>) {
+pub(super) fn loudness(mono: &[f32], rate: u32) -> (Option<f64>, Option<f64>) {
     use ebur128::{EbuR128, Mode};
     if mono.is_empty() || rate == 0 {
         return (None, None);
@@ -400,7 +433,7 @@ fn loudness(mono: &[f32], rate: u32) -> (Option<f64>, Option<f64>) {
 }
 
 /// 類似度用ベクトル: 各特徴を 0..1 へ正規化して連結 (先頭 5 次元 + クロマ 12 次元)。
-fn build_vector(
+pub(super) fn build_vector(
     bpm: Option<f64>,
     energy: f64,
     chroma: &[f64; 12],
@@ -439,8 +472,7 @@ mod tests {
         let sig: Vec<f32> = (0..n)
             .map(|i| (2.0 * PI * 440.0 * i as f32 / rate as f32).sin() * 0.8)
             .collect();
-        let frames = stft_magnitudes(&sig);
-        let chroma = chromagram(&frames, rate);
+        let chroma = spectral_pass(&sig, rate).chroma;
         let argmax = (0..12)
             .max_by(|&a, &b| chroma[a].total_cmp(&chroma[b]))
             .unwrap();
@@ -464,14 +496,14 @@ mod tests {
             }
             t += interval;
         }
-        let bpm = extract(&sig, rate).bpm.expect("bpm");
+        let bpm = extract(sig, rate).bpm.expect("bpm");
         assert!((bpm - 120.0).abs() < 6.0, "expected ~120 BPM, got {bpm}");
     }
 
     /// 無音 / 極短は panic せず None を返す。
     #[test]
     fn silence_is_safe() {
-        let f = extract(&[0.0f32; 1000], ANALYSIS_RATE);
+        let f = extract(vec![0.0f32; 1000], ANALYSIS_RATE);
         assert!(f.bpm.is_none());
         assert!(f.key_camelot.is_none());
     }

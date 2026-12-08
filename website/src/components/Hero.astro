@@ -1,0 +1,116 @@
+---
+// Splash page: the guide laid out on a Camelot wheel. Each page sits on its
+// key (inner ring = A, outer ring = B); empty keys stay empty. The track list
+// beside it is the same pages in sidebar order. The latest release (from
+// CHANGELOG.md) is in the middle of the wheel.
+import { keyedLinks, release, t } from "../lib/camelot";
+
+const route = Astro.locals.starlightRoute;
+const { entry, sidebar, lang } = route;
+const s = t(lang);
+const { title = entry.data.title, tagline, actions = [] } = entry.data.hero || {};
+const links = keyedLinks(sidebar as any);
+const byCode = new Map(links.map((l) => [l.code, l]));
+
+const rad = (deg: number) => (deg * Math.PI) / 180;
+const pt = (r: number, deg: number) =>
+  `${(r * Math.sin(rad(deg))).toFixed(2)} ${(-r * Math.cos(rad(deg))).toFixed(2)}`;
+const sector = (n: number, r0: number, r1: number) => {
+  const a0 = n * 30 - 14.2;
+  const a1 = n * 30 + 14.2;
+  return `M${pt(r1, a0)}A${r1} ${r1} 0 0 1 ${pt(r1, a1)}L${pt(r0, a1)}A${r0} ${r0} 0 0 0 ${pt(r0, a0)}Z`;
+};
+const RINGS = { B: [71, 98], A: [43, 69] } as const;
+const slots = Array.from({ length: 12 }, (_, i) => i + 1).flatMap((n) =>
+  (["B", "A"] as const).map((ring) => {
+    const code = `${n}${ring}`;
+    const [r0, r1] = RINGS[ring];
+    const [lx, ly] = pt((r0 + r1) / 2, n * 30).split(" ");
+    return { code, d: sector(n, r0, r1), lx, ly, link: byCode.get(code) };
+  }),
+);
+---
+
+<div class="cm-hero">
+  <div class="cm-hero__copy">
+    <h1 id="_top" data-page-title set:html={title} />
+    {tagline && <div class="cm-hero__tagline" set:html={tagline} />}
+    {
+      actions.length > 0 && (
+        <div class="cm-hero__actions">
+          {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+            <a href={href} class:list={["cm-btn", `cm-btn--${variant ?? "primary"}`, className]} {...attrs}>
+              <span>{text}</span>
+              {icon?.html && <Fragment set:html={icon.html} />}
+            </a>
+          ))}
+        </div>
+      )
+    }
+    <ol class="cm-tracklist" aria-label={s.wheel}>
+      {
+        links.map((l) => (
+          <li>
+            <a href={l.href} data-key={l.code} aria-current={l.isCurrent ? "page" : undefined}>
+              <span class="cm-keychip" translate="no">{l.code}</span>
+              <span>{l.label}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ol>
+  </div>
+
+  <div class="cm-hero__wheel">
+    <svg viewBox="-100 -100 200 200" class="cm-dial" role="group" aria-label={s.wheel}>
+      {
+        slots.map((sl) =>
+          sl.link ? (
+            <a
+              href={sl.link.href}
+              class:list={["cm-dial__slot", { "is-current": sl.link.isCurrent }]}
+              data-key={sl.code}
+              aria-label={`${sl.code} ${sl.link.label}`}
+            >
+              <title>{`${sl.code} ${sl.link.label}`}</title>
+              <path d={sl.d} />
+              <text x={sl.lx} y={sl.ly}>{sl.code}</text>
+            </a>
+          ) : (
+            <g class="cm-dial__slot is-empty" data-key={sl.code} aria-hidden="true">
+              <path d={sl.d} />
+              <text x={sl.lx} y={sl.ly}>{sl.code}</text>
+            </g>
+          ),
+        )
+      }
+      {
+        release.version && (
+          <a href={release.url} class="cm-dial__center">
+            <circle r="38" />
+            <text y="-3" class="cm-dial__ver">{release.version}</text>
+            {release.date && <text y="11" class="cm-dial__date">{release.date}</text>}
+          </a>
+        )
+      }
+    </svg>
+  </div>
+</div>
+
+<script>
+  // Pointing at a page in the list lights its slot on the wheel, and back.
+  const hero = document.querySelector(".cm-hero");
+  if (hero) {
+    const light = (code: string | undefined, on: boolean) => {
+      if (!code) return;
+      hero.querySelectorAll(`[data-key="${code}"]`).forEach((el) => el.classList.toggle("is-lit", on));
+    };
+    hero.querySelectorAll<HTMLElement | SVGElement>("a[data-key]").forEach((el) => {
+      const code = el.dataset.key;
+      el.addEventListener("pointerenter", () => light(code, true));
+      el.addEventListener("pointerleave", () => light(code, false));
+      el.addEventListener("focus", () => light(code, true));
+      el.addEventListener("blur", () => light(code, false));
+    });
+  }
+</script>

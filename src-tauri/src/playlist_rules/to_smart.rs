@@ -269,40 +269,26 @@ impl Converter<'_> {
     }
 
     /// 数値の境界値を文字列化する (rating は 0-100 → 星。割るだけなので 10 の倍数でなくても
-    /// 正確に写る: スマート側は半星の格子に無い値を rating ÷ 20 と比べる)。
+    /// 正確に写る)。rating は必ず小数点付き (60 → "3.0") にする: スマート条件で整数の星は
+    /// 「n〜n.5 星」の区間を表すが、Rules の値は 0-100 の **ちょうどその値** なので。
     fn number(&mut self, field: &str, v: f64) -> String {
         if field != "rating" {
             return format_number(v);
         }
-        format_number(crate::rating::rating_to_stars_exact(v))
+        crate::rating::rating_to_star_literal(v)
     }
 
-    /// rating の `equals` / `in` の 1 値を条件にする。Rules の値は 0-100 の **ちょうどその値**。
-    /// スマート条件の `is <整数星>` は半星も含む区間 (is 3 = 60〜79) なので、そのまま写すと
-    /// `equals: 60` が rating 70 の曲まで拾ってしまう。`>= v かつ <= v` (否定は `< v` または
-    /// `> v` または値なし) に展開して、ちょうどその値だけに一致させる。
+    /// rating の `equals` / `in` の 1 値を条件にする。Rules の値は 0-100 の **ちょうどその値** で、
+    /// 小数点付きの星 (`is 3.0`) がちょうどその値に一致する。否定 (`isNot`) は値なしの曲も含む。
     fn rating_equals(&mut self, expected: &serde_yaml::Value, negate: bool) -> Node {
         let Some(v) = self.value("rating", expected) else {
             return Node::Const(negate);
         };
-        if negate {
-            fold(
-                false,
-                vec![
-                    rule("rating", SmartOp::Lt, v.clone()),
-                    rule("rating", SmartOp::Gt, v),
-                    rule("rating", SmartOp::NotExists, ""),
-                ],
-            )
-        } else {
-            fold(
-                true,
-                vec![
-                    rule("rating", SmartOp::Gte, v.clone()),
-                    rule("rating", SmartOp::Lte, v),
-                ],
-            )
-        }
+        rule(
+            "rating",
+            if negate { SmartOp::IsNot } else { SmartOp::Is },
+            v,
+        )
     }
 
     /// equals / in の YAML スカラーを比較値の文字列にする。比較できない値 (配列など) は None。
@@ -592,7 +578,7 @@ mod tests {
     #[test]
     fn rating_is_converted_to_stars() {
         let (c, w) = convert_one("field: rating\ngte: 60");
-        assert_eq!(c.rules, vec![r("rating", SmartOp::Gte, "3")]);
+        assert_eq!(c.rules, vec![r("rating", SmartOp::Gte, "3.0")]);
         assert!(w.is_empty());
         let (c, w) = convert_one("field: rating\ngt: 65");
         assert_eq!(c.rules, vec![r("rating", SmartOp::Gt, "3.25")]);
@@ -608,19 +594,27 @@ mod tests {
             t.rating = Some(rating);
             assert_eq!(matches(&t, &c), want, "gte 60 vs {rating}");
         }
+        // lte / gt の整数境界も 0-100 の値そのまま (`3.0` なので 3〜3.5 星の区間にはならない)。
+        let (c, _) = convert_one("field: rating\nlte: 60");
+        assert_eq!(c.rules, vec![r("rating", SmartOp::Lte, "3.0")]);
+        for (rating, want) in [(60, true), (40, true), (61, false), (70, false)] {
+            t.rating = Some(rating);
+            assert_eq!(matches(&t, &c), want, "lte 60 vs {rating}");
+        }
+        let (c, _) = convert_one("field: rating\ngt: 60");
+        for (rating, want) in [(60, false), (61, true), (70, true), (80, true)] {
+            t.rating = Some(rating);
+            assert_eq!(matches(&t, &c), want, "gt 60 vs {rating}");
+        }
     }
 
     /// rating の equals / in は「ちょうどその値」。スマート条件の `is 3` は 60〜79 の区間なので、
-    /// `>= かつ <=` に展開して Rules の意味 (0-100 の値の一致) を保つ。
+    /// 小数点付きの `is 3.0` にして Rules の意味 (0-100 の値の一致) を保つ。
     #[test]
     fn rating_equals_stays_exact() {
         let (c, w) = convert_one("field: rating\nequals: 60");
         assert!(w.is_empty());
-        assert!(c.match_all);
-        assert_eq!(
-            c.rules,
-            vec![r("rating", SmartOp::Gte, "3"), r("rating", SmartOp::Lte, "3")]
-        );
+        assert_eq!(c.rules, vec![r("rating", SmartOp::Is, "3.0")]);
         let mut t = track(1);
         for (rating, want) in [(60, true), (70, false), (65, false), (59, false), (80, false)] {
             t.rating = Some(rating);
@@ -714,7 +708,7 @@ mod tests {
         assert!(c.match_all);
         assert_eq!(
             c.rules,
-            vec![r("rating", SmartOp::Gte, "3"), r("bpm", SmartOp::Gt, "100")]
+            vec![r("rating", SmartOp::Gte, "3.0"), r("bpm", SmartOp::Gt, "100")]
         );
         assert_eq!(c.groups.len(), 1);
         assert!(!c.groups[0].match_all);
@@ -753,7 +747,7 @@ mod tests {
         let (v, w) = convert_all(yaml);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(v.len(), 3);
-        assert_eq!(v[0].rules, vec![r("rating", SmartOp::Gte, "4")]);
+        assert_eq!(v[0].rules, vec![r("rating", SmartOp::Gte, "4.0")]);
         assert_eq!(
             v[1].rules,
             vec![

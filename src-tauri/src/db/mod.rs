@@ -46,6 +46,10 @@ pub fn forget_migrated(app_dir: &Path) {
         .remove(&key);
 }
 
+/// ライブラリの版 ([`Database::library_version`])。中身は一覧の ID 列キャッシュと同じ判定用の値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LibraryVersion(list_cache::Stamp);
+
 pub struct Database {
     pub(crate) conn: Connection,
     #[allow(dead_code)]
@@ -175,6 +179,33 @@ impl Database {
         self.lists.get_or_compute(list, compute)
     }
 
+    /// ライブラリの版を読む (計算を始める前に呼ぶ)。一覧以外のプロセス内キャッシュ用 (#297)。
+    /// 計算のあと [`Self::library_version_settled`] で覚えてよい値にし、使う前に
+    /// [`Self::library_revalidate`] で確かめる。判定は一覧の ID 列キャッシュ ([`list_cache`]) と同じ。
+    pub fn library_version(&self) -> LibraryVersion {
+        LibraryVersion(self.lists.stamp())
+    }
+
+    /// `before` から今までに書き込みが入っていなければ、覚えてよい版 (入っていたら None = 覚えない)。
+    pub fn library_version_settled(&self, before: LibraryVersion) -> Option<LibraryVersion> {
+        self.lists.settled(before.0).map(LibraryVersion)
+    }
+
+    /// `version` の時点から、ライブラリ (一覧に関係するテーブル) が書き換わっていなければ、
+    /// 今の時点に付け替えた版を返す (書き換わっていたら None)。呼び出し側は返った版で覚え直す。
+    ///
+    /// 確実に気づけるもの: このプロセスの、一覧に関係するテーブルへの書き込みと、DB の差し替え (復元)。
+    /// 別プロセス (や見張りの無いコネクション) の書き込みは data_version の変化で気づくが、前回の確認から
+    /// 今回の確認までのあいだに、このプロセスの (一覧に関係しない) コミットも入っていると、どちらの
+    /// せいで変わったか区別できず見落とす。一覧のキャッシュと同じく、呼び出し側で寿命 ([`list_cache::TTL`])
+    /// を設けて上限を決めること。
+    pub fn library_revalidate(&self, version: &LibraryVersion) -> Option<LibraryVersion> {
+        self.lists.revalidate(&version.0).map(LibraryVersion)
+    }
+
+    /// 一覧以外のプロセス内キャッシュの寿命 (一覧の ID 列キャッシュと同じ)。
+    pub const LIBRARY_CACHE_TTL: std::time::Duration = list_cache::TTL;
+
     /// このコネクションでは一覧の ID 列キャッシュを使わない (毎回計算し、覚えない)。
     /// HTTP API の問い合わせ用: 外部クライアントの検索が、デスクトップの一覧のキャッシュを追い出さない。
     pub fn bypass_list_cache(mut self) -> Self {
@@ -253,6 +284,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     migrate_sync_tables(conn)?;
     migrate_tags(conn)?;
     migrate_tech_meta(conn)?;
+    migrate_smart_rating_literals(conn)?;
     // 再生キュー / 再生状態の永続化 (#159)。
     playback::migrate_playback_tables(conn)?;
     Ok(())
@@ -581,6 +613,59 @@ fn migrate_persistent_ids(conn: &Connection) -> Result<()> {
         .collect::<Vec<_>>()
         .join("; ");
     crate::logging::write_line("info", &format!("migrate_persistent_ids: done ({summary})"));
+    Ok(())
+}
+
+/// [`migrate_smart_rating_literals`] の実施済みフラグ (`app_state` のキー)。
+pub(crate) const SMART_RATING_LITERALS_KEY: &str = "migration.smart_rating_literals_199";
+
+/// #199: 保存済みスマート条件の rating を、以前 (v0.21〜v0.24) と同じ一致結果になる新しい書き方に
+/// 書き換える ([`crate::smart::migrate_legacy_rating_literals`])。`app_state` のフラグで **1 回だけ** 行う
+/// (アップグレード後にユーザーが新しい意味で書いた `> 3` を、次の起動で書き換えないため)。
+/// 書き換えた行だけ、アプリが保存するときと同じ形 (`SmartCriteria` の JSON) で書き戻す。
+/// 読めない JSON の行は触らない。
+fn migrate_smart_rating_literals(conn: &Connection) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?1",
+            [SMART_RATING_LITERALS_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT playlist_id, smart_criteria FROM playlists WHERE smart_criteria IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (playlist_id, json) in rows {
+        let Ok(mut criteria) = serde_json::from_str::<crate::models::SmartCriteria>(&json) else {
+            continue;
+        };
+        if crate::smart::migrate_legacy_rating_literals(&mut criteria) {
+            tx.execute(
+                "UPDATE playlists SET smart_criteria = ?1 WHERE playlist_id = ?2",
+                rusqlite::params![
+                    serde_json::to_string(&criteria)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+                    playlist_id
+                ],
+            )?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO app_state (key, value) VALUES (?1, '1')",
+        [SMART_RATING_LITERALS_KEY],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1465,6 +1550,73 @@ mod tests {
             )
             .unwrap();
         assert_eq!(local_count, 1);
+    }
+
+    /// #199: 保存済みスマート条件の rating を 1 回だけ書き換える。ほかの行・読めない行は触らず、
+    /// 実施後にユーザーが新しい意味で書いた条件は次の起動でも書き換えない。
+    #[test]
+    fn smart_rating_literals_migration_runs_once() {
+        let conn = legacy_connection();
+        let legacy = r#"{"matchAll":true,"rules":[{"field":"rating","op":"gt","value":"3"},{"field":"rating","op":"lte","value":"4"},{"field":"rating","op":"gte","value":"3"}],"groups":[{"matchAll":false,"rules":[{"field":"rating","op":"is","value":"3.5"},{"field":"genre","op":"is","value":"House"}],"groups":[]}],"limit":null,"sortBy":null,"sortDesc":false}"#;
+        let untouched = r#"{"matchAll":true,"rules":[{"field":"genre","op":"is","value":"3"}],"limit":null,"sortBy":null,"sortDesc":false}"#;
+        let broken = r#"{"matchAll":tru"#;
+        conn.execute(
+            "INSERT INTO playlists (playlist_id, persistent_id, name, is_smart, smart_criteria) VALUES
+                 (1, 'P1', 'legacy', 1, ?1), (2, 'P2', 'genre', 1, ?2), (3, 'P3', 'broken', 1, ?3),
+                 (4, 'P4', 'plain', 0, NULL)",
+            rusqlite::params![legacy, untouched, broken],
+        )
+        .unwrap();
+        let read = |id: i64| -> Option<String> {
+            conn.query_row(
+                "SELECT smart_criteria FROM playlists WHERE playlist_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        migrate(&conn).unwrap();
+
+        let c: crate::models::SmartCriteria = serde_json::from_str(&read(1).unwrap()).unwrap();
+        let values: Vec<(&str, &str)> = c
+            .rules
+            .iter()
+            .map(|r| (r.field.as_str(), r.value.as_str()))
+            .collect();
+        assert_eq!(
+            values,
+            vec![("rating", "3.0"), ("rating", "4.0"), ("rating", "3")]
+        );
+        let inner: Vec<String> = c.groups[0]
+            .rules
+            .iter()
+            .chain(c.groups[0].groups.iter().flat_map(|g| g.rules.iter()))
+            .map(|r| format!("{:?} {}", r.op, r.value))
+            .collect();
+        assert_eq!(inner, vec!["Is House", "Gte 3.5", "Lt 4"]);
+        assert_eq!(read(2).as_deref(), Some(untouched));
+        assert_eq!(read(3).as_deref(), Some(broken));
+        assert_eq!(read(4), None);
+        let flag: String = conn
+            .query_row(
+                "SELECT value FROM app_state WHERE key = ?1",
+                [SMART_RATING_LITERALS_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(flag, "1");
+
+        // 2 回目: 何も変えない (アップグレード後に書いた `> 3` は新しい意味のまま)。
+        let after_first = read(1);
+        let user_new = r#"{"matchAll":true,"rules":[{"field":"rating","op":"gt","value":"3"}],"limit":null,"sortBy":null,"sortDesc":false}"#;
+        conn.execute(
+            "UPDATE playlists SET smart_criteria = ?1 WHERE playlist_id = 2",
+            [user_new],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(read(1), after_first);
+        assert_eq!(read(2).as_deref(), Some(user_new));
     }
 
     #[test]

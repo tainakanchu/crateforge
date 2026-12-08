@@ -21,10 +21,11 @@ pub mod suggest;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::db::Database;
+use crate::db::{Database, LibraryVersion};
 use crate::library_match::MatchIndex;
 use icecast::IcecastServer;
 use ogg::TrackInfo;
@@ -133,6 +134,20 @@ pub struct NowPlayingService {
     /// `inner` より先に取る (`inner` を握ったままこれを取らない)。
     apply: Arc<Mutex<()>>,
     env: Arc<dyn Env>,
+    /// 照合用の索引 ([`Self::match_index`])。ライブラリが書き換わるまで (最長 `index_max_age`) 使い回す。
+    index: Arc<Mutex<Option<CachedIndex>>>,
+    /// 索引の寿命。別プロセスの書き込みを見落としうる時間の上限 ([`Database::library_revalidate`])。
+    index_max_age: Duration,
+    /// テスト用: 索引を作った回数。
+    #[cfg(test)]
+    index_builds: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// 使い回している照合用の索引。
+struct CachedIndex {
+    version: LibraryVersion,
+    built_at: Instant,
+    index: Arc<MatchIndex>,
 }
 
 fn now_ms() -> i64 {
@@ -154,7 +169,55 @@ impl NowPlayingService {
             })),
             apply: Arc::new(Mutex::new(())),
             env,
+            index: Arc::new(Mutex::new(None)),
+            index_max_age: Database::LIBRARY_CACHE_TTL,
+            #[cfg(test)]
+            index_builds: Default::default(),
         }
+    }
+
+    /// 照合用の索引。ライブラリ (一覧に関係するテーブル) が書き換わるまで使い回し、
+    /// 書き換わっていたら作り直す (#297)。曲が変わるたびに全曲を読んで正規化し直さない。
+    /// 書き換わったかの判定は一覧の ID 列キャッシュと同じ ([`Database::library_revalidate`])。
+    /// 別プロセスの書き込みは見落とすことがあるので、`index_max_age` (一覧のキャッシュと同じ 60 秒) を
+    /// 過ぎたら作り直す。作り直しは 1 つずつ (同時に曲が届いても索引を二重に作らない)。
+    fn match_index(&self, db: &Database) -> rusqlite::Result<Arc<MatchIndex>> {
+        let mut slot = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = slot.as_mut() {
+            if cached.built_at.elapsed() < self.index_max_age {
+                if let Some(version) = db.library_revalidate(&cached.version) {
+                    // 今の時点に付け替える (次の確認では、ここから先の書き込みだけを見る)。
+                    cached.version = version;
+                    return Ok(cached.index.clone());
+                }
+            }
+        }
+        // 古い索引を先に手放す (作り直しのあいだ 2 つ分のメモリを持たない)。
+        // ほかで使っている途中のものは、その呼び出しが終われば消える。
+        *slot = None;
+        let before = db.library_version();
+        let built_at = Instant::now();
+        let mut rows = db.library_match_rows()?;
+        // 曲名・アーティストの照合ではファイルの場所を使わないので持たない。
+        for r in &mut rows {
+            r.location_path = None;
+        }
+        let index = Arc::new(MatchIndex::new(rows));
+        #[cfg(test)]
+        self.index_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // 作っている途中に書き込みが入っていたら覚えない (次の曲で作り直す)。
+        *slot = db.library_version_settled(before).map(|version| CachedIndex {
+            version,
+            built_at,
+            index: index.clone(),
+        });
+        Ok(index)
+    }
+
+    /// 使い回している照合用の索引を捨てる (受信を止めたとき・セッションを消したとき・終了時)。
+    fn drop_match_index(&self) {
+        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn lock_apply(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -237,9 +300,8 @@ impl NowPlayingService {
         };
         match self.env.open_db() {
             Ok(db) => {
-                match db.library_match_rows() {
-                    Ok(rows) => {
-                        let index = MatchIndex::new(rows);
+                match self.match_index(&db) {
+                    Ok(index) => {
                         let r = matching::resolve(&index, &info.artist, &info.title);
                         entry.candidates = r.candidates.iter().filter_map(|&id| brief(&db, id)).collect();
                         let remembered = choices
@@ -312,6 +374,7 @@ impl NowPlayingService {
 
     /// 履歴 (このセッションでかけた曲) を消す。選び直しの記憶は残す。
     pub fn reset_session(&self) -> Snapshot {
+        self.drop_match_index();
         let mut inner = self.lock();
         inner.history.clear();
         inner.last_raw = None;
@@ -357,6 +420,9 @@ impl NowPlayingService {
         db.set_state(STATE_ENABLED, if enabled { "1" } else { "0" })
             .and_then(|_| db.set_state(STATE_PORT, &port.to_string()))
             .map_err(|e| e.to_string())?;
+        if !enabled {
+            self.drop_match_index();
+        }
         Ok(self.apply_icecast_serialized(enabled, port))
     }
 
@@ -454,6 +520,7 @@ impl NowPlayingService {
         if let Some(s) = old {
             s.stop();
         }
+        self.drop_match_index();
     }
 }
 
@@ -710,6 +777,244 @@ mod tests {
         drop(c);
         let s = svc.apply_icecast(false, 0);
         assert!(!s.icecast.running);
+    }
+
+    fn builds(svc: &NowPlayingService) -> usize {
+        svc.index_builds.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// #297: 照合用の索引は曲が変わるたびに作り直さず使い回す。ライブラリに関係しない書き込み
+    /// (設定の保存など) でも作り直さない。そのあと別プロセスが曲名を変えたら、次の曲で作り直す。
+    /// 照合結果は、毎回ライブラリから作った索引で引いたものと同じ。
+    #[test]
+    fn match_index_is_reused_across_track_changes() {
+        use suggest::reference::{seed_library, Rng};
+        let (svc, rx, env) = service();
+        let db = env.open_db().unwrap();
+        // service() の 6 曲と重ならないよう 1001 番から。
+        seed_library(&db, 1001, 2000, 7);
+        // ライブラリに関係するコミットの直後 (list_cache の SETTLE = 250ms 以内) に作った索引は「確定前」で、
+        // そのあと何かコミットされると (関係しない書き込みでも) 安全側に作り直す。ここでは確定してから始める。
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // 合成ライブラリの曲名と同じ形の曲名 (一致する曲がある・ない・括弧違い) とアーティストを混ぜる。
+        let mut rng = Rng(99);
+        let mut queries: Vec<(String, String)> = (0..60)
+            .map(|i| {
+                let n = 100 + rng.below(2000) as i64;
+                let title = match i % 3 {
+                    0 => format!("Track {} (Mix {})", (n * 7919) % 2000, n % 7),
+                    1 => format!("Track {}", (n * 7919) % 2000),
+                    _ => format!("Nope {n}"),
+                };
+                (format!("Artist {}", rng.below(400)), title)
+            })
+            .collect();
+        queries.push(("Z".into(), "Dup".into()));
+        queries.push(("Karanabe".into(), "テスト曲 One".into()));
+        for (i, (artist, title)) in queries.iter().enumerate() {
+            if i == 20 {
+                // ライブラリに関係しない書き込み。
+                db.set_state(STATE_PORT, "8011").unwrap();
+            }
+            if i == 30 {
+                // 別プロセス (見張りの無いコネクション) が、この曲名に変える。i == 20 の書き込みは
+                // その後の照合で確認済み (付け替え済み) なので、すぐ気づいて作り直す。
+                let other = rusqlite::Connection::open(env.dir.path().join("library.db")).unwrap();
+                other
+                    .execute("UPDATE tracks SET name = ?1, artist = ?2 WHERE track_id = 1001", [title, artist])
+                    .unwrap();
+                assert_eq!(builds(&svc), 1);
+            }
+            svc.on_raw(info(artist, title), Source::Icecast, None);
+            let cur = rx.recv().unwrap().current.unwrap();
+            let fresh = MatchIndex::new(db.library_match_rows().unwrap());
+            let want = matching::resolve(&fresh, artist, title);
+            let got: Vec<i64> = cur.candidates.iter().map(|c| c.track_id).collect();
+            assert_eq!(got, want.candidates, "{artist} / {title}");
+            assert_eq!(cur.track_id, want.candidates.first().copied());
+            let state = match (want.candidates.is_empty(), want.confident) {
+                (true, _) => MatchState::NotFound,
+                (false, true) => MatchState::Matched,
+                (false, false) => MatchState::Ambiguous,
+            };
+            assert_eq!(cur.match_state, state, "{artist} / {title}");
+            if i == 30 {
+                assert!(got.contains(&1001), "{got:?}");
+            }
+        }
+        assert_eq!(builds(&svc), 2);
+    }
+
+    /// #297: 別プロセスの書き込みに気づける範囲。
+    /// - このプロセスの (ライブラリに関係しない) コミットを照合で確認したあとなら、次の曲ですぐ作り直す。
+    /// - 確認と確認のあいだに、関係しないコミットと別プロセスの書き込みが両方入ると見落とすが、
+    ///   索引の寿命 (本番は 60 秒) を過ぎたら作り直す。
+    #[test]
+    fn match_index_external_write_is_noticed_within_max_age() {
+        let (mut svc, rx, env) = service();
+        svc.index_max_age = Duration::from_secs(2);
+        // service() の書き込みが確定してから (確定前に作った索引は別の規則で作り直すので)。
+        std::thread::sleep(Duration::from_millis(300));
+        let play = |artist: &str, title: &str| {
+            svc.on_raw(info(artist, title), Source::Icecast, None);
+            let cur = rx.recv().unwrap().current.unwrap();
+            (cur.match_state, cur.track_id)
+        };
+        assert_eq!(play("X", "Near"), (MatchState::Matched, Some(3)));
+        let db = env.open_db().unwrap();
+        let other = rusqlite::Connection::open(env.dir.path().join("library.db")).unwrap();
+
+        // 関係しないコミット → 照合 (付け替え) → 別プロセスの書き込み: すぐ気づく。
+        db.set_state(STATE_PORT, "8011").unwrap();
+        assert_eq!(play("Y", "Far"), (MatchState::Matched, Some(4)));
+        other
+            .execute("UPDATE tracks SET name = 'Renamed Near' WHERE track_id = 3", [])
+            .unwrap();
+        assert_eq!(play("X", "Renamed Near"), (MatchState::Matched, Some(3)));
+        assert_eq!(builds(&svc), 2);
+
+        // 関係しないコミットと別プロセスの書き込みが、確認のあいだに両方入る: その場では見落とす。
+        db.set_state(STATE_PORT, "8012").unwrap();
+        other
+            .execute("UPDATE tracks SET name = 'Renamed Far' WHERE track_id = 4", [])
+            .unwrap();
+        assert_eq!(play("Y", "Renamed Far").0, MatchState::NotFound);
+        assert_eq!(builds(&svc), 2);
+        // 寿命を過ぎたら作り直して気づく。
+        std::thread::sleep(Duration::from_millis(2100));
+        assert_eq!(play("X", "Renamed Near"), (MatchState::Matched, Some(3)));
+        assert_eq!(play("Y", "Renamed Far"), (MatchState::Matched, Some(4)));
+        assert_eq!(builds(&svc), 3);
+    }
+
+    /// 受信を止めたとき・セッションを消したとき・終了時に、使い回している索引を手放す。
+    #[test]
+    fn match_index_is_dropped_when_not_needed() {
+        let (svc, rx, _env) = service();
+        let has_index = |svc: &NowPlayingService| svc.index.lock().unwrap().is_some();
+        std::thread::sleep(Duration::from_millis(300));
+        let play = |artist: &str, title: &str| {
+            svc.on_raw(info(artist, title), Source::Icecast, None);
+            rx.recv().unwrap();
+        };
+        play("X", "Near");
+        assert!(has_index(&svc));
+        svc.reset_session();
+        assert!(!has_index(&svc));
+        play("X", "Near");
+        assert!(has_index(&svc));
+        svc.configure_icecast(false, 8011).unwrap();
+        assert!(!has_index(&svc));
+        play("Y", "Far");
+        assert!(has_index(&svc));
+        svc.shutdown();
+        assert!(!has_index(&svc));
+    }
+
+    /// #297: ライブラリが書き換わったら (このアプリの書き込みでも、別プロセスの書き込みでも)、
+    /// 次の曲で索引を作り直し、新しい曲・変わった曲名で照合できる。
+    #[test]
+    fn match_index_rebuilt_after_library_change() {
+        let (svc, rx, env) = service();
+        svc.on_raw(info("New Artist", "New Song"), Source::Icecast, None);
+        assert_eq!(rx.recv().unwrap().current.unwrap().match_state, MatchState::NotFound);
+        svc.on_raw(info("X", "Near"), Source::Icecast, None);
+        assert_eq!(rx.recv().unwrap().current.unwrap().track_id, Some(3));
+        assert_eq!(builds(&svc), 1);
+
+        // このアプリ (別のコネクション) が曲を追加する。
+        let db = env.open_db().unwrap();
+        seed(&db, 7, "New Song", "New Artist", "[0.3, 0.0]", 123.0, "8A");
+        svc.on_raw(info("New Artist", "New Song"), Source::Icecast, None);
+        let cur = rx.recv().unwrap().current.unwrap();
+        assert_eq!((cur.match_state, cur.track_id), (MatchState::Matched, Some(7)));
+        assert_eq!(builds(&svc), 2);
+        svc.on_raw(info("X", "Near"), Source::Icecast, None);
+        rx.recv().unwrap();
+        assert_eq!(builds(&svc), 2);
+
+        // 別プロセス (このアプリの書き込みの見張りを通らないコネクション) が曲名を変える。
+        let other = rusqlite::Connection::open(env.dir.path().join("library.db")).unwrap();
+        other
+            .execute("UPDATE tracks SET name = 'Renamed Song' WHERE track_id = 7", [])
+            .unwrap();
+        svc.on_raw(info("New Artist", "Renamed Song"), Source::Icecast, None);
+        let cur = rx.recv().unwrap().current.unwrap();
+        assert_eq!((cur.match_state, cur.track_id), (MatchState::Matched, Some(7)));
+        assert_eq!(builds(&svc), 3);
+    }
+
+    /// #297 の計測: 4 万曲の合成ライブラリで、曲が変わったときの照合と提案の時間を前の実装と比べる。
+    /// `cargo test --release --lib now_playing::tests::now_playing_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn now_playing_bench() {
+        use std::time::Instant;
+        use suggest::reference::{seed_library, suggest_old};
+        const N: i64 = 40_000;
+        let (svc, rx, env) = service();
+        let db = env.open_db().unwrap();
+        let t = Instant::now();
+        seed_library(&db, 1001, N, 297); // service() の 6 曲と重ならないよう 1001 番から。
+        println!("seed {N} tracks: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let time = |label: &str, runs: usize, f: &mut dyn FnMut(usize)| {
+            let mut v = Vec::with_capacity(runs);
+            for i in 0..runs {
+                let t = Instant::now();
+                f(i);
+                v.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            v.sort_by(|a, b| a.total_cmp(b));
+            println!("{label}: median {:.2} ms, min {:.2} ms ({runs} runs)", v[runs / 2], v[0]);
+        };
+        let title = |i: usize| format!("Track {} (Mix {})", (i as i64 * 7919) % N, i % 7);
+
+        // 前: 曲が変わるたびに DB を開き、全曲を読んで索引を作る。
+        time("match/old (open + rows + MatchIndex::new + resolve)", 10, &mut |i| {
+            let db = env.open_db().unwrap();
+            let index = MatchIndex::new(db.library_match_rows().unwrap());
+            std::hint::black_box(matching::resolve(&index, "Artist 1", &title(i)));
+        });
+        time("  of which open_db", 10, &mut |_| {
+            std::hint::black_box(env.open_db().unwrap());
+        });
+        time("  of which library_match_rows", 10, &mut |_| {
+            std::hint::black_box(db.library_match_rows().unwrap());
+        });
+        // 今: 最初の 1 回だけ索引を作り、あとは使い回す (on_raw 全体: 照合 + 候補の要約 + 通知)。
+        time("match/new on_raw, first (builds index)", 1, &mut |i| {
+            svc.on_raw(info("Artist 1", &title(1000 + i)), Source::Icecast, None);
+            rx.recv().unwrap();
+        });
+        time("match/new on_raw, next track changes", 30, &mut |i| {
+            svc.on_raw(info("Artist 1", &title(2000 + i)), Source::Icecast, None);
+            rx.recv().unwrap();
+        });
+        assert_eq!(builds(&svc), 1);
+
+        let exclude: HashSet<i64> = (1100..1130).collect();
+        let w = SuggestWeights {
+            key: 0.5,
+            same_artist: 0.3,
+            same_genre: 0.3,
+            ..Default::default()
+        };
+        time("  get_all_analysis (both, unchanged by #297)", 5, &mut |_| {
+            std::hint::black_box(db.get_all_analysis().unwrap());
+        });
+        for limit in [8usize, 200] {
+            let o = SuggestOpts { limit, ..Default::default() };
+            assert_eq!(
+                suggest::suggest(&db, 1042, &exclude, &w, &o).unwrap(),
+                suggest_old(&db, 1042, &exclude, &w, &o).unwrap()
+            );
+            time(&format!("suggest/old limit={limit}"), 5, &mut |_| {
+                std::hint::black_box(suggest_old(&db, 1042, &exclude, &w, &o).unwrap());
+            });
+            time(&format!("suggest/new limit={limit}"), 5, &mut |_| {
+                std::hint::black_box(suggest::suggest(&db, 1042, &exclude, &w, &o).unwrap());
+            });
+        }
     }
 
     /// ffmpeg の icecast 出力 (本物の Ogg Vorbis エンコーダ) で確かめる。ffmpeg が要るので手動で実行する:
