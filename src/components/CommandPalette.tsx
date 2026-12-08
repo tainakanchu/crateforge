@@ -44,6 +44,9 @@ function CommandPaletteDialog({ getContext, onRun }: CommandPaletteProps) {
   const listRef = useRef<HTMLUListElement>(null);
   // IME の変換中 (compositionstart〜compositionend)。isComposing を立てない WebView 向け。
   const composingRef = useRef(false);
+  // 最後に見たポインタの位置。キー操作で一覧がスクロールすると、止まったままのカーソルの下の行に
+  // mousemove が届く (WebKit / Chromium)。位置が変わっていない mousemove では選択を動かさない。
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const trapTab = useFocusTrap(dialogRef);
 
   // 候補の有効・無効と二段階の候補は、ストアのこれらの値から作る (getContext が読む値)。
@@ -103,6 +106,13 @@ function CommandPaletteDialog({ getContext, onRun }: CommandPaletteProps) {
   // キーはダイアログで受ける (入力欄から上がってきたものも、何かの拍子にダイアログ自体に
   // フォーカスがあるときも同じに扱う)。
   const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    // 入力欄以外のボタン (「戻る」のパンくず) の Enter / Space はボタンの既定動作 (クリック) に任せる。
+    // ここで受けると、戻らずに選択中の候補を実行してしまう。
+    const target = e.target as HTMLElement;
+    if (target !== inputRef.current && target.tagName === "BUTTON" && (e.key === "Enter" || e.key === " ")) {
+      e.stopPropagation();
+      return;
+    }
     const intent = paletteKeyIntent(
       {
         key: e.key,
@@ -215,7 +225,12 @@ function CommandPaletteDialog({ getContext, onRun }: CommandPaletteProps) {
                   (en.destructive ? " danger" : "")
                 }
                 title={en.disabledReason ?? undefined}
-                onMouseMove={() => {
+                onMouseMove={(e) => {
+                  const last = lastPointerRef.current;
+                  lastPointerRef.current = { x: e.clientX, y: e.clientY };
+                  // 開いてから最初の mousemove と、位置の変わらない mousemove (スクロールで行が
+                  // カーソルの下へ来ただけ) では選択を動かさない。
+                  if (!last || (last.x === e.clientX && last.y === e.clientY)) return;
                   if (!active) dispatch({ type: "setIndex", index: i });
                 }}
                 onClick={() => {

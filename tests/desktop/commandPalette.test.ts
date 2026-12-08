@@ -173,6 +173,30 @@ test("fuzzy: 飛び飛びのサブシーケンスも、どの当て方でも一�
   assert.equal(fuzzyScore("ba", "ab"), null);
 });
 
+test("fuzzy: 貼り付けた長いクエリでも、全候補の絞り込みがすぐ終わる", () => {
+  const { ctx } = fakeContext({ selectedTrackIds: [1] });
+  const long = "あいうえお playlist ".repeat(200); // 約 3400 文字
+  const playlists = Array.from({ length: 3000 }, (_, i) => ({
+    playlistId: i + 1,
+    name: `Playlist ${i} ${"x".repeat(i % 40)}`,
+    isFolder: false,
+    isSmart: false,
+  }));
+  const t0 = performance.now();
+  const root = paletteEntries(typeQuery({ ...PALETTE_CLOSED, open: true }, long), ctx);
+  let state: PaletteState = { ...PALETTE_CLOSED, open: true };
+  state = paletteReducer(state, { type: "push", commandId: "addToPlaylist", title: "プレイリストに追加…" });
+  const choices = paletteEntries(typeQuery(state, long), { ...ctx, playlists, recentPlaylistIds: [] });
+  const elapsed = performance.now() - t0;
+  assert.equal(root.length, 0);
+  assert.equal(choices.length, 0);
+  // 以前は 3000 件の候補で 3〜5 秒かかっていた (並列実行の揺れを見込んで余裕を持たせる)。
+  assert.ok(elapsed < 1500, `${elapsed}ms`);
+  // 長いだけで一致しうるもの (text より短いクエリ) は従来どおり一致する。
+  assert.notEqual(fuzzyScore("a".repeat(50), "a".repeat(60)), null);
+  assert.equal(fuzzyScore("a".repeat(61), "a".repeat(60)), null);
+});
+
 test("二段階: プレイリスト名の途中の文字 (mer) でも Summer Mix を絞り込める", () => {
   const { ctx } = fakeContext({
     selectedTrackIds: [1],

@@ -128,6 +128,15 @@ async function typeInto(input: HTMLInputElement, value: string) {
   });
 }
 
+async function mouseMove(target: Element, clientX: number, clientY: number) {
+  await act(async () => {
+    target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX, clientY }));
+  });
+}
+
+const activeIndex = () =>
+  Array.from(document.querySelectorAll(".cmdk-item")).findIndex((el) => el.getAttribute("data-active") === "true");
+
 async function mouseDown(target: Element) {
   let ev!: MouseEvent;
   await act(async () => {
@@ -181,9 +190,8 @@ describe("コマンドパレット × App", () => {
     await typeInto(input, "");
     const items = document.querySelectorAll(".cmdk-item");
     expect(items.length).toBeGreaterThan(2);
-    await act(async () => {
-      items[2].dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
-    });
+    await mouseMove(items[1], 10, 10);
+    await mouseMove(items[2], 10, 40);
     // パレットの中身は更新されている (数え漏れではない)。
     expect(document.querySelectorAll(".cmdk-item")[2].getAttribute("data-active")).toBe("true");
 
@@ -224,19 +232,84 @@ describe("コマンドパレット × App", () => {
 
   test("Triage の上で開いている間は、キーが Triage (capture) に漏れない", async () => {
     const { useStore } = await import("../../src/store/useStore");
+    const T2 = { ...TRACK, trackId: 2, name: "Second" } as Track;
     useStore.setState({ viewMode: "inbox", triageMode: true });
     await mountApp();
+    // 非 Tauri ではマウント時に Inbox の曲が空にされるので、描画後に入れる。
+    await act(async () => {
+      useStore.setState({ tracks: [TRACK, T2], triageIndex: 0, crate: [] });
+    });
     expect(renderCounts.TriagePanel ?? 0).toBeGreaterThan(0);
+    // 前提: パレットが閉じていれば、同じキーで Triage が動く (C で Crate に入る)。
+    await key(document.body, "c");
+    expect(useStore.getState().crate.map((t) => t.trackId)).toEqual([1]);
+    useStore.setState({ crate: [] });
+
     await openPalette();
     const dialog = document.querySelector<HTMLElement>(".cmdk")!;
     act(() => dialog.focus());
-    // ダイアログ (入力欄の外) で D / Esc を押しても Triage は抜けない・処理しない。
-    await key(dialog, "d");
-    expect(useStore.getState().triageMode).toBe(true);
+    // ダイアログ (入力欄の外) で押しても Triage は処理しない:
+    // D (完了: 一覧から外れる)・C (Crate へ)・J (次の曲)・S (あとで: 次の曲)。
+    for (const k of ["d", "c", "j", "s", "ArrowDown", " "]) {
+      act(() => dialog.focus());
+      await key(dialog, k);
+    }
+    const st = useStore.getState();
+    expect(st.tracks.map((t) => t.trackId)).toEqual([1, 2]);
+    expect(st.crate).toEqual([]);
+    expect(st.triageIndex).toBe(0);
+    // Esc はパレットが受けて閉じ、Triage は抜けない。
+    act(() => dialog.focus());
     await key(dialog, "Escape");
     expect(useStore.getState().triageMode).toBe(true);
-    // Esc はパレットが受けて閉じる。
     expect(document.querySelector(".cmdk")).toBeNull();
+  }, 30_000);
+
+  test("「戻る」ボタンにフォーカスがあるときの Enter / Space は戻る操作に任せ、候補を実行しない", async () => {
+    const { useStore } = await import("../../src/store/useStore");
+    const { command } = await import("../../src/commands/registry");
+    await mountApp();
+    // 一覧の切り替えで選択が消えるので、描画後に選ぶ。
+    await act(async () => {
+      useStore.setState({ selectedTrackIds: new Set([1]) });
+    });
+    const input = await openPalette();
+    await typeInto(input, command("rate").label);
+    expect(itemLabels()[0]).toBe(command("rate").label);
+    await key(input, "Enter");
+    const crumb = document.querySelector<HTMLButtonElement>(".cmdk-crumb")!;
+    expect(crumb).not.toBeNull();
+    const before = itemLabels();
+    act(() => crumb.focus());
+    for (const k of ["Enter", " "]) {
+      const ev = await key(crumb, k);
+      // 既定動作 (ボタンのクリック = 戻る) を止めない。
+      expect(ev.defaultPrevented, k).toBe(false);
+      // 候補は実行されず、パレットは同じ段のまま。
+      expect(document.querySelector(".cmdk")).not.toBeNull();
+      expect(itemLabels()).toEqual(before);
+    }
+    // クリック (Enter / Space の既定動作) で戻る。
+    await act(async () => crumb.click());
+    expect(document.querySelector(".cmdk-crumb")).toBeNull();
+  }, 30_000);
+
+  test("位置の変わらない mousemove (スクロールで行がカーソルの下に来ただけ) では選択を動かさない", async () => {
+    await mountApp();
+    const input = await openPalette();
+    const items = () => document.querySelectorAll(".cmdk-item");
+    // 開いて最初の mousemove は位置を覚えるだけ。
+    await mouseMove(items()[3], 50, 50);
+    expect(activeIndex()).toBe(0);
+    // 実際に動かせば選ぶ。
+    await mouseMove(items()[2], 50, 60);
+    expect(activeIndex()).toBe(2);
+    // キーで動かしたあと、同じ位置のまま別の行に mousemove が来ても選択はキーのまま。
+    await key(input, "ArrowDown");
+    await key(input, "ArrowDown");
+    expect(activeIndex()).toBe(4);
+    await mouseMove(items()[1], 50, 60);
+    expect(activeIndex()).toBe(4);
   }, 30_000);
 
   test("IME 変換の確定 (keyCode 229 / compositionstart〜end) の Enter では実行しない", async () => {
@@ -337,5 +410,69 @@ describe("コマンドパレット × App", () => {
     await typeInto(input, label);
     await key(input, "Enter");
     expect(itemLabels()).toContain("Summer Mix");
+  }, 30_000);
+
+  test("閉じると元の要素へフォーカスが戻り、選んだ処理はその後に走る (検索にフォーカス)", async () => {
+    const { command } = await import("../../src/commands/registry");
+    await mountApp();
+    const origin = document.createElement("button");
+    document.body.appendChild(origin);
+    act(() => origin.focus());
+
+    // Esc で閉じたら元の要素へ。
+    let input = await openPalette();
+    expect(document.activeElement).toBe(input);
+    await key(input, "Escape");
+    expect(document.activeElement).toBe(origin);
+
+    // 「検索にフォーカス」: 閉じたときの復帰のあとで実行するので、検索欄にフォーカスが残る。
+    input = await openPalette();
+    await typeInto(input, command("focusSearch").label);
+    expect(itemLabels()[0]).toBe(command("focusSearch").label);
+    await key(input, "Enter");
+    await settle();
+    expect(document.activeElement?.id).toBe("search-input");
+    origin.remove();
+  }, 30_000);
+
+  test("パレットから開いたジャンルタグのダイアログ: 入力で App を描き直さず、キャンセルしても書きかけが残る", async () => {
+    const { useStore } = await import("../../src/store/useStore");
+    const { command } = await import("../../src/commands/registry");
+    await mountApp();
+    // 一覧の切り替えで選択が消えるので、描画後に選ぶ。
+    await act(async () => {
+      useStore.setState({ selectedTrackIds: new Set([1]) });
+    });
+    const open = async () => {
+      const input = await openPalette();
+      await typeInto(input, command("addTag").label);
+      expect(itemLabels()[0]).toBe(command("addTag").label);
+      await key(input, "Enter");
+      await settle();
+      const tagInput = document.querySelector<HTMLInputElement>(".modal input.rip-input");
+      expect(tagInput, "tag input").not.toBeNull();
+      return tagInput!;
+    };
+    const tagInput = await open();
+    resetCounts();
+    await typeInto(tagInput, "D");
+    await typeInto(tagInput, "De");
+    expect(tagInput.value).toBe("De");
+    expect(renderCounts.App ?? 0).toBe(0);
+    // キャンセルして開き直すと書きかけが残る。
+    const cancel = Array.from(document.querySelectorAll<HTMLButtonElement>(".modal button.toolbar-btn")).find(
+      (b) => !b.classList.contains("primary"),
+    )!;
+    await act(async () => cancel.click());
+    expect(document.querySelector(".modal input.rip-input")).toBeNull();
+    expect((await open()).value).toBe("De");
+  }, 30_000);
+
+  test("ほかのダイアログ (ショートカット一覧) が開いている間は Ctrl+K で開かない", async () => {
+    await mountApp();
+    await key(document.body, "?");
+    expect(document.querySelector(".shortcut-help")).not.toBeNull();
+    await key(document.body, "k", { ctrlKey: true });
+    expect(document.querySelector(".cmdk")).toBeNull();
   }, 30_000);
 });

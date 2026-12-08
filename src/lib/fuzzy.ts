@@ -24,6 +24,17 @@ function isWordBoundary(text: string, i: number): boolean {
   return prev === prev.toLowerCase() && cur !== cur.toLowerCase();
 }
 
+// 同じクエリで全候補を順に調べるので、正規化した結果を 1 つだけ覚えておく。
+let lastQuery = "";
+let lastNormalized = "";
+function normalizeQuery(query: string): string {
+  if (query !== lastQuery) {
+    lastQuery = query;
+    lastNormalized = query.trim().toLowerCase().replace(/\s+/g, "");
+  }
+  return lastNormalized;
+}
+
 /**
  * text に query がサブシーケンスとして含まれればスコア、含まれなければ null。
  * クエリの空白は無視する ("get info" は "getinfo" として探す)。
@@ -33,10 +44,12 @@ function isWordBoundary(text: string, i: number): boolean {
  *  ほかの当て方があっても null にしていた: "mer" が "Summer Mix" に一致しない、など)
  */
 export function fuzzyScore(query: string, text: string): number | null {
-  const q = query.trim().toLowerCase().replace(/\s+/g, "");
+  const q = normalizeQuery(query);
   if (q === "") return 0;
   const lower = text.toLowerCase();
   const n = lower.length;
+  // text より長いクエリは一致しようがない (長い文字列を貼り付けても全ラベルで DP を回さない)。
+  if (q.length > n) return null;
   // toLowerCase で長さが変わる文字 (İ など) があると添字がずれるので、そのときは lower で境目を見る。
   const boundarySrc = text.length === n ? text : lower;
   const NONE = Number.NEGATIVE_INFINITY;
@@ -62,6 +75,8 @@ export function fuzzyScore(query: string, text: string): number | null {
       cur[j] = best + BASE + (isWordBoundary(boundarySrc, j) ? WORD_START : 0);
     }
     prev = cur;
+    // この文字をどこにも当てられなければ、残りを見るまでもなく不一致。
+    if (!cur.some((v) => v !== NONE)) return null;
   }
   let best = NONE;
   for (const v of prev) if (v > best) best = v;
