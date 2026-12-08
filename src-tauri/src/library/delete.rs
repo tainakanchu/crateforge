@@ -147,7 +147,7 @@ pub fn remove_tracks(
     // 3. 検証済みファイルを削除する。再試行しても DB に行は残っていないので、失敗は警告に留める。
     for path in files {
         if let Err(e) = std::fs::remove_file(&path) {
-            eprintln!("remove_file failed for {}: {}", path.display(), e);
+            crate::elog!("remove_file failed for {}: {}", path.display(), e);
             crate::logging::write_line(
                 "warn",
                 &format!("failed to delete file {}: {}", path.display(), e),

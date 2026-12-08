@@ -126,7 +126,7 @@ pub fn show_main_window(app: &AppHandle) {
             Ok(w) => w,
             Err(e) => {
                 crate::logging::write_line("error", &format!("cannot open the main window: {e}"));
-                eprintln!("crateforge: cannot open the main window: {e}");
+                crate::elog!("crateforge: cannot open the main window: {e}");
                 return;
             }
         },
@@ -213,7 +213,7 @@ pub fn install_tray(app: &AppHandle) {
                 "cannot create the tray icon ({e}); the server keeps running. Open the window by starting crateforge again, or stop it with Ctrl+C"
             );
             crate::logging::write_line("warn", &msg);
-            eprintln!("crateforge: {msg}");
+            crate::elog!("crateforge: {msg}");
         }
     }
 }

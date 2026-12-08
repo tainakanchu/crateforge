@@ -81,7 +81,7 @@ pub fn run_cli(action: AutostartAction) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("crateforge: autostart: {e}");
+            crate::elog!("crateforge: autostart: {e}");
             1
         }
     }

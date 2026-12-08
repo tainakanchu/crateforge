@@ -171,7 +171,7 @@ impl Database {
             }
         }
         if skipped_refs > 0 {
-            eprintln!(
+            crate::elog!(
                 "Warning: playlist '{}' skipped {} track reference(s) missing from the import",
                 raw.get_str("Name").unwrap_or("Untitled"),
                 skipped_refs

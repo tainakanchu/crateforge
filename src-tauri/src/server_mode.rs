@@ -179,7 +179,7 @@ pub fn run(args: ServerArgs) -> i32 {
     let dirs = match resolve_dirs(args.data_dir.as_deref()) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("crateforge: {e}");
+            crate::elog!("crateforge: {e}");
             return 1;
         }
     };
@@ -190,11 +190,11 @@ pub fn run(args: ServerArgs) -> i32 {
     let _lock = match acquire_lock(&dirs.data) {
         Ok(Some(f)) => f,
         Ok(None) => {
-            eprintln!("crateforge: {}", lock_busy_message(&dirs.data));
+            crate::elog!("crateforge: {}", lock_busy_message(&dirs.data));
             return 1;
         }
         Err(e) => {
-            eprintln!(
+            crate::elog!(
                 "crateforge: cannot lock {}: {e}",
                 dirs.data.join(LOCK_FILE).display()
             );
@@ -230,7 +230,7 @@ pub fn run(args: ServerArgs) -> i32 {
             Err(e) => {
                 let msg = format!("cannot open the library database: {e}");
                 crate::logging::write_line("error", &msg);
-                eprintln!("crateforge: {msg}");
+                crate::elog!("crateforge: {msg}");
                 return 1;
             }
         };
@@ -239,7 +239,7 @@ pub fn run(args: ServerArgs) -> i32 {
             // `api_server_enabled` は見ない: サーバー常駐なので設定が off でも起動する。
             Ok((_enabled, port, lan, token)) => (port, lan, token),
             Err(e) => {
-                eprintln!("crateforge: cannot read settings: {e}");
+                crate::elog!("crateforge: cannot read settings: {e}");
                 return 1;
             }
         }
@@ -250,7 +250,7 @@ pub fn run(args: ServerArgs) -> i32 {
         .map_err(|e| e.to_string())
         .and_then(|db| crate::commands::api::ensure_lan_token(&db, lan, token.as_deref()))
     {
-        eprintln!("crateforge: cannot create the LAN token: {e}");
+        crate::elog!("crateforge: cannot create the LAN token: {e}");
         return 1;
     }
 
@@ -274,7 +274,7 @@ pub fn run(args: ServerArgs) -> i32 {
         Ok(c) => c,
         Err(e) => {
             crate::logging::write_line("error", &format!("API server start failed: {e}"));
-            eprintln!("crateforge: cannot start the API server: {e}");
+            crate::elog!("crateforge: cannot start the API server: {e}");
             return 1;
         }
     };
@@ -479,6 +479,14 @@ mod tests {
         // 同じデータでもう 1 つは取れない (同一プロセス内の別ハンドルでも排他になる)。
         assert!(acquire_lock(dir.path()).unwrap().is_none());
         drop(first);
-        assert!(acquire_lock(dir.path()).unwrap().is_some());
+        // 並行するほかのテストが子プロセスを fork した瞬間は、exec までロックの fd を
+        // 子が持っているので、解放直後の取り直しは少し待つ。
+        let reacquired = (0..50).any(|_| {
+            acquire_lock(dir.path()).unwrap().is_some() || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+        });
+        assert!(reacquired);
     }
 }

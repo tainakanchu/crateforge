@@ -187,7 +187,7 @@ where
                 &crate::library_match::replace::os_trash,
             );
             if r.status == ItemStatus::Failed {
-                eprintln!(
+                crate::elog!(
                     "convert-replace: track {track_id} failed: {:?} {:?}",
                     r.reason, r.message
                 );

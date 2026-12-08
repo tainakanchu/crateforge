@@ -107,7 +107,7 @@ where
                 Ok(_) => spawned += 1,
                 Err(e) => {
                     // 作れた分で進める。
-                    eprintln!("analyzer: spawn worker failed: {e}");
+                    crate::elog!("analyzer: spawn worker failed: {e}");
                     break;
                 }
             }
