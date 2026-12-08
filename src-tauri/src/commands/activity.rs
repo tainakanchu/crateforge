@@ -43,8 +43,8 @@ pub fn list_activity(
 }
 
 /// このアプリ (desktop) の戻せる最新の記録。無ければ null。
+/// `exclude` の記録は飛ばす (「元に戻す」で衝突し続けている記録)。
 #[tauri::command(async)]
-/// `exclude` の記録は飛ばす (直前に衝突で何も戻せなかった記録)。
 pub fn latest_undoable_activity(
     app: AppHandle,
     exclude: Option<Vec<i64>>,

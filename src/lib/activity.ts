@@ -317,7 +317,7 @@ export function undoResultMessage(result: UndoResult): string {
 export interface UndoLatestDeps {
   /**
    * desktop の戻せる最新の記録 (バックエンドで探す。一覧の 1 ページに限らない)。
-   * `exclude` の記録 (このセッションで衝突して戻せなかったもの) は飛ばす。
+   * `exclude` の記録 (今も衝突している記録) は飛ばす。
    */
   latestUndoable: (exclude: number[]) => Promise<ActivitySummary | null>;
   undoActivity: (id: number) => Promise<UndoResult>;
@@ -343,48 +343,75 @@ export function deleteFallbackToast(removedCount: number): string | null {
 /** 戻せる操作が無いときの文言。 */
 export const NOTHING_TO_UNDO = "戻せる操作がありません";
 
-let undoInFlight = false;
-/** 「元に戻す」(コマンド) で衝突した記録。次からは飛ばして、その前の記録を戻す (衝突で止まり続けない)。 */
-const conflictedIds = new Set<number>();
+/** 1 回の「元に戻す」で、衝突した記録を飛ばして遡る上限 (念のため)。 */
+const MAX_SKIPPED_CONFLICTS = 50;
 
 /**
- * 直近の戻せる操作を取り消す。衝突なら何もせず操作履歴を開いて衝突を見せる (トーストの「元に戻す」と同じ)。
- * 取り消しの途中にもう一度呼ばれたら何もしない (Ctrl+Z の連打で 2 件続けて戻さない)。
- * 戻したら true。
+ * 「元に戻す」(コマンド / Ctrl+Z) の実行役。状態 (実行中か・衝突した記録) を持つので、
+ * アプリでは 1 つ ([`undoLatestActivity`]) を使い、テストは作り直す。
  */
-export async function undoLatestActivity(deps: UndoLatestDeps): Promise<boolean> {
-  if (undoInFlight) return false;
-  undoInFlight = true;
-  try {
-    let latest: ActivitySummary | null;
+export function createUndoLatest() {
+  let inFlight = false;
+  /** 衝突を見せた記録。もう一度衝突したら黙って飛ばし、その前の記録を戻す。 */
+  const conflicted = new Set<number>();
+
+  /**
+   * 直近の戻せる操作を取り消す。衝突なら何もせず操作履歴を開いて衝突を見せる (トーストの「元に戻す」と同じ)。
+   * 前に衝突を見せた記録は、もう一度取り消してみて (衝突なら何も書かれない) 戻ればそれで終わり、
+   * また衝突すれば飛ばしてその前の記録を戻す (衝突で止まり続けない・解消した記録は順番どおり戻す)。
+   * 取り消しの途中にもう一度呼ばれたら何もしない (Ctrl+Z の連打で 2 件続けて戻さない)。戻したら true。
+   */
+  async function run(deps: UndoLatestDeps): Promise<boolean> {
+    if (inFlight) return false;
+    inFlight = true;
     try {
-      latest = await deps.latestUndoable([...conflictedIds]);
-    } catch (err) {
-      deps.notify("error", `元に戻せませんでした: ${err}`);
-      return false;
-    }
-    if (!latest || latest.source !== "desktop" || latest.undoState !== "available") {
+      const skip: number[] = [];
+      for (let n = 0; n <= MAX_SKIPPED_CONFLICTS; n++) {
+        let latest: ActivitySummary | null;
+        try {
+          latest = await deps.latestUndoable(skip);
+        } catch (err) {
+          deps.notify("error", `元に戻せませんでした: ${err}`);
+          return false;
+        }
+        if (!latest || latest.source !== "desktop" || latest.undoState !== "available") break;
+        let result: UndoResult;
+        try {
+          result = await deps.undoActivity(latest.id);
+        } catch (err) {
+          deps.notify("error", `元に戻せませんでした: ${err}`);
+          return false;
+        }
+        if (result.status === "undone") {
+          conflicted.delete(latest.id);
+          const msg = undoResultMessage(result);
+          deps.notify("success", latest.summary ? `${msg}: ${latest.summary}` : msg);
+          return true;
+        }
+        if (conflicted.has(latest.id)) {
+          skip.push(latest.id);
+          continue;
+        }
+        // 衝突: 何もせず衝突一覧を見せる (戻せる分は履歴の「衝突しない分だけ戻す」で)。
+        conflicted.add(latest.id);
+        deps.openActivity(latest.id, result);
+        return false;
+      }
       deps.notify("info", NOTHING_TO_UNDO);
       return false;
+    } finally {
+      inFlight = false;
     }
-    try {
-      const result = await deps.undoActivity(latest.id);
-      if (result.status === "undone") {
-        const msg = undoResultMessage(result);
-        deps.notify("success", latest.summary ? `${msg}: ${latest.summary}` : msg);
-        return true;
-      }
-      // 衝突: 何もせず衝突一覧を見せる (戻せる分は履歴の「衝突しない分だけ戻す」で)。
-      // 次に押したときはこの記録を飛ばす。
-      conflictedIds.add(latest.id);
-      deps.openActivity(latest.id, result);
-    } catch (err) {
-      deps.notify("error", `元に戻せませんでした: ${err}`);
-    }
-    return false;
-  } finally {
-    undoInFlight = false;
   }
+
+  return { run };
+}
+
+const sharedUndoLatest = createUndoLatest();
+
+/** アプリの「元に戻す」(コマンド / Ctrl+Z)。 */
+export function undoLatestActivity(deps: UndoLatestDeps): Promise<boolean> {
+  return sharedUndoLatest.run(deps);
 }
 
 /** 「さらに表示」で読んだページを一覧の末尾に足す (id の重複は先にあるほうを残す)。 */
