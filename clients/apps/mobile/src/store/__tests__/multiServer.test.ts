@@ -5,6 +5,7 @@
 import * as SecureStore from "expo-secure-store";
 
 import {
+  ApiError,
   getDataOwnerId,
   getLegacyCutoff,
   matchDiscovered,
@@ -52,6 +53,8 @@ interface FakeServer {
   name?: string;
   /** 受け付けるトークン（undefined ならトークン不要）。 */
   token?: string;
+  /** 401 に X-Crateforge-Server-Id を付ける（新しいデスクトップ）。 */
+  idOn401?: boolean;
 }
 let net: Record<string, FakeServer>;
 /** origin → 応答を止めておく Promise（gate() で作り、release で解く）。 */
@@ -80,9 +83,12 @@ const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
     status === 401
       ? { error: "unauthorized" }
       : { name: srv.name ?? "crateforge", version: "1", trackCount: 1, ...(srv.serverId ? { serverId: srv.serverId } : {}) };
+  const headers = new Map<string, string>();
+  if (status === 401 && srv.idOn401 && srv.serverId) headers.set("x-crateforge-server-id", srv.serverId);
   return {
     ok: status === 200,
     status,
+    headers: { get: (n: string) => headers.get(n.toLowerCase()) ?? null },
     json: async () => body,
     text: async () => JSON.stringify(body),
   } as unknown as Response;
@@ -1122,11 +1128,12 @@ describe("今の接続を変えない操作では、進行中の確認・接続�
   });
 });
 
-describe("1 サーバーの複数のアドレス（既知のアドレスは自動で消さない）", () => {
+describe("1 サーバーの複数のアドレス（利用者のアドレスは自動で消さない）", () => {
   const ALT = "http://10.0.0.7:8787"; // 家の LAN（mDNS）
   const urlsOf = (id: string) => useConnection.getState().servers[id].urls;
   const savedUrlsOf = (id: string) =>
     (registry().servers as Array<ServerEntry & { urls?: string[] }>).find((e) => e.id === id)?.urls;
+  const pinnedOf = (id: string) => useConnection.getState().servers[id].pinnedUrls;
 
   /** PORTABLE につないだ状態から始める（HOME の登録 URL = VPN 等の HOME_URL）。 */
   async function onPortable() {
@@ -1271,7 +1278,7 @@ describe("1 サーバーの複数のアドレス（既知のアドレスは自�
     expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe("http://10.0.0.9:8787");
   });
 
-  it("覚えておくアドレスは最近の 5 件まで", async () => {
+  it("利用者が入力したアドレスも 5 件まで（超えたら古いものから）", async () => {
     await onPortable();
     for (let k = 1; k <= 6; k++) {
       const u = `http://10.0.1.${k}:8787`;
@@ -1279,6 +1286,79 @@ describe("1 サーバーの複数のアドレス（既知のアドレスは自�
       await expect(useConnection.getState().connect(u, "home-tok")).resolves.toBe(true);
     }
     expect(urlsOf(HOME)).toEqual([6, 5, 4, 3, 2].map((k) => `http://10.0.1.${k}:8787`));
+  });
+
+  it("VPN（入力）は、DHCP で LAN の IP が 6 回変わっても（mDNS で覚えたアドレスに）押し出されない", async () => {
+    const VPN = "http://100.64.0.1:8787";
+    const lan = (k: number) => `http://10.0.2.${k}:8787`;
+    await onPortable();
+    net[VPN] = { serverId: HOME, token: "home-tok" };
+    await expect(useConnection.getState().connect(VPN, "home-tok")).resolves.toBe(true);
+    delete net[VPN]; // 家からは VPN は届かない
+    for (let k = 1; k <= 6; k++) {
+      if (k > 1) delete net[lan(k - 1)];
+      net[lan(k)] = { serverId: HOME, token: "home-tok" };
+      useConnection.getState().reportDiscovered([{ host: `10.0.2.${k}`, port: 8787, serverId: HOME }]);
+      await expect(useConnection.getState().recheck()).resolves.toBe(true);
+      expect(useConnection.getState().baseUrl).toBe(lan(k));
+    }
+    // mDNS で覚えた LAN のアドレスは最近の 5 件まで。入力した VPN（と旧データの登録 URL）は残る。
+    const expected = [lan(6), lan(5), lan(4), lan(3), lan(2), VPN, HOME_URL];
+    expect(urlsOf(HOME)).toEqual(expected);
+    expect(pinnedOf(HOME)).toEqual([VPN, HOME_URL]);
+    expect(savedUrlsOf(HOME)).toEqual(expected);
+    // 再起動しても印は残る。外出先では VPN でつながる。
+    delete net[lan(6)];
+    net[VPN] = { serverId: HOME, token: "home-tok" };
+    await restart();
+    expect(useConnection.getState().baseUrl).toBe(VPN);
+    expect(pinnedOf(HOME)).toEqual([VPN, HOME_URL]);
+  });
+
+  it("mDNS の候補（TXT の serverId が一致）を選んで connect しても、利用者のアドレスにはしない", async () => {
+    await onPortable();
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(true);
+    expect(urlsOf(HOME)).toEqual([ALT, HOME_URL]);
+    expect(pinnedOf(HOME)).toEqual([HOME_URL]);
+  });
+
+  it("保存された urls の先頭が baseUrl でなければ baseUrl を先頭にそろえる", async () => {
+    const B = "http://10.0.0.9:8787";
+    seedTwoServers({ active: HOME });
+    const reg = registry();
+    kv.set(
+      SERVERS_STORE_KEYS.servers,
+      JSON.stringify({
+        ...reg,
+        servers: reg.servers.map((e) => (e.id === PORTABLE ? { ...e, urls: [B, PORTABLE_URL] } : e)),
+      }),
+    );
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    expect(urlsOf(PORTABLE)).toEqual([PORTABLE_URL, B]);
+    expect(useConnection.getState().servers[PORTABLE].baseUrl).toBe(PORTABLE_URL);
+  });
+
+  it("合成 id のエントリを吸収するとき、そのエントリの他のアドレスも引き継ぐ", async () => {
+    const U = "http://10.0.0.3:8787";
+    const V = "http://10.0.0.4:8787";
+    const W = HOME_URL;
+    const synth = syntheticServerId(U);
+    seedTwoServers({ active: PORTABLE });
+    const reg = registry();
+    kv.set(
+      SERVERS_STORE_KEYS.servers,
+      JSON.stringify({ ...reg, servers: [...reg.servers, entry(synth, U, { urls: [U, V], hasToken: false })] }),
+    );
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    expect(urlsOf(synth)).toEqual([U, V]);
+    net[U] = { serverId: HOME, token: "home-tok" };
+    await expect(useConnection.getState().connect(U, "home-tok")).resolves.toBe(true);
+    expect(useConnection.getState().servers[synth]).toBeUndefined();
+    expect(urlsOf(HOME)).toEqual([U, W, V]);
   });
 
   it("forgetServerUrl で利用者が忘れさせたアドレスだけ消える（最後の 1 つは消さない）", async () => {
@@ -1359,6 +1439,55 @@ describe("probeServer は最初に確かめられた応答で決める", () => {
     expect(useConnection.getState().activeServerId).toBe(PORTABLE);
   });
 
+  /** HOME の既知のアドレスを [HOME_URL（不達）, OTHER] にして、PORTABLE につないだ状態から始める。 */
+  const OTHER = "http://10.0.0.7:8787";
+  async function homeWithTwoUrls() {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState((st) => ({
+      servers: { ...st.servers, [HOME]: { ...st.servers[HOME], urls: [HOME_URL, OTHER] } },
+    }));
+  }
+
+  it("先頭が届かず mDNS の候補（serverId 一致）が 401 なら、届かないではなく再ペアリング（unauthorized）", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[OTHER] = { serverId: HOME, token: "rotated" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toMatchObject({
+      ok: false,
+      errorKind: "unauthorized",
+    });
+  });
+
+  it("先頭でも mDNS の候補でもない既知のアドレスの 401（serverId 無し）は、このサーバーのものとは信じない", async () => {
+    await homeWithTwoUrls();
+    net[OTHER] = { serverId: "CCCCCCCCCCCCCCCC", token: "x" }; // 古いデスクトップの別サーバー
+    const res = await useConnection.getState().switchServer(HOME);
+    expect(res.ok).toBe(false);
+    expect(res.ok ? null : res.errorKind).not.toBe("unauthorized");
+  });
+
+  it("401 が別のサーバーの serverId を名乗れば mismatch", async () => {
+    await homeWithTwoUrls();
+    net[OTHER] = { serverId: "CCCCCCCCCCCCCCCC", token: "x", idOn401: true };
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("別のサーバーが応答"),
+    });
+  });
+
+  it("401 がこのサーバーの serverId を名乗れば、先頭以外の既知のアドレスでも unauthorized", async () => {
+    await homeWithTwoUrls();
+    net[OTHER] = { serverId: HOME, token: "rotated", idOn401: true };
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toMatchObject({
+      ok: false,
+      errorKind: "unauthorized",
+    });
+  });
+
   it("serverId を返さない応答は、本物の id で登録したサーバーとはみなさない", async () => {
     seedTwoServers();
     net[HOME_URL] = { token: "home-tok" };
@@ -1366,6 +1495,73 @@ describe("probeServer は最初に確かめられた応答で決める", () => {
     const st = useConnection.getState();
     expect(st.status).toBe("error");
     expect(st.client).toBeNull();
+  });
+});
+
+describe("先頭のアドレスが別の Crateforge に渡ったとき（401 のままにしない）", () => {
+  const ALT = "http://10.0.0.7:8787";
+  const CCC = "CCCCCCCCCCCCCCCC";
+
+  it("401 の状態で同じ serverId の mDNS 候補が別のアドレスに出たら、確かめ直してつながる", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: CCC, token: "x" }; // 古いデスクトップ（401 に serverId 無し）
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState()).toMatchObject({ status: "error", errorKind: "unauthorized" });
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    await until(() => useConnection.getState().status === "connected", "reconnect via mDNS");
+    expect(useConnection.getState().baseUrl).toBe(ALT);
+    expect(useConnection.getState().activeServerId).toBe(HOME);
+  });
+
+  it("recheck は今の URL が届かなければ、既知のアドレス全部で確かめ直す", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState((st) => ({
+      servers: { ...st.servers, [HOME]: { ...st.servers[HOME], urls: [HOME_URL, ALT] } },
+    }));
+    delete net[HOME_URL];
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    await expect(useConnection.getState().recheck()).resolves.toBe(true);
+    expect(useConnection.getState().baseUrl).toBe(ALT);
+    expect(useConnection.getState().servers[HOME].urls).toEqual([ALT, HOME_URL]);
+  });
+
+  it("recheck で今の URL が 401 でも、別のアドレスで通ればそちらでつながる", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState((st) => ({
+      servers: { ...st.servers, [HOME]: { ...st.servers[HOME], urls: [HOME_URL, ALT] } },
+    }));
+    net[HOME_URL] = { serverId: CCC, token: "x" };
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    await expect(useConnection.getState().recheck()).resolves.toBe(true);
+    expect(useConnection.getState().baseUrl).toBe(ALT);
+  });
+
+  it("API の 401 が別のサーバーの serverId を名乗れば、失効扱いにせず他のアドレスで確かめ直す", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState((st) => ({
+      servers: { ...st.servers, [HOME]: { ...st.servers[HOME], urls: [HOME_URL, ALT] } },
+    }));
+    net[HOME_URL] = { serverId: CCC, token: "x", idOn401: true };
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportError(new ApiError(401, "unauthorized", false, CCC));
+    expect(useConnection.getState().errorKind).not.toBe("unauthorized");
+    await until(() => useConnection.getState().baseUrl === ALT, "recheck via other url");
+    expect(useConnection.getState().status).toBe("connected");
+  });
+
+  it("API の 401 がこのサーバーの serverId（または無し）なら、これまでどおりトークン失効", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.getState().reportError(new ApiError(401, "unauthorized", false, HOME));
+    expect(useConnection.getState()).toMatchObject({ status: "error", errorKind: "unauthorized" });
   });
 });
 

@@ -15,7 +15,7 @@
 import * as SecureStore from "expo-secure-store";
 import { create } from "zustand";
 
-import { ApiClient, normalizeBaseUrl } from "../lib/api/client";
+import { ApiClient, ApiError, normalizeBaseUrl } from "../lib/api/client";
 import {
   type ApiErrorKind,
   classifyApiError,
@@ -28,9 +28,10 @@ import {
   isValidServerId,
   matchDiscovered,
   pickPreferredServer,
+  rememberServerUrl,
+  serverPinnedUrls,
   serverUrls,
   syntheticServerId,
-  withFrontUrl,
   toDiscoveredCandidate,
 } from "../lib/servers";
 import type { DiscoveredService, Health, ServerEntry } from "../lib/types";
@@ -340,6 +341,7 @@ async function writeRegistry(
       alias: e.alias,
       baseUrl: serverUrls(e)[0],
       urls: serverUrls(e),
+      pinnedUrls: serverPinnedUrls(e),
       hasToken: e.hasToken,
       lastConnectedAt: e.lastConnectedAt,
       addedAt: e.addedAt,
@@ -358,14 +360,19 @@ function parseEntry(raw: unknown): ServerEntry | null {
   if (!r || typeof r.id !== "string" || typeof r.baseUrl !== "string" || r.baseUrl === "") return null;
   if (!isValidServerId(r.id)) return null;
   // 既知のアドレス（旧データは baseUrl だけ）。baseUrl を先頭にそろえる。
-  const saved = Array.isArray(r.urls) ? r.urls.filter((u): u is string => typeof u === "string" && u !== "") : [];
-  const urls = withFrontUrl(saved.length > 0 && saved[0] !== r.baseUrl ? [r.baseUrl, ...saved] : saved, r.baseUrl);
+  const strings = (v: unknown) =>
+    Array.isArray(v) ? v.filter((u): u is string => typeof u === "string" && u !== "") : null;
+  const saved = strings(r.urls) ?? [];
+  // 利用者のアドレスの印が無い（旧データ）なら、覚えているアドレスは全部利用者のものとして引き継ぐ。
+  const pinned = strings(r.pinnedUrls) ?? [r.baseUrl, ...saved];
+  const { urls, pinnedUrls } = rememberServerUrl(saved, pinned, r.baseUrl, false);
   return {
     id: r.id,
     name: typeof r.name === "string" ? r.name : null,
     alias: typeof r.alias === "string" ? r.alias : null,
     baseUrl: r.baseUrl,
     urls,
+    pinnedUrls,
     hasToken: r.hasToken === true,
     lastConnectedAt: typeof r.lastConnectedAt === "number" ? r.lastConnectedAt : null,
     addedAt: typeof r.addedAt === "number" ? r.addedAt : 0,
@@ -797,7 +804,9 @@ export const useConnection = create<ConnectionState>((set, get) => {
    */
   const probeServer = async (entry: ServerEntry, withAlts: boolean): Promise<ProbeOutcome> => {
     const token = await readToken(entry.id);
-    const urls = [...serverUrls(entry), ...(withAlts ? altUrlsFor(entry) : [])];
+    const known = serverUrls(entry);
+    // mDNS の候補は TXT の serverId がこのサーバーと一致したものだけ（altUrlsFor）。
+    const urls = [...known, ...(withAlts ? altUrlsFor(entry) : [])];
     const controller = new AbortController();
     return new Promise<ProbeOutcome>((resolve) => {
       let done = false;
@@ -805,6 +814,8 @@ export const useConnection = create<ConnectionState>((set, get) => {
       let primary: { health: Health | null; error: unknown } | null = null;
       let firstError: unknown = null;
       let otherServerAnswered = false;
+      /** このサーバーのものと確かめられた 401 等（再ペアリングが要る）。 */
+      let ownAuthError: unknown = null;
       let altWin: { url: string; health: Health } | null = null;
       let grace: ReturnType<typeof setTimeout> | null = null;
       const finish = (o: ProbeOutcome) => {
@@ -823,9 +834,10 @@ export const useConnection = create<ConnectionState>((set, get) => {
         finish({
           id: entry.id,
           ok: false,
-          error: primary?.error ?? firstError,
+          // このサーバーの 401 は届かないことより優先する（再ペアリングを促す）。
+          error: ownAuthError ?? primary?.error ?? firstError,
           // どこかで別のサーバーが答えた（IP の再割当て等）。届いてはいるがこのサーバーではない。
-          mismatch: otherServerAnswered,
+          mismatch: ownAuthError == null && otherServerAnswered,
         });
       };
       urls.forEach((url, i) => {
@@ -838,7 +850,16 @@ export const useConnection = create<ConnectionState>((set, get) => {
             if (done) return;
             const matched = r.health != null && sameServer(entry.id, serverIdOf(r.health));
             if (r.health != null && !matched) otherServerAnswered = true;
-            if (r.error != null && firstError == null) firstError = r.error;
+            if (r.error instanceof ApiError && !isConnectivityError(r.error)) {
+              // 401 等。断ったのがこのサーバーか: 応答の serverId（新しいデスクトップ）で分かればそれで決め、
+              // 分からなければ先頭のアドレスか mDNS の候補（TXT の serverId が一致）からのものだけ信じる
+              // （他の既知のアドレスには、もう別の Crateforge がいるかもしれない）。
+              const by = r.error.serverId;
+              if (by != null && !sameServer(entry.id, by)) otherServerAnswered = true;
+              else if (ownAuthError == null && (by != null || i === 0 || i >= known.length)) ownAuthError = r.error;
+            } else if (r.error != null && firstError == null) {
+              firstError = r.error;
+            }
             if (i === 0) {
               primary = r;
               if (matched && r.health) {
@@ -883,6 +904,11 @@ export const useConnection = create<ConnectionState>((set, get) => {
     token: string | null;
     health: Health;
     fromId: string | null;
+    /**
+     * 利用者が入力・選択した URL か（connect / addServer）。mDNS の候補（TXT の serverId が一致）でなければ
+     * 利用者のアドレスとして固定し、mDNS で覚えたアドレスの上限で外れないようにする。
+     */
+    manual?: boolean;
     /** 呼び出し元の操作が始まった時点の removalSeq（省略時は commit の呼び出し時点）。 */
     since?: number;
     /** ロックを取った後に呼ぶ。true なら呼び出し元の操作は追い越されている。 */
@@ -915,16 +941,21 @@ export const useConnection = create<ConnectionState>((set, get) => {
     const now = Date.now();
     // 既知のアドレスは足すだけ（吸収した合成 id のアドレスも引き継ぐ）。つながった URL を先頭へ。
     const knownUrls: string[] = [];
+    const knownPinned: string[] = [];
     for (const e of [base, ...absorbedEntries]) {
-      if (e) for (const u of serverUrls(e)) if (!knownUrls.includes(u)) knownUrls.push(u);
+      if (!e) continue;
+      for (const u of serverUrls(e)) if (!knownUrls.includes(u)) knownUrls.push(u);
+      for (const u of serverPinnedUrls(e)) if (!knownPinned.includes(u)) knownPinned.push(u);
     }
-    const urls = withFrontUrl(knownUrls, baseUrl);
+    const fromMdns = cur.discovered.some((c) => c.serverId === targetId && c.baseUrl === baseUrl);
+    const { urls, pinnedUrls } = rememberServerUrl(knownUrls, knownPinned, baseUrl, !!args.manual && !fromMdns);
     const entry: ServerEntry = {
       id: targetId,
       name: healthName(health) ?? base?.name ?? null,
       alias: base?.alias ?? absorbedEntries.find((e) => e.alias)?.alias ?? null,
       baseUrl,
       urls,
+      pinnedUrls,
       hasToken: !!token,
       lastConnectedAt: now,
       addedAt: Math.min(base?.addedAt ?? now, ...absorbedEntries.map((e) => e.addedAt)),
@@ -1212,7 +1243,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
       try {
         const health = await probe(baseUrl, token);
         if (superseded()) return false;
-        const ok = await commit({ baseUrl, token, health, fromId: null, since, isStale: superseded });
+        const ok = await commit({ baseUrl, token, health, fromId: null, manual: true, since, isStale: superseded });
         // 書けなかった（接続先がその間に削除された等）のに "connecting" のままなら、中断として戻す。
         if (!ok && owns()) set({ status: "error", error: "別の操作で中断しました", errorKind: null, client: null });
         return ok;
@@ -1254,7 +1285,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
       }
       if (gen !== opGen) return { ok: false, error: "別の操作で中断しました", errorKind: null };
       try {
-        const ok = await commit({ baseUrl, token, health, fromId: null, since, isStale: () => gen !== opGen });
+        const ok = await commit({ baseUrl, token, health, fromId: null, manual: true, since, isStale: () => gen !== opGen });
         if (!ok) return { ok: false, error: "別の操作で中断しました", errorKind: null };
       } catch (e) {
         console.warn("[connection] addServer persist failed:", e);
@@ -1337,7 +1368,8 @@ export const useConnection = create<ConnectionState>((set, get) => {
         if (!cur) return;
         const urls = serverUrls(cur).filter((u) => u !== url);
         if (urls.length === 0 || urls.length === serverUrls(cur).length) return;
-        const servers = { ...get().servers, [id]: { ...cur, baseUrl: urls[0], urls } };
+        const pinnedUrls = serverPinnedUrls(cur).filter((u) => u !== url);
+        const servers = { ...get().servers, [id]: { ...cur, baseUrl: urls[0], urls, pinnedUrls } };
         set({ servers });
         await persist(servers);
       }),
@@ -1424,14 +1456,37 @@ export const useConnection = create<ConnectionState>((set, get) => {
       const run = async (): Promise<boolean> => {
         if (!silent) set({ checking: true });
         try {
-          const health = await probe(baseUrl, token);
+          const entry0 = activeServerId ? get().servers[activeServerId] : null;
+          // まず今の URL で確かめる（定期的な死活監視で全アドレスを叩かない）。
+          let url = baseUrl;
+          let tok = token;
+          let health: Health;
+          try {
+            health = await probe(baseUrl, token);
+            if (entry0 && !sameServer(entry0.id, serverIdOf(health))) {
+              throw new Error("another server answered at the session URL");
+            }
+          } catch (first) {
+            if (changed()) return false;
+            if (!entry0) throw first;
+            // 今の URL で届かない・別のサーバーがいる（IP の再割当て）・401: 既知のアドレス全部と
+            // mDNS の候補で確かめ直す（先頭のアドレスが別の Crateforge に渡っても、別のアドレスで戻る）。
+            const res = await probeServer(entry0, true);
+            if (changed()) return false;
+            if (!res.ok) {
+              set(outcomeFailState(res));
+              return false;
+            }
+            url = res.url;
+            tok = res.token;
+            health = res.health;
+          }
           // 確認中に切断/別ホストへ接続し直された場合は結果を捨てる。
           if (changed()) return false;
           const cur = get();
           const entry = activeServerId ? cur.servers[activeServerId] : null;
           const realId = serverIdOf(health);
           if (entry && !sameServer(entry.id, realId)) {
-            // 同じ URL に別のサーバーがいる（IP 再割当て）。このサーバーとはみなさない。
             set(mismatchState());
             return false;
           }
@@ -1440,14 +1495,16 @@ export const useConnection = create<ConnectionState>((set, get) => {
           // 今の URL は既知のアドレスに足して先頭へ動かすだけ（他のアドレスは消さない）。
           const needsCommit =
             !entry ||
+            url !== baseUrl ||
+            tok !== token ||
             cur.status !== "connected" ||
             (realId != null && realId !== entry.id) ||
             (healthName(health) != null && healthName(health) !== entry.name);
           if (needsCommit) {
             try {
               const ok = await commit({
-                baseUrl,
-                token,
+                baseUrl: url,
+                token: tok,
                 health,
                 fromId: activeServerId,
                 since,
@@ -1462,7 +1519,9 @@ export const useConnection = create<ConnectionState>((set, get) => {
           }
           // 既に接続済みなら client を作り直さない（全画面の再取得を避ける）。
           set({
-            client: cur.client ?? makeClient(baseUrl, token),
+            baseUrl: url,
+            token: tok,
+            client: cur.client && url === baseUrl && tok === token ? cur.client : makeClient(url, tok),
             serverId: realId,
             lastBaseUrl: null,
             lastToken: null,
@@ -1542,14 +1601,33 @@ export const useConnection = create<ConnectionState>((set, get) => {
         discovered.push(c);
       }
       set({ discovered });
-      if (selectIsOffline(get()) && get().activeServerId) void get().failover();
+      const cur = get();
+      if (selectIsOffline(cur) && cur.activeServerId) {
+        void get().failover();
+        return;
+      }
+      // 今の URL で 401 になっているが、同じサーバー（TXT の serverId が一致）が別のアドレスで見つかった:
+      // 今の URL には別の Crateforge がいるかもしれないので、全アドレスで確かめ直す（同じなら 401 のまま）。
+      if (cur.status === "error" && cur.errorKind === "unauthorized" && cur.activeServerId) {
+        const id = cur.activeServerId;
+        if (discovered.some((c) => c.serverId === id && c.baseUrl !== cur.baseUrl)) void get().recheck({ silent: true });
+      }
     },
 
     reportError: (e) => {
       const kind = classifyApiError(e);
       if (kind === "unauthorized") {
+        const cur = get();
+        const by = e instanceof ApiError ? e.serverId : null;
+        if (by != null && cur.activeServerId && !sameServer(cur.activeServerId, by)) {
+          // 断ったのは別の Crateforge（今のアドレスが別のサーバーに渡った）。トークンの失効ではないので
+          // オフライン扱いにして、他のアドレス・他のサーバーで確かめ直す。
+          if (cur.status === "connected") set(mismatchState());
+          void get().recheck({ silent: true });
+          return;
+        }
         // トークン失効/取り消し。以後の呼び出しも全部 401 になるので即座に外す。
-        if (get().status !== "error" || get().errorKind !== "unauthorized") set(failState(e));
+        if (cur.status !== "error" || cur.errorKind !== "unauthorized") set(failState(e));
         return;
       }
       if (isConnectivityError(e) && get().status === "connected") {

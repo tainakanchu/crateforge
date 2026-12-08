@@ -118,17 +118,52 @@ export function matchDiscovered(
   return { known, unknown };
 }
 
-/** 1 サーバーで覚えておくアドレスの上限（古いものから外す）。 */
-export const MAX_SERVER_URLS = 5;
+/** mDNS で覚えたアドレスの上限（超えたら最後につながったのが古いものから外す）。 */
+export const MAX_LEARNED_URLS = 5;
+/** 利用者が入力したアドレスの上限（超えたときだけ古いものから外す）。 */
+export const MAX_MANUAL_URLS = 5;
 
 /** サーバーの既知のアドレス（最後につながった順。旧データは [baseUrl]）。 */
 export function serverUrls(entry: Pick<ServerEntry, "baseUrl" | "urls">): string[] {
   return entry.urls && entry.urls.length > 0 ? entry.urls : [entry.baseUrl];
 }
 
-/** アドレス一覧に front を足して先頭へ動かす（重複は除き、上限を超えた古いものを外す）。 */
-export function withFrontUrl(urls: readonly string[], front: string): string[] {
-  return [front, ...urls.filter((u) => u !== front)].slice(0, MAX_SERVER_URLS);
+/** 既知のアドレスのうち利用者が入力したもの（旧データは全部）。 */
+export function serverPinnedUrls(entry: Pick<ServerEntry, "baseUrl" | "urls" | "pinnedUrls">): string[] {
+  const urls = serverUrls(entry);
+  return entry.pinnedUrls ? entry.pinnedUrls.filter((u) => urls.includes(u)) : urls;
+}
+
+/**
+ * アドレス一覧に front を足して先頭へ動かす。manual なら front を利用者のアドレスとして固定する。
+ * 上限は種類ごと: mDNS で覚えたアドレスは MAX_LEARNED_URLS、利用者のアドレスは MAX_MANUAL_URLS
+ * （DHCP で変わり続ける LAN のアドレスが、固定の VPN 等のアドレスを押し出さない）。
+ */
+export function rememberServerUrl(
+  urls: readonly string[],
+  pinned: readonly string[],
+  front: string,
+  manual: boolean,
+): { urls: string[]; pinnedUrls: string[] } {
+  const ordered = [front, ...urls.filter((u) => u !== front)];
+  const pin = new Set(pinned);
+  if (manual) pin.add(front);
+  const out: string[] = [];
+  let m = 0;
+  let l = 0;
+  for (const u of ordered) {
+    if (out.includes(u)) continue;
+    if (pin.has(u)) {
+      if (m < MAX_MANUAL_URLS) {
+        out.push(u);
+        m++;
+      }
+    } else if (l < MAX_LEARNED_URLS) {
+      out.push(u);
+      l++;
+    }
+  }
+  return { urls: out, pinnedUrls: out.filter((u) => pin.has(u)) };
 }
 
 /** 発見候補が結び付く登録済みサーバーの id（未登録なら null）。規則は matchDiscovered と同じ。 */
