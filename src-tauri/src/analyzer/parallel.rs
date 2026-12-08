@@ -3,8 +3,10 @@
 //! - 解析 (デコード + DSP) だけをワーカスレッドで行い、結果は呼び出し元スレッドの
 //!   コールバックへ 1 件ずつ渡す。DB への保存や進捗通知はコールバック側 (= 1 スレッド) で
 //!   行うので、書き込みは直列のまま。
-//! - デコード済み PCM は曲の長さに比例する (60 分 44.1kHz で約 635 MB)。長尺 (DJ ミックス等) を
-//!   並列数ぶん同時に抱えないよう、[`LONG_TRACK_MS`] 以上の曲は他の解析と重ねずに単独で走らせる。
+//! - デコード済み PCM (モノ f32) は「長さ × サンプリングレート」に比例する (60 分 44.1kHz で約 635 MB)。
+//!   1 枠あたりの PCM が「20 分 44.1kHz の曲」 ([`EXCLUSIVE_PCM_BYTES`]、約 212 MB) を超えないよう、
+//!   それ以上と見込まれる曲 (長尺の DJ ミックス、ハイレゾ、長さ不明) は他の解析と重ねずに単独で走らせる
+//!   ([`Job::exclusive`])。
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,15 +15,45 @@ use std::sync::{Condvar, Mutex};
 
 use crate::models::TrackAnalysis;
 
-/// これ以上の長さ (ms) の曲は単独で解析する。
+/// この長さ (ms) 以上でレート不明の曲は単独で解析する。
 pub(super) const LONG_TRACK_MS: i64 = 20 * 60 * 1000;
+
+/// 1 枠あたりに許すデコード済み PCM の見込みバイト数 (20 分 × 44.1kHz × モノ f32 ≒ 212 MB)。
+/// これ以上と見込まれる曲は単独で解析する。
+pub(super) const EXCLUSIVE_PCM_BYTES: u64 = 20 * 60 * 44_100 * 4;
+
+/// レート不明のときに仮定するサンプリングレート。
+const ASSUMED_RATE_HZ: u64 = 48_000;
 
 /// 解析 1 件ぶんの入力。
 pub(super) struct Job {
     pub path: String,
     pub track_id: i64,
-    /// DB 上の曲の長さ。不明なら通常の曲として扱う。
+    /// DB 上の曲の長さ (`tracks.total_time_ms`)。不明 (NULL / 0 以下) なら単独で解析する。
     pub duration_ms: Option<i64>,
+    /// DB 上のサンプリングレート (`tracks.sample_rate_hz`)。不明なら 48kHz と仮定する。
+    pub sample_rate_hz: Option<i64>,
+}
+
+impl Job {
+    /// 他の解析と重ねずに単独で走らせるべきか。
+    ///
+    /// - 長さが不明 (NULL / 0 以下): どれだけ大きいか分からないので単独。
+    /// - レート不明で 20 分以上: 単独。
+    /// - 見込みのデコード済み PCM (長さ秒 × レート × 4 B) が [`EXCLUSIVE_PCM_BYTES`] 以上: 単独。
+    ///   レート不明なら 48kHz で見積もる。
+    pub(super) fn exclusive(&self) -> bool {
+        let Some(ms) = self.duration_ms.filter(|&d| d > 0) else {
+            return true;
+        };
+        let rate = match self.sample_rate_hz.filter(|&r| r > 0) {
+            Some(r) => r as u64,
+            None if ms >= LONG_TRACK_MS => return true,
+            None => ASSUMED_RATE_HZ,
+        };
+        let bytes = (ms as u64).saturating_mul(rate).saturating_mul(4) / 1000;
+        bytes >= EXCLUSIVE_PCM_BYTES
+    }
 }
 
 /// `jobs` を `threads` 本で解析し、終わった順に `on_result(jobs のインデックス, 結果)` を
@@ -64,8 +96,7 @@ where
                 .spawn_scoped(s, move || loop {
                     let idx = next.fetch_add(1, Ordering::SeqCst);
                     let Some(job) = jobs.get(idx) else { break };
-                    let long = job.duration_ms.is_some_and(|d| d >= LONG_TRACK_MS);
-                    let permit = gate.acquire(if long { threads } else { 1 });
+                    let permit = gate.acquire(if job.exclusive() { threads } else { 1 });
                     let result = analyze_guarded(analyze, job);
                     drop(permit);
                     if tx.send((idx, result)).is_err() {
@@ -169,7 +200,40 @@ mod tests {
             path: format!("{i}.wav"),
             track_id: i,
             duration_ms,
+            sample_rate_hz: Some(44_100),
         }
+    }
+
+    fn job_rate(duration_ms: Option<i64>, sample_rate_hz: Option<i64>) -> Job {
+        Job {
+            path: String::new(),
+            track_id: 0,
+            duration_ms,
+            sample_rate_hz,
+        }
+    }
+
+    /// 単独実行の判定: 長さ不明・長尺・ハイレゾは単独、通常の曲は並列。
+    #[test]
+    fn exclusive_by_estimated_pcm_bytes() {
+        const MIN: i64 = 60 * 1000;
+        // 長さ不明 (NULL / 0 / 負) は単独。
+        assert!(job_rate(None, Some(44_100)).exclusive());
+        assert!(job_rate(Some(0), Some(44_100)).exclusive());
+        assert!(job_rate(Some(-5), None).exclusive());
+        // 通常の 3 分 44.1kHz は並列。
+        assert!(!job_rate(Some(3 * MIN), Some(44_100)).exclusive());
+        // レート不明でも短ければ 48kHz 仮定で並列、20 分以上は単独。
+        assert!(!job_rate(Some(3 * MIN), None).exclusive());
+        assert!(job_rate(Some(20 * MIN), None).exclusive());
+        // 44.1kHz はちょうど 20 分から単独、その手前は並列。
+        assert!(job_rate(Some(20 * MIN), Some(44_100)).exclusive());
+        assert!(!job_rate(Some(20 * MIN - 1000), Some(44_100)).exclusive());
+        // 20 分未満でもハイレゾは単独 (19 分 96kHz、11 分 192kHz)。
+        assert!(job_rate(Some(19 * MIN), Some(96_000)).exclusive());
+        assert!(job_rate(Some(11 * MIN), Some(192_000)).exclusive());
+        // 長尺ミックスは単独。
+        assert!(job_rate(Some(60 * MIN), Some(44_100)).exclusive());
     }
 
     /// 全件がちょうど 1 回ずつ、正しい結果と組で返る。失敗とパニックも結果として返る。
@@ -216,7 +280,7 @@ mod tests {
             &jobs,
             3,
             |j| {
-                let long = j.duration_ms.unwrap() >= LONG_TRACK_MS;
+                let long = j.exclusive();
                 let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                 max_running.fetch_max(now, Ordering::SeqCst);
                 if long {

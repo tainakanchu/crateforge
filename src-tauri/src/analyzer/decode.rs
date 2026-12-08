@@ -18,6 +18,7 @@ use symphonia::core::probe::Hint;
 /// ファイルをモノラル f32 にデコードして `(samples, sample_rate)` を返す。
 pub fn decode_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
     let file = File::open(Path::new(path)).map_err(|e| format!("open failed: {e}"))?;
+    let file_bytes = file.metadata().ok().map(|m| m.len());
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
     let mut hint = Hint::new();
@@ -55,6 +56,7 @@ pub fn decode_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
     let mut samples: Vec<f32> = Vec::with_capacity(capacity_hint(
         track.codec_params.n_frames,
         sample_rate,
+        file_bytes,
     ));
     // パケットごとに作り直さず使い回す f32 変換バッファ (容量が足りないときだけ作り直す)。
     let mut conv: Option<SampleBuffer<f32>> = None;
@@ -85,13 +87,28 @@ pub fn decode_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
     Ok((samples, sample_rate))
 }
 
-/// 事前確保の上限 (秒)。壊れたヘッダの巨大な `n_frames` で過大確保しないための保険。
-const MAX_PREALLOC_SECS: u64 = 4 * 60 * 60;
+/// 事前確保の上限 (秒)。これより長い曲は push で伸びるだけ。
+const MAX_PREALLOC_SECS: u64 = 30 * 60;
+
+/// ファイル 1 バイトあたりに見込むモノ出力フレーム数の上限。
+/// PCM は 1 フレーム 1 バイト以上 (8bit モノ) なので 1 で足りる。圧縮形式は 1 バイトあたり
+/// 数フレーム (192kbps の MP3 44.1kHz で約 1.8) なので 4 倍で見る。超える低ビットレートの曲は
+/// push で伸びるだけ。
+const MAX_FRAMES_PER_FILE_BYTE: u64 = 4;
 
 /// コンテナが申告するフレーム数から出力バッファの初期容量を決める。
-fn capacity_hint(n_frames: Option<u64>, sample_rate: u32) -> usize {
-    let cap = MAX_PREALLOC_SECS * sample_rate as u64;
-    n_frames.map(|n| n.min(cap) as usize).unwrap_or(0)
+///
+/// `n_frames` はヘッダの自己申告で信用しきれない (パイプで書かれた WAV はデータ長が
+/// 0xFFFFFFFF になり、そのまま使うと数 GB を確保して、確保失敗でプロセスが落ちうる)。
+/// ファイルサイズからの見積もりと [`MAX_PREALLOC_SECS`] でも頭打ちにする。
+/// 容量だけの話で、デコード結果には影響しない (足りなければ push で伸びる)。
+fn capacity_hint(n_frames: Option<u64>, sample_rate: u32, file_bytes: Option<u64>) -> usize {
+    let Some(n) = n_frames else { return 0 };
+    let by_time = MAX_PREALLOC_SECS * sample_rate as u64;
+    let by_size = file_bytes
+        .map(|b| b.saturating_mul(MAX_FRAMES_PER_FILE_BYTE))
+        .unwrap_or(by_time);
+    n.min(by_time).min(by_size) as usize
 }
 
 /// デコード済みバッファをチャンネル平均でモノ化して push する。
@@ -117,5 +134,37 @@ fn append_mono(
     for frame in buf.samples().chunks(channels) {
         let sum: f32 = frame.iter().copied().sum();
         out.push(sum / channels as f32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capacity_hint_is_bounded() {
+        let rate = 44_100;
+        // 正常な 3 分の WAV (16bit ステレオ) はそのまま。
+        let frames = 180 * rate as u64;
+        assert_eq!(
+            capacity_hint(Some(frames), rate, Some(frames * 4 + 44)),
+            frames as usize
+        );
+        // 不明なら確保しない。
+        assert_eq!(capacity_hint(None, rate, Some(1 << 30)), 0);
+        // パイプ書きの WAV (データ長 0xFFFFFFFF → 巨大な n_frames) でも、小さいファイルなら
+        // ファイルサイズで頭打ち。
+        let bogus = 0xFFFF_FFFFu64 / 4;
+        assert_eq!(capacity_hint(Some(bogus), rate, Some(1_000_000)), 4_000_000);
+        // u64::MAX のような値でも 30 分ぶんを超えない。
+        assert_eq!(
+            capacity_hint(Some(u64::MAX), rate, Some(u64::MAX)),
+            (MAX_PREALLOC_SECS * rate as u64) as usize
+        );
+        // ファイルサイズ不明でも 30 分ぶんで頭打ち。
+        assert_eq!(
+            capacity_hint(Some(u64::MAX), rate, None),
+            (MAX_PREALLOC_SECS * rate as u64) as usize
+        );
     }
 }

@@ -158,6 +158,7 @@ fn process_batch(app: &AppHandle, ids: Vec<i64>, force: bool, pending: &AtomicUs
             path: t.path.clone(),
             track_id: t.id,
             duration_ms: t.duration_ms,
+            sample_rate_hz: t.sample_rate_hz,
         })
         .collect();
     // 解析 (デコード + DSP) はスレッドで並列、結果の保存と進捗通知はこのスレッドで直列に行う。
@@ -211,6 +212,7 @@ struct Todo {
     persistent_id: String,
     path: String,
     duration_ms: Option<i64>,
+    sample_rate_hz: Option<i64>,
 }
 
 /// 1 回の IN 句に入れる ID 数 (SQLite の変数上限 999 より十分小さく)。
@@ -226,13 +228,13 @@ fn select_todo(db: &Database, ids: &[i64], force: bool) -> rusqlite::Result<Vec<
     let mut seen = std::collections::HashSet::new();
     let unique: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
 
-    // track_id → (persistent_id, location_path, total_time_ms, 解析済みか)
-    type Row = (Option<String>, Option<String>, Option<i64>, bool);
+    // track_id → (persistent_id, location_path, total_time_ms, sample_rate_hz, 解析済みか)
+    type Row = (Option<String>, Option<String>, Option<i64>, Option<i64>, bool);
     let mut rows: HashMap<i64, Row> = HashMap::with_capacity(unique.len());
     for chunk in unique.chunks(PRESCAN_CHUNK) {
         let placeholders = vec!["?"; chunk.len()].join(",");
         let sql = format!(
-            "SELECT t.track_id, t.persistent_id, t.location_path, t.total_time_ms,
+            "SELECT t.track_id, t.persistent_id, t.location_path, t.total_time_ms, t.sample_rate_hz,
                     EXISTS(SELECT 1 FROM track_analysis a
                             WHERE a.persistent_id = t.persistent_id AND a.version = {ANALYSIS_VERSION})
                FROM tracks t
@@ -242,7 +244,7 @@ fn select_todo(db: &Database, ids: &[i64], force: bool) -> rusqlite::Result<Vec<
         let mapped = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?),
             ))
         })?;
         for row in mapped {
@@ -253,7 +255,7 @@ fn select_todo(db: &Database, ids: &[i64], force: bool) -> rusqlite::Result<Vec<
 
     let mut todo = Vec::new();
     for id in unique {
-        let Some((persistent_id, path, duration_ms, analyzed)) = rows.remove(&id) else {
+        let Some((persistent_id, path, duration_ms, sample_rate_hz, analyzed)) = rows.remove(&id) else {
             continue;
         };
         if !force && analyzed {
@@ -266,6 +268,7 @@ fn select_todo(db: &Database, ids: &[i64], force: bool) -> rusqlite::Result<Vec<
                     persistent_id,
                     path,
                     duration_ms,
+                    sample_rate_hz,
                 });
             }
         }

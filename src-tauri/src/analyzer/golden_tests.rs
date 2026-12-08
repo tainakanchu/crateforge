@@ -194,9 +194,23 @@ fn golden_wav_matrix_matches_legacy() {
     }
 }
 
+/// `ffmpeg` が PATH にあって起動できるか。
+fn ffmpeg_available() -> bool {
+    std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 /// 圧縮形式 (パケット長がまちまちで変換バッファの使い回しが効く経路) でも一致する。
+/// ffmpeg があれば合成信号を変換して比べ、無ければその旨を出して飛ばす
+/// (コミット済みの小さなファイルは [`golden_committed_fixtures_match_legacy`] が常に見る)。
 #[test]
 fn golden_compressed_formats_match_legacy() {
+    if !ffmpeg_available() {
+        eprintln!("golden: ffmpeg が無いので変換して比べるテストは飛ばす (testdata の固定ファイルは別テストで確認)");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("src.wav");
     write_wav(&wav, 44_100, 2, Fmt::I16, 20.0, 126.0, 220.0);
@@ -211,6 +225,17 @@ fn golden_compressed_formats_match_legacy() {
         }
     }
     eprintln!("golden: compressed formats checked = {checked}");
+    assert!(checked >= 1, "ffmpeg はあるのに 1 形式も変換できなかった");
+}
+
+/// コミット済みの小さな圧縮ファイル (`testdata/tone.*`) でも旧/新が一致する。ffmpeg の無い CI 用。
+#[test]
+fn golden_committed_fixtures_match_legacy() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/analyzer/testdata");
+    for name in ["tone.mp3", "tone.flac", "tone.m4a", "tone.ogg"] {
+        let f = check_file(name, &dir.join(name));
+        assert!(f.key_camelot.is_some(), "{name}: スペクトル系まで通っていない");
+    }
 }
 
 /// 並列ランナー経由でも逐次の結果と同じ (スレッド間で状態を共有していない)。
@@ -225,6 +250,7 @@ fn golden_parallel_runner_matches_sequential() {
             path: p.to_string_lossy().to_string(),
             track_id: i,
             duration_ms: Some(8_000),
+            sample_rate_hz: Some(44_100),
         });
     }
     let mut got: Vec<Option<Features>> = (0..jobs.len()).map(|_| None).collect();
@@ -336,6 +362,7 @@ fn bench_batch_throughput() {
             path: p.to_string_lossy().to_string(),
             track_id: i as i64,
             duration_ms: Some((secs * 1000.0) as i64),
+            sample_rate_hz: Some(44_100),
         });
     }
     let ext = Path::new(&jobs[0].path).extension().unwrap().to_string_lossy().to_string();
