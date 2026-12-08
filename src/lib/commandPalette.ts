@@ -16,6 +16,7 @@ import type { CommandGroup, CommandId } from "../commands/registry.ts";
 import { COMMAND_SPECS, commandEnabled } from "../commands/actions.ts";
 import type { CommandContext, CommandSpec } from "../commands/actions.ts";
 import { fuzzyScoreAny } from "./fuzzy.ts";
+import { isImeKeyEvent } from "./inlineEdit.ts";
 
 // ---- 状態 ----
 
@@ -208,8 +209,13 @@ export interface PaletteKeyEvent {
   metaKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
-  /** IME の変換中 (Enter は確定に使うので実行しない)。 */
+  /**
+   * IME の変換中 (Enter は確定に使うので実行しない)。KeyboardEvent.isComposing に加えて、
+   * 呼び出し側が compositionstart〜compositionend の間も true にして渡す。
+   */
   isComposing?: boolean;
+  /** WebKit (macOS) は変換を確定する Enter を isComposing = false・keyCode 229 で届けるので、これも見る。 */
+  keyCode?: number;
 }
 
 export type PaletteIntent = PaletteAction | { type: "activate" };
@@ -227,7 +233,7 @@ export function paletteKeyIntent(
   state: PaletteState,
   count: number,
 ): PaletteIntent | null {
-  if (e.isComposing) return null;
+  if (isImeKeyEvent(e)) return null;
   const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
   if (e.key === "ArrowDown" || (ctrl && e.key.toLowerCase() === "n")) {
     return { type: "move", delta: 1, count };

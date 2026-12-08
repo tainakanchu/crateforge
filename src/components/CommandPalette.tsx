@@ -1,34 +1,72 @@
-import { useEffect, useRef } from "react";
-import type { Dispatch, SetStateAction } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Icon } from "./Icon";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import {
+  PALETTE_CLOSED,
   activatePalette,
   paletteEntries,
   paletteKeyIntent,
   paletteReducer,
 } from "../lib/commandPalette";
-import type { PaletteState } from "../lib/commandPalette";
+import type { PaletteAction, PaletteState } from "../lib/commandPalette";
 import type { CommandContext } from "../commands/actions";
+import { useStore } from "../store/useStore";
+import { closePalette, usePaletteStore } from "../store/paletteStore";
 
 interface CommandPaletteProps {
-  state: PaletteState;
-  setState: Dispatch<SetStateAction<PaletteState>>;
-  /** いまの画面の状態と操作 (開いている間、描画のたびに取り直す)。 */
+  /** いまの画面の状態と操作 (ストアから都度読む)。 */
   getContext: () => CommandContext;
   /** 実行する処理。パレットが閉じてから呼ぶ (呼び出し側の責務)。 */
   onRun: (run: (ctx: CommandContext) => unknown) => void;
 }
 
 /**
- * コマンドパレット (Ctrl/Cmd+K, #130)。状態遷移・候補・キー操作は lib/commandPalette.ts。
- * 開いている間だけ描画する。閉じたら開く前にフォーカスがあった要素へ戻す。
+ * コマンドパレット (Ctrl/Cmd+K, #130)。開閉は store/paletteStore.ts、状態遷移・候補・キー操作は
+ * lib/commandPalette.ts。開いている間だけ中身を描画する。
+ * クエリ・選択位置はこのコンポーネントの中に持つ (App が持つと 1 打鍵ごとに画面全体が描き直される)。
  */
-export function CommandPalette({ state, setState, getContext, onRun }: CommandPaletteProps) {
+export function CommandPalette(props: CommandPaletteProps) {
+  const open = usePaletteStore((s) => s.open);
+  return open ? <CommandPaletteDialog {...props} /> : null;
+}
+
+const OPEN_STATE: PaletteState = { ...PALETTE_CLOSED, open: true };
+
+function CommandPaletteDialog({ getContext, onRun }: CommandPaletteProps) {
+  const [state, dispatch] = useReducer(
+    (s: PaletteState, a: PaletteAction | { type: "replace"; state: PaletteState }) =>
+      a.type === "replace" ? a.state : paletteReducer(s, a),
+    OPEN_STATE,
+  );
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  // IME の変換中 (compositionstart〜compositionend)。isComposing を立てない WebView 向け。
+  const composingRef = useRef(false);
   const trapTab = useFocusTrap(dialogRef);
+
+  // 候補の有効・無効と二段階の候補は、ストアのこれらの値から作る (getContext が読む値)。
+  // 購読しておかないと、開いている間にプレイリストが増えた (ローカル API など) ときに古いまま残る。
+  const deps = useStore(
+    useShallow((s) => ({
+      selectedTrackIds: s.selectedTrackIds,
+      viewMode: s.viewMode,
+      displayMode: s.displayMode,
+      selectedPlaylistId: s.selectedPlaylistId,
+      playlists: s.playlists,
+      recentPlaylistIds: s.recentPlaylistIds,
+      rightRailVisible: s.rightRailVisible,
+      crateCount: s.crate.length,
+      currentTrackId: s.playback.currentTrackId,
+      isPlaying: s.playback.isPlaying,
+    })),
+  );
+
+  // reducer が閉じた (最初の段で Esc など) ら、開閉のストアも閉じる。
+  useEffect(() => {
+    if (!state.open) closePalette();
+  }, [state.open]);
 
   // 開いたら入力欄へ、閉じたら元の要素へフォーカスを戻す。
   // (autoFocus だと開く前の要素を覚える前に移ってしまうので、ここで順に行う)
@@ -40,21 +78,31 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
     };
   }, []);
 
-  const entries = paletteEntries(state, getContext());
+  const entries = useMemo(
+    () => paletteEntries(state, getContext()),
+    // deps はストアの値の変化で候補を作り直すためのもの (中身は getContext が読む)。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.query, state.stack, getContext, deps],
+  );
   const index = entries.length === 0 ? 0 : Math.min(state.index, entries.length - 1);
   const top = state.stack[state.stack.length - 1];
 
   useEffect(() => {
-    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+    listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [index, state.stack.length]);
 
   const activate = (at: number) => {
     const r = activatePalette({ ...state, index: at }, entries);
-    setState(r.state);
-    if (r.run) onRun(r.run);
+    dispatch({ type: "replace", state: r.state });
+    if (r.run) {
+      closePalette();
+      onRun(r.run);
+    }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  // キーはダイアログで受ける (入力欄から上がってきたものも、何かの拍子にダイアログ自体に
+  // フォーカスがあるときも同じに扱う)。
+  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     const intent = paletteKeyIntent(
       {
         key: e.key,
@@ -62,21 +110,27 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
         metaKey: e.metaKey,
         altKey: e.altKey,
         shiftKey: e.shiftKey,
-        isComposing: e.nativeEvent.isComposing,
+        isComposing: e.nativeEvent.isComposing || composingRef.current,
+        keyCode: e.nativeEvent.keyCode,
       },
       state,
       entries.length,
     );
     if (!intent) {
       trapTab(e);
+      // 入力欄の外 (ダイアログ自体など) で文字を打ったら、入力欄へ戻す。
+      if (e.target !== inputRef.current && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        inputRef.current?.focus();
+      }
+      // 一覧・プレイヤーのショートカット (window の keydown) へ渡さない (Tab と Ctrl/Cmd+K は除く)。
+      if (e.key !== "Tab" && !(e.ctrlKey || e.metaKey)) e.stopPropagation();
       return;
     }
     e.preventDefault();
-    // 一覧・プレイヤーのショートカット (window の keydown) へ渡さない。
     e.stopPropagation();
     if (intent.type === "activate") activate(index);
-    else if (intent.type === "move") setState((s) => paletteReducer({ ...s, index }, intent));
-    else setState((s) => paletteReducer(s, intent));
+    else if (intent.type === "move") dispatch({ type: "replace", state: paletteReducer({ ...state, index }, intent) });
+    else dispatch(intent);
   };
 
   const placeholder = top ? `${top.title.replace(/…$/, "")}: 絞り込み…` : "コマンドを検索…";
@@ -84,7 +138,7 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
   return (
     <div
       className="modal-overlay cmdk-overlay"
-      onMouseDown={() => setState((s) => paletteReducer(s, { type: "close" }))}
+      onMouseDown={() => closePalette()}
     >
       <div
         ref={dialogRef}
@@ -93,7 +147,13 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
         aria-modal="true"
         aria-label="コマンドパレット"
         tabIndex={-1}
-        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={onKeyDown}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          // 入力欄以外 (見出しの余白・虫眼鏡・候補・「該当なし」など) を押してもフォーカスを入力欄に残す。
+          // ダイアログ自体にフォーカスが移ると、Esc・↑↓・文字入力が入力欄に届かなくなる。
+          if (e.target !== inputRef.current) e.preventDefault();
+        }}
       >
         <div className="cmdk-head">
           {top ? (
@@ -102,7 +162,7 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
               className="cmdk-crumb"
               title="戻る (Backspace / Esc)"
               onClick={() => {
-                setState((s) => paletteReducer(s, { type: "back" }));
+                dispatch({ type: "back" });
                 inputRef.current?.focus();
               }}
             >
@@ -125,9 +185,14 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
             spellCheck={false}
             onChange={(e) => {
               const query = e.target.value;
-              setState((s) => paletteReducer(s, { type: "setQuery", query }));
+              dispatch({ type: "setQuery", query });
             }}
-            onKeyDown={onKeyDown}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+            }}
           />
         </div>
         <ul className="cmdk-list" id="cmdk-list" role="listbox" ref={listRef}>
@@ -151,7 +216,7 @@ export function CommandPalette({ state, setState, getContext, onRun }: CommandPa
                 }
                 title={en.disabledReason ?? undefined}
                 onMouseMove={() => {
-                  if (!active) setState((s) => paletteReducer(s, { type: "setIndex", index: i }));
+                  if (!active) dispatch({ type: "setIndex", index: i });
                 }}
                 onClick={() => {
                   activate(i);

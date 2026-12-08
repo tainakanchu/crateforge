@@ -36,13 +36,8 @@ import { runCommand } from "./commands/actions";
 import type { CommandApi, CommandContext } from "./commands/actions";
 import type { CommandId } from "./commands/registry";
 import { hasCommandHandler, invokeCommandHandler } from "./commands/handlers";
-import {
-  PALETTE_CLOSED,
-  isPaletteToggleKey,
-  paletteReducer,
-  paletteToggleDecision,
-} from "./lib/commandPalette";
-import type { PaletteState } from "./lib/commandPalette";
+import { isPaletteToggleKey, paletteToggleDecision } from "./lib/commandPalette";
+import { closePalette, isPaletteOpen, openPalette } from "./store/paletteStore";
 import { goView as navigateToView, openPlaylist as navigateToPlaylist } from "./lib/navigation";
 import { openAssist } from "./lib/openAssist";
 import { smoothCrateOrder } from "./lib/setSmooth";
@@ -151,6 +146,30 @@ function startAutoSnapshot() {
  * OS のメディア表示 (SMTC) へ再生中の曲・位置を送る。描画は持たない。
  * 再生位置 (positionMs) を購読するので App 本体から分けている (#293)。
  */
+/** パレットの「ジャンルタグを追加…」のダイアログ。入力中の値はここに持つ (打鍵で App を描き直さない)。 */
+function PaletteAddTagDialog({
+  draftRef,
+  onSubmit,
+  onClose,
+}: {
+  draftRef: { current: string };
+  onSubmit: (value: string) => void;
+  onClose: () => void;
+}) {
+  const [value, setValue] = useState(draftRef.current);
+  return (
+    <AddGenreTagDialog
+      value={value}
+      onChange={(v) => {
+        draftRef.current = v;
+        setValue(v);
+      }}
+      onSubmit={() => onSubmit(value)}
+      onClose={onClose}
+    />
+  );
+}
+
 function SmtcSync() {
   // 再生中の曲のメタデータ (一覧に無い曲は ID で取り直す) は PlayerBar と同じ hook で引く。
   const playback = useStore((s) => s.playback);
@@ -322,14 +341,14 @@ export default function App() {
   // 書き出しの進捗はダイアログを閉じていても store に集める。
   useUsbExportEvents();
   const [helpOpen, setHelpOpen] = useState(false);
-  // コマンドパレット (Ctrl/Cmd+K, #130)。状態遷移は lib/commandPalette.ts の reducer。
-  const [palette, setPalette] = useState<PaletteState>(PALETTE_CLOSED);
-  const paletteOpenRef = useRef(false);
-  paletteOpenRef.current = palette.open;
+  // コマンドパレット (Ctrl/Cmd+K, #130) の開閉は store/paletteStore.ts、クエリ等は CommandPalette の中。
+  // App は購読しない (パレットでの打鍵・↑↓・ホバーで App から下を描き直さないため)。
   // パレットから開く確認 UI / ダイアログ (右クリックメニューと同じコンポーネント)。
   const [deleteTargets, setDeleteTargets] = useState<number[] | null>(null);
   const [addTagTargetIds, setAddTagTargetIds] = useState<number[] | null>(null);
-  const [newTag, setNewTag] = useState("");
+  // タグ入力の書きかけ (キャンセルして開き直しても残す。右クリックメニューと同じ挙動)。
+  // 打鍵ごとに App を描き直さないよう、入力中の値はダイアログ側の state に持ち、ここには ref で残す。
+  const newTagDraftRef = useRef("");
   const [gigOpen, setGigOpen] = useState(false);
   const { detectedDisc, dismiss: dismissDisc } = useDiscWatcher({
     enabled: !ripOpen && ripStatus?.phase !== "ripping",
@@ -1173,7 +1192,7 @@ export default function App() {
   // パレットで選んだ処理は、パレットが閉じて (元の要素へフォーカスが戻って) から実行する。
   // 先に実行すると「検索にフォーカス」などのフォーカスを、閉じたときの復帰が奪ってしまう。
   const runFromPalette = useCallback((run: (ctx: CommandContext) => unknown) => {
-    setPalette(PALETTE_CLOSED);
+    closePalette();
     window.setTimeout(() => {
       Promise.resolve()
         .then(() => run(getCommandContextRef.current()))
@@ -1200,15 +1219,15 @@ export default function App() {
       if (isPaletteToggleKey(e)) {
         e.preventDefault();
         const decision = paletteToggleDecision(
-          paletteOpenRef.current,
+          isPaletteOpen(),
           document.querySelector(".modal-overlay") !== null,
         );
-        if (decision === "open") setPalette((s) => paletteReducer(s, { type: "open" }));
-        else if (decision === "close") setPalette(PALETTE_CLOSED);
+        if (decision === "open") openPalette();
+        else if (decision === "close") closePalette();
         return;
       }
       // パレットを開いている間は、ほかのショートカットを効かせない (キー操作はパレットが受ける)。
-      if (paletteOpenRef.current) return;
+      if (isPaletteOpen()) return;
 
       // Ctrl/Cmd shortcuts work even inside inputs.
       if (cmd && e.key.toLowerCase() === "f") {
@@ -1587,14 +1606,7 @@ export default function App() {
         />
       )}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
-      {palette.open && (
-        <CommandPalette
-          state={palette}
-          setState={setPalette}
-          getContext={getCommandContext}
-          onRun={runFromPalette}
-        />
-      )}
+      <CommandPalette getContext={getCommandContext} onRun={runFromPalette} />
       {/* コマンドパレットから開く確認 UI / ダイアログ (右クリックメニューと同じコンポーネント)。 */}
       {deleteTargets && (
         <DeleteTracksDialog
@@ -1607,15 +1619,14 @@ export default function App() {
         />
       )}
       {addTagTargetIds && (
-        <AddGenreTagDialog
-          value={newTag}
-          onChange={setNewTag}
-          onSubmit={() => {
-            const tag = newTag.trim();
+        <PaletteAddTagDialog
+          draftRef={newTagDraftRef}
+          onSubmit={(value) => {
+            const tag = value.trim();
             const ids = addTagTargetIds;
             setAddTagTargetIds(null);
             if (!tag || ids.length === 0) return;
-            setNewTag("");
+            newTagDraftRef.current = "";
             void runTrackAction((m) => pushToast("error", m), "addTag", async () => {
               const warning = await addGenreTagToTracks(libraryApi, ids, tag);
               triggerReload();

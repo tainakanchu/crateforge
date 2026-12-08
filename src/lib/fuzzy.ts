@@ -24,50 +24,50 @@ function isWordBoundary(text: string, i: number): boolean {
   return prev === prev.toLowerCase() && cur !== cur.toLowerCase();
 }
 
-/** text に query がサブシーケンスとして含まれればスコア、含まれなければ null。 */
+/**
+ * text に query がサブシーケンスとして含まれればスコア、含まれなければ null。
+ * クエリの空白は無視する ("get info" は "getinfo" として探す)。
+ *
+ * 一致のさせ方 (クエリの各文字を text のどの位置に当てるか) のうち、スコアが最大のものを動的計画法で求める。
+ * (以前の貪欲な探し方は、後ろの単語の頭へ飛んだ結果残りが続かないと、
+ *  ほかの当て方があっても null にしていた: "mer" が "Summer Mix" に一致しない、など)
+ */
 export function fuzzyScore(query: string, text: string): number | null {
-  const q = query.trim().toLowerCase();
+  const q = query.trim().toLowerCase().replace(/\s+/g, "");
   if (q === "") return 0;
   const lower = text.toLowerCase();
+  const n = lower.length;
+  // toLowerCase で長さが変わる文字 (İ など) があると添字がずれるので、そのときは lower で境目を見る。
+  const boundarySrc = text.length === n ? text : lower;
+  const NONE = Number.NEGATIVE_INFINITY;
 
-  // 貪欲に先頭から拾うと「単語の頭」を取り逃すので、各位置から始めた一致のうち最良を取る。
-  let best: number | null = null;
-  for (let start = lower.indexOf(q[0]); start !== -1; start = lower.indexOf(q[0], start + 1)) {
-    let score = 0;
-    let ti = start;
-    let prevMatch = -2;
-    let ok = true;
-    for (let qi = 0; qi < q.length; qi++) {
-      const ch = q[qi];
-      if (ch === " ") continue;
-      // 単語の頭で一致する位置を優先して探し、無ければ最初の位置。
-      let found = -1;
-      for (let j = ti; j < lower.length; j++) {
-        if (lower[j] !== ch) continue;
-        if (found === -1) found = j;
-        if (j === prevMatch + 1 || isWordBoundary(text, j)) {
-          found = j;
-          break;
-        }
-      }
-      if (found === -1) {
-        ok = false;
-        break;
-      }
-      score += BASE;
-      if (found === prevMatch + 1) score += CONSECUTIVE;
-      if (isWordBoundary(text, found)) score += WORD_START;
-      if (found === 0 && qi === 0) score += PREFIX;
-      if (prevMatch >= 0) score -= GAP_PENALTY * (found - prevMatch - 1);
-      prevMatch = found;
-      ti = found + 1;
-    }
-    if (!ok) break; // これより後ろから始めても足りない
-    // 短いほど少し上 (最大 1 点。ボーナス 1 つより小さい)。
-    score += 1 / (1 + lower.length / 10);
-    if (best === null || score > best) best = score;
+  // prev[j]: クエリの直前の文字を text[j] に当てたときの最大スコア (当てられなければ NONE)。
+  let prev: number[] = new Array<number>(n).fill(NONE);
+  for (let j = 0; j < n; j++) {
+    if (lower[j] !== q[0]) continue;
+    prev[j] = BASE + (isWordBoundary(boundarySrc, j) ? WORD_START : 0) + (j === 0 ? PREFIX : 0);
   }
-  return best;
+  for (let qi = 1; qi < q.length; qi++) {
+    const cur: number[] = new Array<number>(n).fill(NONE);
+    // 飛び飛びの一致: prev[k] - GAP_PENALTY * (j - k - 1) の k <= j - 2 での最大を、
+    // prev[k] + GAP_PENALTY * k の累積最大として持つ。
+    let runMax = NONE;
+    for (let j = 0; j < n; j++) {
+      if (j >= 2 && prev[j - 2] !== NONE) runMax = Math.max(runMax, prev[j - 2] + GAP_PENALTY * (j - 2));
+      if (lower[j] !== q[qi]) continue;
+      let best = NONE;
+      if (j >= 1 && prev[j - 1] !== NONE) best = prev[j - 1] + CONSECUTIVE;
+      if (runMax !== NONE) best = Math.max(best, runMax - GAP_PENALTY * (j - 1));
+      if (best === NONE) continue;
+      cur[j] = best + BASE + (isWordBoundary(boundarySrc, j) ? WORD_START : 0);
+    }
+    prev = cur;
+  }
+  let best = NONE;
+  for (const v of prev) if (v > best) best = v;
+  if (best === NONE) return null;
+  // 短いほど少し上 (最大 1 点。ボーナス 1 つより小さい)。
+  return best + 1 / (1 + n / 10);
 }
 
 /** ラベルと別名のうち最もよく一致したもののスコア。別名は少しだけ割り引く。 */

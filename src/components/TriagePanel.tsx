@@ -1,6 +1,7 @@
 // Inbox Triage Mode (#118) — 1 曲ずつキーボードで処理するフォーカス UI。
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { isPaletteOpen } from "../store/paletteStore";
 import * as libraryApi from "../api/library";
 import * as playbackApi from "../api/playback";
 import * as audition from "../lib/audition";
@@ -187,6 +188,9 @@ export function TriagePanel({
   // capture でグローバル (J/K/S/Space 等) を奪う
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // コマンドパレット (#130) が開いている間はキーをパレットに任せる
+      // (パレットの入力欄の外にフォーカスがあっても、Esc で Triage を抜けたり D で完了にしたりしない)。
+      if (isPaletteOpen()) return;
       const target = e.target as HTMLElement;
       const tag = target.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) {

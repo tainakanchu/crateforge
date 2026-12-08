@@ -130,6 +130,65 @@ test("fuzzy: 先頭一致・単語頭・連続一致が上", () => {
   assert.equal(fuzzyScore("SIM", "Similar"), fuzzyScore("sim", "similar"));
 });
 
+test("fuzzy: 部分文字列は必ず一致する (後ろの単語の頭へ飛んで取りこぼさない)", () => {
+  // 以前の実装はこれらをすべて null にしていた。
+  const cases: [string, string][] = [
+    ["ab", "xab a"],
+    ["mer", "Summer Mix"],
+    ["mm", "Summer Mix"],
+    ["store", "restore smart playlist"],
+    ["xport", "export itunes xml"],
+    ["pen", "open playlist"],
+  ];
+  for (const [q, t] of cases) assert.notEqual(fuzzyScore(q, t), null, `${q} in ${t}`);
+  // 部分文字列でも、単語の頭からの一致のほうが上。
+  assert.ok(fuzzyScore("mix", "Summer Mix")! > fuzzyScore("mer", "Summer Mix")!);
+});
+
+test("fuzzy: 登録コマンドのラベル・別名のどの部分文字列でも一致する", () => {
+  const texts = new Set<string>();
+  for (const id of COMMAND_IDS) {
+    const meta = command(id);
+    texts.add(meta.label);
+    for (const k of meta.keywords ?? []) texts.add(k);
+  }
+  texts.add("Summer Mix");
+  const misses: string[] = [];
+  for (const t of texts) {
+    for (let i = 0; i < t.length; i++) {
+      for (let j = i + 1; j <= t.length; j++) {
+        const sub = t.slice(i, j);
+        if (sub.trim() === "") continue;
+        if (fuzzyScore(sub, t) === null) misses.push(`${JSON.stringify(sub)} in ${JSON.stringify(t)}`);
+      }
+    }
+  }
+  assert.deepEqual(misses.slice(0, 10), []);
+});
+
+test("fuzzy: 飛び飛びのサブシーケンスも、どの当て方でも一致する", () => {
+  // 先頭から貪欲に当てると失敗し、別の当て方なら成立する例。
+  assert.notEqual(fuzzyScore("aab", "a xa ab"), null);
+  assert.notEqual(fuzzyScore("sp", "s xs p"), null);
+  assert.equal(fuzzyScore("ba", "ab"), null);
+});
+
+test("二段階: プレイリスト名の途中の文字 (mer) でも Summer Mix を絞り込める", () => {
+  const { ctx } = fakeContext({
+    selectedTrackIds: [1],
+    playlists: [
+      { playlistId: 1, name: "Summer Mix", isFolder: false, isSmart: false },
+      { playlistId: 2, name: "Warmup", isFolder: false, isSmart: false },
+    ],
+    recentPlaylistIds: [],
+  });
+  let state: PaletteState = { ...PALETTE_CLOSED, open: true };
+  state = paletteReducer(state, { type: "push", commandId: "addToPlaylist", title: "プレイリストに追加…" });
+  state = typeQuery(state, "mer");
+  const labels = paletteEntries(state, ctx).map((e) => e.label);
+  assert.ok(labels.includes("Summer Mix"), labels.join(","));
+});
+
 test("順位: sim → 似た曲を探す が先頭", () => {
   const { ctx } = fakeContext({ selectedTrackIds: [10] });
   const list = paletteEntries(typeQuery({ ...PALETTE_CLOSED, open: true }, "sim"), ctx);
@@ -371,6 +430,10 @@ test("↑↓ は折り返して移動、Ctrl+N / Ctrl+P も同じ。IME 変換�
   move(keyEv("p", { ctrlKey: true }));
   assert.equal(state.index, 0);
   assert.equal(paletteKeyIntent(keyEv("Enter", { isComposing: true }), state, 3), null);
+  // WebKit (macOS) は変換を確定する Enter を isComposing = false・keyCode 229 で届ける。
+  assert.equal(paletteKeyIntent(keyEv("Enter", { keyCode: 229 }), state, 3), null);
+  assert.equal(paletteKeyIntent(keyEv("ArrowDown", { keyCode: 229 }), state, 3), null);
+  assert.deepEqual(paletteKeyIntent(keyEv("Enter", { keyCode: 13 }), state, 3), { type: "activate" });
   // 入力中に setQuery すると先頭へ戻る。
   state = paletteReducer({ ...state, index: 2 }, { type: "setQuery", query: "x" });
   assert.equal(state.index, 0);
