@@ -1,0 +1,152 @@
+/* ==========================================================================
+   Crateforge — Camelot tokens. Shared by the LP (site/) and the docs
+   (website/, loaded first through Starlight's customCss).
+
+   The only colours are the 24 keys of the Camelot wheel that Crateforge's
+   analyser writes into every track (1A–12B). Everything else is neutral.
+   - Hue: 1 → 12 walks once round the colour circle (--ck-h-N, OKLCH degrees).
+   - Ring: A (minor, inner) is darker and duller, B (major, outer) brighter.
+   - Ink: the same hue at a lightness that reads as text on the background.
+
+   Any element with data-key="8A" gets that key's colour as --key / --key-ink.
+   The docs set the page's own key on :root (see website/src/routeData.ts).
+
+   Theme: :root[data-theme="light"] (Starlight sets it; the LP reads the same
+   localStorage key "starlight-theme"). Dark is the default.
+   ========================================================================== */
+
+:root {
+  /* neutrals — dark */
+  --cm-bg: #09090a;
+  --cm-bg-2: #111113;
+  --cm-panel: #18181b;
+  --cm-fg: #ededee;
+  --cm-fg-2: #b9b9bf;
+  --cm-mute: #82828a;
+  --cm-line: #2a2a2f;
+  --cm-line-2: #3d3d44;
+  --cm-on-key: #0b0b0c;
+
+  /* hue of each Camelot number (OKLCH hue angle) */
+  --ck-h-1: 165;
+  --ck-h-2: 135;
+  --ck-h-3: 105;
+  --ck-h-4: 78;
+  --ck-h-5: 52;
+  --ck-h-6: 25;
+  --ck-h-7: 355;
+  --ck-h-8: 325;
+  --ck-h-9: 295;
+  --ck-h-10: 265;
+  --ck-h-11: 235;
+  --ck-h-12: 200;
+
+  /* ring lightness / chroma — dark */
+  --ck-a-l: 0.56;
+  --ck-a-c: 0.1;
+  --ck-b-l: 0.78;
+  --ck-b-c: 0.15;
+  --ck-ink-l: 0.82;
+  --ck-ink-c: 0.13;
+
+  /* the page / element key (default 1B) */
+  --key-h: var(--ck-h-1);
+  --key-l: var(--ck-b-l);
+  --key-c: var(--ck-b-c);
+  --key: oklch(var(--key-l) var(--key-c) var(--key-h));
+  --key-ink: oklch(var(--ck-ink-l) var(--ck-ink-c) var(--key-h));
+  --key-soft: oklch(var(--key-l) var(--key-c) var(--key-h) / 0.16);
+
+  --cm-font: system-ui, -apple-system, "Segoe UI", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP",
+    "Yu Gothic UI", Meiryo, sans-serif;
+  --cm-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo,
+    Consolas, "Noto Sans Mono", "Liberation Mono", monospace;
+}
+
+:root[data-theme="light"] {
+  --cm-bg: #ffffff;
+  --cm-bg-2: #f6f6f7;
+  --cm-panel: #efeff1;
+  --cm-fg: #111113;
+  --cm-fg-2: #3a3a40;
+  --cm-mute: #6c6c74;
+  --cm-line: #e2e2e6;
+  --cm-line-2: #c9c9cf;
+  --cm-on-key: #0b0b0c;
+
+  --ck-a-l: 0.6;
+  --ck-a-c: 0.11;
+  --ck-b-l: 0.8;
+  --ck-b-c: 0.15;
+  --ck-ink-l: 0.5;
+  --ck-ink-c: 0.14;
+}
+
+:root:is(:lang(zh-TW), :lang(zh-Hant)) {
+  --cm-font: system-ui, -apple-system, "Segoe UI", "PingFang TC", "Noto Sans TC",
+    "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif;
+}
+
+/* ---- element keys ---- */
+[data-key] {
+  --key: oklch(var(--key-l) var(--key-c) var(--key-h));
+  --key-ink: oklch(var(--ck-ink-l) var(--ck-ink-c) var(--key-h));
+  --key-soft: oklch(var(--key-l) var(--key-c) var(--key-h) / 0.16);
+}
+[data-key$="A"] {
+  --key-l: var(--ck-a-l);
+  --key-c: var(--ck-a-c);
+}
+[data-key$="B"] {
+  --key-l: var(--ck-b-l);
+  --key-c: var(--ck-b-c);
+}
+[data-key="1A"],
+[data-key="1B"] {
+  --key-h: var(--ck-h-1);
+}
+[data-key="2A"],
+[data-key="2B"] {
+  --key-h: var(--ck-h-2);
+}
+[data-key="3A"],
+[data-key="3B"] {
+  --key-h: var(--ck-h-3);
+}
+[data-key="4A"],
+[data-key="4B"] {
+  --key-h: var(--ck-h-4);
+}
+[data-key="5A"],
+[data-key="5B"] {
+  --key-h: var(--ck-h-5);
+}
+[data-key="6A"],
+[data-key="6B"] {
+  --key-h: var(--ck-h-6);
+}
+[data-key="7A"],
+[data-key="7B"] {
+  --key-h: var(--ck-h-7);
+}
+[data-key="8A"],
+[data-key="8B"] {
+  --key-h: var(--ck-h-8);
+}
+[data-key="9A"],
+[data-key="9B"] {
+  --key-h: var(--ck-h-9);
+}
+[data-key="10A"],
+[data-key="10B"] {
+  --key-h: var(--ck-h-10);
+}
+[data-key="11A"],
+[data-key="11B"] {
+  --key-h: var(--ck-h-11);
+}
+[data-key="12A"],
+[data-key="12B"] {
+  --key-h: var(--ck-h-12);
+}

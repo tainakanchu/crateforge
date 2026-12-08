@@ -73,3 +73,22 @@ GitHub Pages の使い方ドキュメント（`website/src/content/docs/`）が�
 「ファイルが揃っているか」だけを見る（訳の鮮度・品質までは見ない）ので、訳の追従は
 このチェックリストで担保する。コード識別子・API パス・環境変数・フォーマット名・
 キー名・アプリ内 UI ラベルは翻訳せず据え置く。
+
+---
+
+## 3. 見た目（Camelot デザイン）の在り処
+
+- 色は Camelot の 24 キー（1A–12B）だけ。トークンは `site/camelot-tokens.css` に 1 つだけ置き、
+  LP（`site/`）とドキュメント（Starlight の `customCss`）の両方が読む。色相（`--ck-h-N`）と
+  A/B リングの明度・彩度はここだけ直す。`data-key="8A"` を付けた要素はそのキーの色（`--key` / `--key-ink`）になる。
+- **ページのキー** は `astro.config.mjs` のサイドバー項目の `attrs: { "data-key": "4B" }` で決める
+  （3 ロケール共通）。似た話題のページは相性のいいキー（±1 / 同じ番号の A⇄B）に置く。
+  ページを足したら空いているキーを割り当てる。`src/routeData.ts` がそのキーを `:root` に入れる。
+- LP のホイール（`site/index.html` の `<ol data-keys>`、各 `li` の `data-key`）も同じ話題には同じキーを使う。
+  機能を足すときは `li` を 1 つ足し、`site/app.js` の辞書に `f.<id>.t / .s / .d` を 3 言語分足す。
+- ドキュメントの枠は `website/src/styles/camelot.css` と `website/src/components/`
+  （SiteTitle / Header + Waveform / PageTitle / Pagination / Hero / MobileTableOfContents の上書き）。
+  ヘッダーの波形は本文の Markdown から決定的に作り、h2 がホットキュー A, B, C… になる（`src/lib/camelot.ts`）。
+- バージョン表示は、ビルド時に `CHANGELOG.md` の最新リリース節から作る
+  （`astro.config.mjs` の `readRelease`）。`/crateforge/docs/release.json` にも出力し、LP はそれを読む。
+  CHANGELOG の見出し形式（`## [vX.Y.Z] - YYYY-MM-DD` と `- **見出し**:`）を変えたら合わせて直す。

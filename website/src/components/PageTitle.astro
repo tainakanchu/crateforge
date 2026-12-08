@@ -1,0 +1,20 @@
+---
+// Page title with the page's Camelot key in front of it.
+import { currentLink, t } from "../lib/camelot";
+const route = Astro.locals.starlightRoute;
+const { entry, lang } = route;
+const cur = currentLink(route.sidebar as any);
+---
+
+<div class="cm-title">
+  {
+    cur && (
+      <span class="cm-keychip cm-keychip--lg" data-key={cur.code} translate="no">
+        <span class="sr-only">{t(lang).key} </span>
+        {cur.code}
+      </span>
+    )
+  }
+  <h1 id="_top">{entry.data.title}</h1>
+  {cur?.badge && <span class="cm-badge">{cur.badge.text}</span>}
+</div>
