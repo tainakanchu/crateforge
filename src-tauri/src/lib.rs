@@ -5,6 +5,7 @@ mod artwork;
 mod audio;
 mod cast;
 mod cd_ripper;
+mod cli;
 mod commands;
 mod converter;
 mod db;
@@ -30,6 +31,7 @@ mod playlist_rules;
 mod proc;
 mod rating;
 mod rbx_cli;
+mod server_mode;
 mod smart;
 mod smtc;
 mod sync;
@@ -52,6 +54,13 @@ fn not_found() -> tauri::http::Response<Vec<u8>> {
 }
 
 pub fn run() {
+    // `--server` (サーバー常駐) / `pair` (起動中のインスタンスへの管理操作) / `--help` などは
+    // Tauri の Builder を作る前に振り分ける (#88)。ヘッドレスでは GTK を初期化しないので、
+    // ディスプレイの無いサーバー機でも起動できる。デスクトップ起動ならそのまま下へ進む。
+    if let Some(code) = cli::dispatch() {
+        std::process::exit(code);
+    }
+
     // 前回のポータブル自己アップデートで残った旧 exe を掃除する。
     updater::cleanup_stale();
 
@@ -241,7 +250,7 @@ pub fn run() {
             // SMTC is best-effort: failure here shouldn't block app launch.
             let handle = app.handle().clone();
             if let Err(e) = smtc::init(&handle) {
-                eprintln!("SMTC init failed (non-fatal): {}", e);
+                crate::elog!("SMTC init failed (non-fatal): {}", e);
                 logging::write_line("warn", &format!("SMTC init failed (non-fatal): {}", e));
             }
 
@@ -290,7 +299,7 @@ pub fn run() {
                     &pairing_reg,
                     &valid,
                 ) {
-                    eprintln!("API server auto-start failed (non-fatal): {}", e);
+                    crate::elog!("API server auto-start failed (non-fatal): {}", e);
                     logging::write_line(
                         "warn",
                         &format!("API server auto-start failed (non-fatal): {}", e),

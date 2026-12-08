@@ -54,7 +54,8 @@ fontdb = "0.23"
 # tauri は内部で tokio をランタイムに使うため、tauri::async_runtime 経由で
 # axum::serve を spawn できる。tokio の features は明示的に拾っておく。
 axum = "0.8"
-tokio = { version = "1", features = ["net", "sync", "rt", "macros", "io-util", "process", "fs", "time"] }
+# signal: サーバー常駐モード (#88) の Ctrl+C / SIGTERM でのグレースフル停止。
+tokio = { version = "1", features = ["net", "sync", "rt", "macros", "io-util", "process", "fs", "time", "signal"] }
 tower-http = { version = "0.6", features = ["fs"] }
 # ServeFile を 1 リクエストに oneshot で適用する (ストリーミング配信)。tests でも使う。
 tower = { version = "0.5", features = ["util"] }
@@ -73,6 +74,9 @@ mdns-sd = "0.13"
 # "address in use" 回避)。既に依存ツリー (tokio 経由) にある 0.6 系に合わせる。
 socket2 = { version = "0.6", features = ["all"] }
 gethostname = "0.4"
+# サーバー常駐モード (#88) で Tauri の App を作らずに、Tauri の path API と同じ場所
+# (`dirs::data_dir()/<identifier>` など) を解決する。tauri が使う 6 系 (依存ツリーに既にある) に合わせる。
+dirs = "6"
 # アートワークのサーバー側リサイズ + webp/jpeg エンコード (モバイルのオフラインサムネ用)。
 # default-features を切り、必要な webp(=image-webp, pure Rust) / jpeg / png のみ有効化する。
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

@@ -474,7 +474,7 @@ mod tests {
     #[ignore]
     fn scan_health_dir() {
         let Ok(dir) = std::env::var("CRATEFORGE_HEALTH_SCAN_DIR") else {
-            eprintln!("CRATEFORGE_HEALTH_SCAN_DIR is not set");
+            crate::elog!("CRATEFORGE_HEALTH_SCAN_DIR is not set");
             return;
         };
         let files = crate::importer::collect_audio_files(&[std::path::PathBuf::from(dir)]);

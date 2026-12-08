@@ -28,6 +28,12 @@ Each release is documented in both Japanese and English.
 #### API
 - **`GET /api/events`（Server-Sent Events）を追加**: `library-changed`・`analysis-progress`・`now-playing-changed`・`rip-progress` などのイベントを、WebView へ送るのと同じ名前・ペイロードで SSE として流す。認証はほかの GET と同じ（LAN はトークン必須）。`pairing-requested` はセッション ID とコードを含むので、この PC 自身からの接続にだけ流す。`GET /api/health` に `mode`（`desktop` / `server`）・`pid`・`capabilities`（`remotePlayback` / `analysis` / `transcode`）を追加（既存のフィールドは変えていない）。 (#88)
 - 内部: ヘッドレスのサーバー単体起動に向けて、API サーバー・解析ワーカー・CD 取り込み・ffmpeg の解決が `AppHandle` に直接依存しないようにした（`AppCtx` / `EventSink`）。デスクトップの挙動は変えていない。 (#88)
+- **管理用 API `POST /api/admin/pair/approve`・`GET /api/admin/pair/pending` を追加**: ペアリング要求の承認（`{ "code": "...", "role": "remote" | "sync" }`、`role` の既定は `remote`。結果は `{ "approved": true }`、コードが見つからないときは 404）と、承認待ちの一覧。この PC からの接続（Host / Origin もこの PC）で、かつヘッダ `X-Crateforge-Admin` が管理用シークレットと一致するときだけ受け付ける。LAN からは 403。`tailscale serve` や cloudflared のように localhost へ転送するトンネルでは外部からの接続もこの PC からに見えるので、接続元だけでは信頼しない。 (#88)
+- **管理用シークレット `admin-token`**: API サーバーを起動したとき（デスクトップ・サーバー常駐とも）、データフォルダに `admin-token` が無ければランダムな値で作る（macOS / Linux は本人だけが読める 0600）。管理用 API と `crateforge pair` が使う。起動中のサーバーの実ポートを `server-port` に書き、停止時に消す。 (#88)
+
+#### サーバー常駐
+- **`crateforge --server --headless` でサーバーだけを起動できるようにした**: ウィンドウも GUI ツールキット（GTK）も初期化しないので、モニターの無い Linux でも動く。データはデスクトップと同じ場所（`--data-dir` で変更可）を使い、ポートと LAN 公開は設定の値（`--port`・`--lan` / `--no-lan` で上書き）。設定で API サーバーを切っていても起動する。リモート再生（`/api/remote/*`）は 503、解析は投入したときだけ動く（自動では走らない）。ペアリング要求が来ると承認のコマンドを標準出力に出す。Ctrl+C / SIGTERM で止まる。同じデータで 2 つ目は起動しない。表示のある環境での `--server`（トレイ常駐）はまだで、今はヘッドレスで動く。 (#88)
+- **`crateforge pair list` / `crateforge pair approve <CODE> [--role remote|sync]`**: 起動中のインスタンス（デスクトップでもサーバー常駐でも）のペアリング要求を、この PC のターミナルから一覧・承認する。終了コードは成功 0・そのほかのエラー 1・コードが見つからない 2・サーバーに繋がらない 3・使い方の誤り 64。`crateforge --help` / `--version` も追加。 (#88)
 
 ### English
 
@@ -47,6 +53,12 @@ Each release is documented in both Japanese and English.
 #### API
 - **Added `GET /api/events` (Server-Sent Events)**: streams events such as `library-changed`, `analysis-progress`, `now-playing-changed` and `rip-progress` with the same names and payloads sent to the WebView. Authentication follows the other GET endpoints (LAN requires a token). `pairing-requested` carries the session ID and code, so it is only sent to connections from this PC. `GET /api/health` now also returns `mode` (`desktop` / `server`), `pid` and `capabilities` (`remotePlayback` / `analysis` / `transcode`); existing fields are unchanged. (#88)
 - Internal: the API server, analysis worker, CD ripping and ffmpeg resolution no longer depend on `AppHandle` directly (`AppCtx` / `EventSink`), in preparation for a headless server mode. Desktop behavior is unchanged. (#88)
+- **Added admin endpoints `POST /api/admin/pair/approve` and `GET /api/admin/pair/pending`**: approve a pairing request (`{ "code": "...", "role": "remote" | "sync" }`, `role` defaults to `remote`; returns `{ "approved": true }`, or 404 when the code is not found) and list pending requests. They are accepted only from this PC (Host / Origin must also point to this PC) and only when the `X-Crateforge-Admin` header matches the admin secret. LAN requests get 403. Tunnels that forward to localhost, such as `tailscale serve` or cloudflared, make outside connections look local, so the connection source alone is not trusted. (#88)
+- **Admin secret `admin-token`**: when the API server starts (desktop or server mode), an `admin-token` file with a random value is created in the data folder if missing (mode 0600 on macOS / Linux). The admin endpoints and `crateforge pair` use it. The running server's actual port is written to `server-port` and removed when it stops. (#88)
+
+#### Server mode
+- **`crateforge --server --headless` runs only the server**: no window and no GUI toolkit (GTK) is initialized, so it runs on Linux machines without a monitor. It uses the same data location as the desktop app (override with `--data-dir`); the port and LAN exposure come from the settings (override with `--port`, `--lan` / `--no-lan`). It starts even if the API server is turned off in the settings. Remote playback (`/api/remote/*`) returns 503 and analysis runs only when requested (never automatically). Pairing requests are printed to stdout together with the command to approve them. Ctrl+C / SIGTERM stops it. A second server with the same data does not start. `--server` with a display (tray mode) is not implemented yet and currently runs headless. (#88)
+- **`crateforge pair list` / `crateforge pair approve <CODE> [--role remote|sync]`**: list and approve pairing requests of the running instance (desktop or server mode) from a terminal on this PC. Exit codes: 0 success, 1 other errors, 2 code not found, 3 cannot connect to the server, 64 usage error. Also added `crateforge --help` / `--version`. (#88)
 
 ## [v0.24.0] - 2026-12-07
 

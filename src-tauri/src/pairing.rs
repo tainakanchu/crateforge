@@ -88,6 +88,13 @@ impl PairingRegistry {
             .map(|p| (p.device_name.clone(), p.platform.clone()))
     }
 
+    /// 有効期限内で未承認のセッションの数 (`POST /api/pair/start` の受け付け上限に使う)。
+    pub fn pending_count(&self) -> usize {
+        let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        prune(&mut map);
+        map.values().filter(|p| !p.approved).count()
+    }
+
     /// `session_id` でポーリングする。
     /// - `None` → セッション不明 or 有効期限切れ。
     /// - `Some((false, None))` → pending。
@@ -112,6 +119,38 @@ impl PairingRegistry {
             })
             .collect()
     }
+}
+
+/// コードで指定したペアリング要求を承認する (`AppHandle` に依存しない本体)。
+///
+/// デスクトップの `approve_pairing` コマンドと、ヘッドレス向けの
+/// `POST /api/admin/pair/approve` (#88) の両方がこれを呼ぶ。手順は従来の
+/// `approve_pairing` と同じ:
+/// 1. 保留中の申告メタ (端末名/プラットフォーム) を覗く。無ければトークンを発行せず `Ok(false)`。
+/// 2. この端末専用のトークンを生成する。
+/// 3. `approve_by_code` で承認する (poll で端末がトークンを受け取る)。
+/// 4. 承認できたときだけ DB へ永続化し、稼働中サーバーの有効集合へ加える
+///    (失敗時に「幽霊トークン」を残さないため)。
+pub fn approve(
+    app_data_dir: &std::path::Path,
+    pairings: &PairingRegistry,
+    valid_tokens: &crate::devices::ValidTokens,
+    code: &str,
+    role: crate::devices::DeviceRole,
+) -> Result<bool, String> {
+    let (device_name, platform) = match pairings.peek_pending(code) {
+        Some(meta) => meta,
+        None => return Ok(false),
+    };
+    let new_token = crate::devices::gen_token();
+    let approved = pairings.approve_by_code(code, new_token.clone());
+    if approved {
+        let db = crate::db::Database::open(app_data_dir)
+            .map_err(|e| format!("Failed to open database: {}", e))?;
+        crate::devices::add_device_with_token(&db, device_name, platform, new_token.clone(), role)?;
+        valid_tokens.insert_with_role(new_token, role);
+    }
+    Ok(approved)
 }
 
 /// `list_pending_pairings` コマンドが返すエントリ。

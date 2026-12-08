@@ -21,10 +21,10 @@ pub async fn convert_tracks(app: AppHandle, request: ConvertRequest) -> Result<(
     std::thread::spawn(move || match open_db(&app) {
         Ok(db) => {
             if let Err(e) = converter::convert_tracks(&app, &db, request, ffmpeg) {
-                eprintln!("convert_tracks failed: {}", e);
+                crate::elog!("convert_tracks failed: {}", e);
             }
         }
-        Err(e) => eprintln!("convert_tracks: open db failed: {}", e),
+        Err(e) => crate::elog!("convert_tracks: open db failed: {}", e),
     });
     Ok(())
 }

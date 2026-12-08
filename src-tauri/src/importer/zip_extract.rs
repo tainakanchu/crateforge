@@ -793,7 +793,7 @@ pub fn purge_staging_root(staging_root: &Path) {
     match fs::remove_dir_all(staging_root) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => eprintln!(
+        Err(e) => crate::elog!(
             "purge_staging_root: {} を削除できません ({e})",
             staging_root.display()
         ),

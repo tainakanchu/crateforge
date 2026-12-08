@@ -1043,7 +1043,7 @@ mod tests {
         let kinds = events.lock().unwrap().clone();
         assert!(kinds.contains(&"download".to_string()));
         assert!(kinds.ends_with(&["verify".to_string(), "extract".to_string()]));
-        eprintln!(
+        crate::elog!(
             "downloaded rbx-cli {} ({}) to {}",
             info.version,
             info.target,
