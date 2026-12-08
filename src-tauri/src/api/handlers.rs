@@ -78,16 +78,8 @@ fn display_artist(first: Option<&str>, second: Option<&str>) -> String {
 pub async fn health(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let db = state.db()?;
     let stats = db.library_stats()?;
-    let server_id = match db.get_state("server_id")? {
-        Some(server_id) => server_id,
-        None => {
-            let generated = crate::db::generate_persistent_id(stats.track_count as u64);
-            db.get_or_create_state("server_id", &generated)?
-        }
-    };
-    let name = db
-        .get_state("server_name")?
-        .unwrap_or_else(|| "crateforge".to_string());
+    let server_id = crate::server_identity::ensure_server_id(&db)?;
+    let name = crate::server_identity::effective_server_name(&db)?;
     Ok(Json(json!({
         "name": name,
         "serverId": server_id,

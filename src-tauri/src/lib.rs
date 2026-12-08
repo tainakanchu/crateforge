@@ -29,6 +29,7 @@ mod playlist_rules;
 mod proc;
 mod rating;
 mod rbx_cli;
+mod server_identity;
 mod smart;
 mod smtc;
 mod sync;
@@ -454,6 +455,8 @@ pub fn run() {
             commands::api::set_api_server_config,
             commands::api::set_api_lan_enabled,
             commands::api::regenerate_api_token,
+            commands::api::get_server_name,
+            commands::api::set_server_name,
             commands::api::lan_qr_svg,
             // デバイスペアリング
             commands::pairing::approve_pairing,

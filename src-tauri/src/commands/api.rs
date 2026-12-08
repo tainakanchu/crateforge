@@ -390,3 +390,48 @@ pub fn lan_qr_svg(data: String) -> Result<String, String> {
     let svg_str = code.render::<svg::Color>().min_dimensions(180, 180).build();
     Ok(svg_str)
 }
+
+/// サーバー名の設定状態。`name` はユーザー設定値 (未設定なら None)、
+/// `default_name` は未設定時に使われる既定名 (ホスト名)。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerNameInfo {
+    pub name: Option<String>,
+    pub default_name: String,
+}
+
+/// サーバー名の設定を返す。
+#[tauri::command]
+pub fn get_server_name(app: AppHandle) -> Result<ServerNameInfo, String> {
+    let db = open_db(&app)?;
+    Ok(ServerNameInfo {
+        name: crate::server_identity::stored_server_name(&db).map_err(|e| e.to_string())?,
+        default_name: crate::server_identity::default_server_name(),
+    })
+}
+
+/// サーバー名を設定する。前後空白は除去し、空 / 空白のみはクリア (既定名に戻す)。
+/// 64 文字超・制御文字はエラー。mDNS 広告中なら新しい名前で張り直す。
+#[tauri::command]
+pub fn set_server_name(
+    app: AppHandle,
+    server: State<'_, Mutex<Option<api::ServerControl>>>,
+    name: String,
+) -> Result<ServerNameInfo, String> {
+    let db = open_db(&app)?;
+    let saved = crate::server_identity::save_server_name(&db, &name)?;
+    let identity = crate::mdns::AdvertIdentity {
+        server_id: crate::server_identity::ensure_server_id(&db).map_err(|e| e.to_string())?,
+        server_name: crate::server_identity::effective_server_name(&db)
+            .map_err(|e| e.to_string())?,
+    };
+    if let Ok(mut guard) = server.lock() {
+        if let Some(ctrl) = guard.as_mut() {
+            ctrl.readvertise(&identity);
+        }
+    }
+    Ok(ServerNameInfo {
+        name: saved,
+        default_name: crate::server_identity::default_server_name(),
+    })
+}

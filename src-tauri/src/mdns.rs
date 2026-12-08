@@ -23,7 +23,7 @@ const FALLBACK_INSTANCE_NAME: &str = "Crateforge";
 /// 避けたほうが実装間の互換性が高い。ここでは ASCII 英数字とハイフン以外の文字を
 /// ハイフンに置換し、先頭・末尾のハイフンを除去した上で、最大 63 文字に切り詰める。
 /// 結果が空になった場合はフォールバック名を返す。
-fn instance_name() -> String {
+pub(crate) fn instance_name() -> String {
     let raw = gethostname::gethostname().into_string().unwrap_or_default();
 
     // ASCII 英数字・ハイフン以外はハイフンに変換し、連続ハイフンを1つに畳む。
@@ -52,6 +52,44 @@ fn instance_name() -> String {
     }
 }
 
+/// 広告する識別情報 (TXT `id` / `name`)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvertIdentity {
+    pub server_id: String,
+    pub server_name: String,
+}
+
+impl AdvertIdentity {
+    /// DB から serverId (未生成なら生成) とサーバー名 (未設定ならホスト名) を読む。
+    /// `/api/health` と同じ共通関数を使うので値は必ず一致する。
+    pub fn load(app_data_dir: &std::path::Path) -> Option<Self> {
+        let db = crate::db::Database::open(app_data_dir).ok()?;
+        Some(Self {
+            server_id: crate::server_identity::ensure_server_id(&db).ok()?,
+            server_name: crate::server_identity::effective_server_name(&db).ok()?,
+        })
+    }
+}
+
+/// TXT レコードのプロパティを組み立てる。既存の `path=/` に `id` / `name` を足す。
+/// 値は UTF-8。TXT の 1 エントリは `key=value` で 255 バイトまでなので、`name` は
+/// 超える場合に文字境界で切り詰める (ユーザー設定は 64 文字以内だが、多バイト文字に備える)。
+pub(crate) fn txt_properties(identity: &AdvertIdentity) -> Vec<(String, String)> {
+    let max_value = 255 - "name=".len();
+    let mut name = String::new();
+    for c in identity.server_name.chars() {
+        if name.len() + c.len_utf8() > max_value {
+            break;
+        }
+        name.push(c);
+    }
+    vec![
+        ("path".to_string(), "/".to_string()),
+        ("id".to_string(), identity.server_id.clone()),
+        ("name".to_string(), name),
+    ]
+}
+
 /// 稼働中の mDNS 広告。`Drop` で unregister + shutdown する
 /// (= サーバー停止に追従してネットワークから広告を取り下げる)。
 pub struct MdnsAdvertiser {
@@ -63,7 +101,7 @@ impl MdnsAdvertiser {
     /// 指定ポートで API サーバーを広告し始める。
     /// インスタンス名は OS のホスト名（取得失敗時は "Crateforge"）。
     /// IP アドレスは `enable_addr_auto` で自動検出するため、空文字を渡す。
-    pub fn start(port: u16) -> Result<Self, String> {
+    pub fn start(port: u16, identity: &AdvertIdentity) -> Result<Self, String> {
         let name = instance_name();
         let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
         let host_name = format!("{}.local.", name.to_lowercase());
@@ -73,7 +111,7 @@ impl MdnsAdvertiser {
             &host_name,
             "", // ip: enable_addr_auto で自動補完するためプレースホルダ
             port,
-            &[("path", "/")][..],
+            &txt_properties(identity)[..],
         )
         .map_err(|e| e.to_string())?
         .enable_addr_auto();
@@ -94,6 +132,33 @@ impl Drop for MdnsAdvertiser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn txt_properties_contains_path_id_name() {
+        let props = txt_properties(&AdvertIdentity {
+            server_id: "0123456789ABCDEF".into(),
+            server_name: "スタジオ".into(),
+        });
+        assert_eq!(
+            props,
+            vec![
+                ("path".to_string(), "/".to_string()),
+                ("id".to_string(), "0123456789ABCDEF".to_string()),
+                ("name".to_string(), "スタジオ".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn txt_properties_truncates_long_name_on_char_boundary() {
+        let props = txt_properties(&AdvertIdentity {
+            server_id: "x".into(),
+            server_name: "あ".repeat(100),
+        });
+        let name = &props[2].1;
+        assert!(format!("name={name}").len() <= 255);
+        assert!(name.chars().all(|c| c == 'あ'));
+    }
 
     #[test]
     fn instance_name_not_empty() {

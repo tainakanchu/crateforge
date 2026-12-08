@@ -862,6 +862,21 @@ pub struct ServerControl {
 }
 
 impl ServerControl {
+    /// 広告中なら、新しいサーバー名で mDNS 広告を張り直す (LAN 無効 / 広告なしなら何もしない)。
+    /// 古い広告を先に取り下げてから登録する。失敗は warn ログのみ (非致命)。
+    pub fn readvertise(&mut self, identity: &crate::mdns::AdvertIdentity) {
+        if self.mdns.take().is_none() {
+            return;
+        }
+        match crate::mdns::MdnsAdvertiser::start(self.addr.port(), identity) {
+            Ok(adv) => self.mdns = Some(adv),
+            Err(e) => crate::logging::write_line(
+                "warn",
+                &format!("mDNS re-advertise failed (non-fatal): {e}"),
+            ),
+        }
+    }
+
     /// グレースフル停止を要求し、serve タスクの終了を待ってから戻る。
     /// これにより `stop()` から戻った時点でリスナー (ポート) が解放済みになり、
     /// 直後の `start()` が "address in use" で race しなくなる。
@@ -934,6 +949,12 @@ pub fn start(
             .map(|t| t.inner().clone())
             .unwrap_or_default()
     };
+    // mDNS TXT 用の識別情報 (LAN 公開時のみ)。DB が読めなければ広告しない。
+    let advert_identity = if lan {
+        crate::mdns::AdvertIdentity::load(&app_data_dir)
+    } else {
+        None
+    };
     let state = ApiState {
         app_data_dir,
         app: Some(app),
@@ -955,12 +976,21 @@ pub fn start(
     // サーバー稼働は止めない (warn ログのみ)。実 bind ポート (local.port()) を
     // 広告するので、フォールバックでポートがズレても正しい値が伝わる。
     let mdns = if lan {
-        match crate::mdns::MdnsAdvertiser::start(local.port()) {
-            Ok(adv) => Some(adv),
-            Err(e) => {
+        match advert_identity {
+            Some(identity) => match crate::mdns::MdnsAdvertiser::start(local.port(), &identity) {
+                Ok(adv) => Some(adv),
+                Err(e) => {
+                    crate::logging::write_line(
+                        "warn",
+                        &format!("mDNS advertise failed (non-fatal): {e}"),
+                    );
+                    None
+                }
+            },
+            None => {
                 crate::logging::write_line(
                     "warn",
-                    &format!("mDNS advertise failed (non-fatal): {e}"),
+                    "mDNS advertise skipped (server identity unavailable)",
                 );
                 None
             }
@@ -1297,7 +1327,8 @@ mod tests {
         let (dir, app) = setup();
         let (status, body) = req(app.clone(), "GET", "/api/health", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["name"], "crateforge");
+        // 未設定時の既定名はホスト名 (mDNS のインスタンス名と同じ)。
+        assert_eq!(body["name"], crate::server_identity::default_server_name());
         assert_eq!(body["trackCount"], 5);
         assert!(body["version"].is_string());
         let server_id = body["serverId"].as_str().unwrap();
@@ -1313,8 +1344,17 @@ mod tests {
             .unwrap()
             .set_state("server_name", "Studio Master")
             .unwrap();
-        let (_, named) = req(app, "GET", "/api/health", None).await;
+        let (_, named) = req(app.clone(), "GET", "/api/health", None).await;
         assert_eq!(named["name"], "Studio Master");
+
+        // 空文字にクリアすると既定名 (ホスト名) に戻る。
+        crate::server_identity::save_server_name(
+            &crate::db::Database::open(dir.path()).unwrap(),
+            "  ",
+        )
+        .unwrap();
+        let (_, cleared) = req(app, "GET", "/api/health", None).await;
+        assert_eq!(cleared["name"], crate::server_identity::default_server_name());
     }
 
     // ===== ケース 2: 全件 / limit / offset =====

@@ -132,6 +132,10 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
   const [apiStatus, setApiStatus] = useState<ApiServerStatus | null>(null);
   // ポート入力の一時 state（フォーカス中の未確定値）
   const [portInput, setPortInput] = useState<string>("8787");
+  // サーバー名 (入力中の値と既定名)。空 = 既定名。
+  const [serverNameInput, setServerNameInput] = useState<string>("");
+  const [serverNameSaved, setServerNameSaved] = useState<string>("");
+  const [serverNameDefault, setServerNameDefault] = useState<string>("");
   // LAN 公開 URL コピー済みフラグ（URL → タイムアウト ID）
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   // LAN 公開のおすすめ接続先 QR コード（SVG 文字列）
@@ -198,6 +202,11 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     libraryApi.getSearchFoldLevel().then(setFoldLevel).catch(() => setFoldLevel("standard"));
     refreshFfmpeg();
     // API サーバーの初期状態を取得。
+    serverApi.getServerName().then((n) => {
+      setServerNameInput(n.name ?? "");
+      setServerNameSaved(n.name ?? "");
+      setServerNameDefault(n.defaultName);
+    }).catch(() => {});
     serverApi.getApiServerStatus().then((s) => {
       setApiStatus(s);
       setPortInput(String(s.configuredPort));
@@ -440,6 +449,23 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       }).catch(() => {});
     }
   }, [apiStatus, portInput, pushToast]);
+
+  // サーバー名の保存 (blur / Enter)。空で既定名に戻す。
+  const handleApplyServerName = useCallback(async () => {
+    if (serverNameInput.trim() === serverNameSaved) {
+      setServerNameInput(serverNameSaved);
+      return;
+    }
+    try {
+      const next = await serverApi.setServerName(serverNameInput);
+      setServerNameInput(next.name ?? "");
+      setServerNameSaved(next.name ?? "");
+      setServerNameDefault(next.defaultName);
+    } catch (err) {
+      pushToast("error", `サーバー名の設定に失敗しました: ${err}`);
+      setServerNameInput(serverNameSaved);
+    }
+  }, [serverNameInput, serverNameSaved, pushToast]);
 
   // LAN 公開トグル。
   const handleToggleLan = useCallback(async (checked: boolean) => {
@@ -1458,6 +1484,28 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                         }
                       }}
                       style={{ width: 80, textAlign: "right" }}
+                    />
+                  </div>
+                </Row>
+
+                <Row
+                  title="サーバー名"
+                  info="モバイルアプリや TV のサーバー一覧に表示される名前です。空にするとこの PC のホスト名に戻ります。"
+                >
+                  <div className="settings-pathrow">
+                    <input
+                      type="text"
+                      maxLength={64}
+                      value={serverNameInput}
+                      placeholder={serverNameDefault}
+                      onChange={(e) => setServerNameInput(e.target.value)}
+                      onBlur={handleApplyServerName}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      style={{ width: 180 }}
                     />
                   </div>
                 </Row>
