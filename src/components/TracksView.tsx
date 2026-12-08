@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as playlistsApi from "../api/playlists";
 import * as libraryApi from "../api/library";
 import * as analysisApi from "../api/analysis";
@@ -51,7 +52,6 @@ interface TracksViewProps {
 /// 取得する (docs/library-list/design.md)。
 export function TracksView({ onTracksChanged, onEditTrack, onConvert }: TracksViewProps) {
   const {
-    playback,
     crate,
     addToCrate,
     playlists,
@@ -60,7 +60,19 @@ export function TracksView({ onTracksChanged, onEditTrack, onConvert }: TracksVi
     recentPlaylistIds,
     pushRecentPlaylist,
     setSimilarBase,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      crate: s.crate,
+      addToCrate: s.addToCrate,
+      playlists: s.playlists,
+      viewMode: s.viewMode,
+      selectedPlaylistId: s.selectedPlaylistId,
+      recentPlaylistIds: s.recentPlaylistIds,
+      pushRecentPlaylist: s.pushRecentPlaylist,
+      setSimilarBase: s.setSimilarBase,
+    })),
+  );
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
   const pushToast = useStore((s) => s.pushToast);
   const run = useTrackActionRunner();
   const analysisByTrack = useStore((s) => s.analysisByTrack);
@@ -225,9 +237,8 @@ export function TracksView({ onTracksChanged, onEditTrack, onConvert }: TracksVi
     if (!tag || !ids || ids.length === 0) return;
     setNewTag("");
     await run("addTag", async () => {
-      const result = await libraryApi.addGenreTag(ids, tag);
+      const warning = await trackActions.addGenreTagToTracks(libraryApi, ids, tag);
       onTracksChanged();
-      const warning = trackActions.genreFileWriteFailureMessage(result);
       if (warning) pushToast("error", warning);
     });
   }, [newTag, addTagTargetIds, onTracksChanged, run, pushToast]);
@@ -303,7 +314,7 @@ export function TracksView({ onTracksChanged, onEditTrack, onConvert }: TracksVi
                   // 未取得の曲は同じ高さのプレースホルダ (届いても行がずれない)。
                   if (!t) return <PlaceholderCard key={`ph:${index}`} size={cardW} />;
                   const inCrate = crateSet.has(t.trackId);
-                  const isCurrent = playback.currentTrackId === t.trackId;
+                  const isCurrent = currentTrackId === t.trackId;
                   return (
                     // プレイリストに同じ曲が複数あると t.trackId が重複するため位置込みの key にする。
                     <div key={`${t.trackId}-${j}`} className="cb-cardwrap">
