@@ -2,6 +2,7 @@ import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import {
   addTracksToPlaylist,
+  addGenreTagToTracks,
   albumLoadFailureMessage,
   enqueueTracks,
   genreFileWriteFailureMessage,
@@ -257,4 +258,20 @@ test("genreFileWriteFailureMessage: ファイルに書けなかった曲があ�
     genreFileWriteFailureMessage({ fileWriteFailed: 12 }),
     "12 曲のファイルにジャンルを書き込めませんでした (ライブラリは更新済みです)",
   );
+});
+
+test("addGenreTagToTracks: 前後の空白を除いて 1 回で渡し、書き込めなかった曲の警告を返す", async () => {
+  const calls: string[] = [];
+  const api = {
+    addGenreTag: async (ids: number[], tag: string) => {
+      calls.push(`${JSON.stringify(ids)}:${tag}`);
+      return { fileWriteFailed: 2 };
+    },
+  };
+  const warning = await addGenreTagToTracks(api, [1, 2], "  Deep House ");
+  assert.deepEqual(calls, ["[1,2]:Deep House"]);
+  assert.equal(warning, genreFileWriteFailureMessage({ fileWriteFailed: 2 }));
+  assert.equal(await addGenreTagToTracks(api, [1], "   "), null);
+  assert.equal(await addGenreTagToTracks(api, [], "x"), null);
+  assert.equal(calls.length, 1);
 });
