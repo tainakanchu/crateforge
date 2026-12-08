@@ -159,11 +159,6 @@ fn unsupported_field_label(id: u32) -> String {
     }
 }
 
-/// 数値の表示用文字列 (rating は 0-100 → 星 0-5 に換算済みの小数が来る)。
-fn format_number(v: f64) -> String {
-    format!("{v}")
-}
-
 fn rule(field: &str, op: SmartOp, value: String) -> SmartRule {
     SmartRule {
         field: field.to_string(),
@@ -381,9 +376,10 @@ impl Decoder {
         // 単位は通常 1。0 は 1 とみなす。
         let scaled = |v: u64, unit: u64| (v as i64).saturating_mul(unit.max(1) as i64);
         // rating は iTunes では 0-100、crateforge の条件では星 (0-5) なので 20 で割る。
+        // iTunes の値はちょうどその値なので小数点付き (60 → "3.0") にする (整数は n〜n.5 星の区間)。
         let fmt = |v: i64| {
             if name == "rating" {
-                format_number(crate::rating::rating_to_stars_exact(v as f64))
+                crate::rating::rating_to_star_literal(v as f64)
             } else {
                 v.to_string()
             }

@@ -309,7 +309,7 @@ fn field_value(t: &Track, a: Option<&TrackAnalysis>, field: &str) -> FieldVal {
             .map(FieldVal::Num)
             .unwrap_or(FieldVal::None),
         // rating は星 (0-5) で扱う (DB は 0-100。70 → 3.5)。is / 大小比較は `rule_matches` が
-        // 検索構文 `rating:` と同じ区間方式で判定する (`rating_op`)。ここの値 (rating ÷ 20) は
+        // 検索構文 `rating:` と同じ規則で判定する (`rating_op`)。ここの値 (rating ÷ 20) は
         // contains などの文字列演算だけが使う。
         "rating" => t
             .rating
@@ -405,9 +405,10 @@ fn num_op(n: f64, r: &SmartRule) -> bool {
     }
 }
 
-/// rating の is / isNot / 大小比較。星の条件の意味は検索構文 `rating:` と同じ区間方式
-/// ([`crate::rating::rating_matches_stars`]): `is 3` は rating 60〜79、`is 0` は 0〜19、
-/// 比較は星を連続値とみなす。それ以外の演算子は `None` (呼び出し側が数値の一般則で判定)。
+/// rating の is / isNot / 大小比較。星の条件の意味は検索構文 `rating:` と共通
+/// ([`crate::rating::rating_matches_stars`]、#199): 整数 `is 3` は rating 60〜79、小数点付き
+/// `is 3.0` は 60 だけ・`is 3.5` は 70 だけ、`> 3` は 80 以上、`<= 3` は 79 以下、isNot は is の補集合。
+/// それ以外の演算子は `None` (呼び出し側が数値の一般則で判定)。
 fn rating_op(rating: i64, r: &SmartRule) -> Option<bool> {
     use crate::rating::{rating_matches_stars, StarCmp};
     let (cmp, negate) = match r.op {
@@ -419,11 +420,8 @@ fn rating_op(rating: i64, r: &SmartRule) -> Option<bool> {
         SmartOp::Lte => (StarCmp::Lte, false),
         _ => return None,
     };
-    let Ok(stars) = r.value.trim().parse::<f64>() else {
-        // 数値として読めない値は、ほかの数値フィールドと同じくどの曲にも一致しない。
-        return Some(false);
-    };
-    Some(rating_matches_stars(rating, cmp, stars) != negate)
+    // 数値として読めない値は、ほかの数値フィールドと同じくどの曲にも一致しない。
+    Some(rating_matches_stars(rating, cmp, &r.value).is_some_and(|m| m != negate))
 }
 
 fn rule_matches(t: &Track, a: Option<&TrackAnalysis>, r: &SmartRule, ctx: &EvalContext) -> bool {
@@ -747,10 +745,10 @@ mod tests {
         }
     }
 
-    /// rating の条件は検索構文 `rating:` と同じ区間方式 (R1)。
-    /// 整数星は半星を含む (is 3 = 60〜79)、半星は自分だけ (is 3.5 = 70〜79)、比較は連続値。
+    /// rating の条件は検索構文 `rating:` と同じ規則 (#199 案 A)。
+    /// 整数 n は n〜n.5 星 (is 3 = 60〜79)、小数点付きはその値だけ (is 3.0 = 60、is 3.5 = 70)。
     #[test]
-    fn rating_uses_search_syntax_intervals() {
+    fn rating_uses_search_syntax_semantics() {
         let crit = |op, v: &str| SmartCriteria {
             match_all: true,
             rules: vec![rule("rating", op, v)],
@@ -763,37 +761,55 @@ mod tests {
         let m = |rating: Option<i64>, op, v: &str| {
             matches_lvl(&track(1, "A", None, rating), None, &crit(op, v), FoldLevel::Standard)
         };
-        // 3.5 星 (70)。
-        assert!(m(Some(70), SmartOp::Is, "3.5"));
-        assert!(m(Some(70), SmartOp::Gte, "3.5"));
-        assert!(m(Some(70), SmartOp::Gt, "3"));
-        assert!(!m(Some(70), SmartOp::Gte, "4"));
-        // 仕様変更: 整数星の is は半星も含む (検索の rating:3 と同じ 60〜79)。
-        assert!(m(Some(70), SmartOp::Is, "3"));
-        assert!(!m(Some(70), SmartOp::IsNot, "3"));
-        assert!(m(Some(60), SmartOp::Is, "3"));
-        assert!(!m(Some(60), SmartOp::Is, "3.5"));
-        assert!(m(Some(60), SmartOp::Lt, "3.5"));
-        assert!(!m(Some(80), SmartOp::Is, "3"));
-        // is 0 = 0〜19。
-        assert!(m(Some(0), SmartOp::Is, "0"));
-        assert!(m(Some(10), SmartOp::Is, "0"));
-        assert!(!m(Some(20), SmartOp::Is, "0"));
-        // 仕様変更: 10 の倍数でない rating は最寄りの半星に丸めない。65 は 3 星の区間。
-        assert!(m(Some(65), SmartOp::Is, "3"));
-        assert!(!m(Some(65), SmartOp::Is, "3.5"));
-        assert!(!m(Some(65), SmartOp::Gte, "3.5"));
-        // 格子に無い境界値 (iTunes の「> 49」= 2.45 星) は rating ÷ 20 と比べる。
-        assert!(!m(Some(45), SmartOp::Gt, "2.45"));
-        assert!(m(Some(50), SmartOp::Gt, "2.45"));
+        use SmartOp::*;
+        // 3 星 (60)・3.5 星 (70)・4 星 (80) の曲に対する各条件。
+        let table: &[(SmartOp, &str, [bool; 3])] = &[
+            (Is, "3", [true, true, false]),
+            (IsNot, "3", [false, false, true]),
+            (Is, "3.0", [true, false, false]),
+            (IsNot, "3.0", [false, true, true]),
+            (Is, "3.5", [false, true, false]),
+            (IsNot, "3.5", [true, false, true]),
+            (Is, "4", [false, false, true]),
+            (Gte, "3", [true, true, true]),
+            (Gt, "3", [false, false, true]),
+            (Lt, "3", [false, false, false]),
+            (Lte, "3", [true, true, false]),
+            (Gt, "3.0", [false, true, true]),
+            (Lte, "3.0", [true, false, false]),
+            (Gte, "3.5", [false, true, true]),
+            (Gt, "3.5", [false, false, true]),
+            (Lt, "3.5", [true, false, false]),
+            (Lte, "3.5", [true, true, false]),
+            (Lt, "4", [true, true, false]),
+            (Gte, "4", [false, false, true]),
+        ];
+        for (op, v, expected) in table {
+            for (rating, want) in [60, 70, 80].into_iter().zip(*expected) {
+                assert_eq!(m(Some(rating), *op, v), want, "rating {rating} {op:?} {v}");
+            }
+        }
+        // is 0 = 0〜19、is 0.0 = 0 だけ。
+        assert!(m(Some(0), Is, "0"));
+        assert!(m(Some(10), Is, "0"));
+        assert!(!m(Some(20), Is, "0"));
+        assert!(!m(Some(10), Is, "0.0"));
+        // 10 の倍数でない rating: 65 は 3 の区間に入り、3.0 / 3.5 には一致しない。
+        assert!(m(Some(65), Is, "3"));
+        assert!(!m(Some(65), Is, "3.5"));
+        assert!(!m(Some(65), Gte, "3.5"));
+        // 格子に無い小数 (iTunes の「> 49」= 2.45 星) は rating ÷ 20 と比べる。
+        assert!(!m(Some(45), Gt, "2.45"));
+        assert!(m(Some(50), Gt, "2.45"));
         // rating が無い曲の扱いは変えていない: 否定の演算だけが一致する。
-        assert!(!m(None, SmartOp::Is, "0"));
-        assert!(!m(None, SmartOp::Lt, "3"));
-        assert!(m(None, SmartOp::IsNot, "3"));
-        // 数値として読めない値はどの曲にも一致しない。
-        assert!(!m(Some(60), SmartOp::Is, "three"));
+        assert!(!m(None, Is, "0"));
+        assert!(!m(None, Lt, "3"));
+        assert!(m(None, IsNot, "3"));
+        // 数値として読めない値はどの曲にも一致しない (isNot も)。
+        assert!(!m(Some(60), Is, "three"));
+        assert!(!m(Some(60), IsNot, "three"));
         // 文字列演算は rating ÷ 20 の文字列に対して行う。
-        assert!(m(Some(70), SmartOp::Contains, "3.5"));
+        assert!(m(Some(70), Contains, "3.5"));
     }
 
     #[test]
