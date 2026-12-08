@@ -483,6 +483,7 @@ fn run_desktop() {
             commands::analysis::get_analysis,
             commands::analysis::get_analysis_status,
             commands::analysis::get_all_analyses,
+            commands::analysis::get_analyses_for_tracks,
             commands::analysis::get_similar,
             commands::analysis::build_smooth_order,
             // declarative playlist rules

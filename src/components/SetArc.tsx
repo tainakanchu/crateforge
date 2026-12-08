@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import type { Track, TrackAnalysis } from "../types";
+import type { AnalysisLike, Track } from "../types";
 
 interface SetArcProps {
   crate: Track[];
-  analysisByTrack: Map<number, TrackAnalysis> | ReadonlyMap<number, TrackAnalysis>;
+  analysisByTrack: Map<number, AnalysisLike> | ReadonlyMap<number, AnalysisLike>;
   /** 再生中 / ハイライトする crate index */
   highlightIndex?: number | null;
   height?: number;
