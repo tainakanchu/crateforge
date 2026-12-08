@@ -507,13 +507,21 @@ pub async fn load(
     let fast = crate::rt::spawn_blocking(move || lookup(&p, bucket, d.as_deref()))
         .await
         .ok()?;
-    let stamp = match fast {
+    match fast {
         Lookup::Hit(bytes, mime) => return Some((bytes, mime.to_string())),
         Lookup::NoArt => return None,
-        Lookup::Miss(stamp) => stamp,
-    };
+        Lookup::Miss(_) => {}
+    }
     let _permit = heavy_permits().acquire().await.ok()?;
     crate::rt::spawn_blocking(move || {
+        // 枠を待っている間に、同じ曲/サイズの先行リクエストがキャッシュを書いた
+        // (or カバー無しと分かった) かもしれないので、重い処理の前にもう一度だけ見る。
+        // 一覧の同じジャケットが一斉に要求されたとき、抽出・縮小の重複を枠の数までに抑える。
+        let stamp = match lookup(&path, bucket, cache_dir.as_deref()) {
+            Lookup::Hit(bytes, mime) => return Some((bytes, mime.to_string())),
+            Lookup::NoArt => return None,
+            Lookup::Miss(stamp) => stamp,
+        };
         produce(&path, stamp, bucket, cache_dir.as_deref())
     })
     .await

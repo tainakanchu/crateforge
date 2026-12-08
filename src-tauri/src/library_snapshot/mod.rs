@@ -287,9 +287,10 @@ pub fn build(db: &Database) -> SqlResult<SnapshotFiles> {
             static_members.entry(pl).or_default().push(tid);
         }
     }
-    // スマート (criteria あり) は評価済みのメンバーを出す。評価は 1 パス (全曲は一度だけ読む)。
+    // スマート (criteria あり) は評価済みのメンバーを出す。評価は 1 パスで、全曲は冒頭で
+    // 読んだものを解決器に渡す (全曲を二度読まない。出力する曲と評価対象の曲も一致する)。
     let mut members: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut resolver = db.playlist_resolver()?;
+    let mut resolver = db.playlist_resolver_with_tracks(&tracks)?;
     for p in playlists.iter().filter(|p| !p.is_folder) {
         let ids = if resolver.is_smart(p.playlist_id) {
             resolver.track_ids(p.playlist_id)?

@@ -1,0 +1,232 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Major Version</key><integer>1</integer>
+	<key>Minor Version</key><integer>1</integer>
+	<key>Date</key><date>DATE</date>
+	<key>Application Version</key><string>12.13.5.5</string>
+	<key>Features</key><integer>5</integer>
+	<key>Show Content Ratings</key><true/>
+	<key>Library Persistent ID</key><string>PID</string>
+	<key>Tracks</key>
+	<dict>
+		<key>1</key>
+		<dict>
+			<key>Track ID</key><integer>1</integer>
+			<key>Persistent ID</key><string>AAAA000000000001</string>
+			<key>Name</key><string>Rock &#38; Roll &#60;Live&#62;</string>
+			<key>Artist</key><string>Ann</string>
+			<key>Album Artist</key><string>Ann</string>
+			<key>Composer</key><string>Comp A</string>
+			<key>Album</key><string>First</string>
+			<key>Genre</key><string>House</string>
+			<key>Grouping</key><string>Peak</string>
+			<key>Year</key><integer>2001</integer>
+			<key>BPM</key><integer>124</integer>
+			<key>Disc Number</key><integer>1</integer>
+			<key>Disc Count</key><integer>2</integer>
+			<key>Track Number</key><integer>1</integer>
+			<key>Track Count</key><integer>10</integer>
+			<key>Rating</key><integer>80</integer>
+			<key>Play Count</key><integer>3</integer>
+			<key>Skip Count</key><integer>1</integer>
+			<key>Total Time</key><integer>300000</integer>
+			<key>Size</key><integer>12345678</integer>
+			<key>Bit Rate</key><integer>1411</integer>
+			<key>Sample Rate</key><integer>44100</integer>
+			<key>Date Added</key><date>2020-01-02T03:04:05Z</date>
+			<key>Date Modified</key><date>2021-02-03T04:05:06Z</date>
+			<key>Comments</key><string>a &#62; b &#38; c</string>
+			<key>Track Type</key><string>File</string>
+			<key>Location</key><string>file:///music/Rock%20&#38;amp;.flac</string>
+		</dict>
+		<key>2</key>
+		<dict>
+			<key>Track ID</key><integer>2</integer>
+			<key>Persistent ID</key><string>AAAA000000000002</string>
+			<key>Name</key><string>夜明けの歌</string>
+			<key>Artist</key><string>アーティスト</string>
+			<key>Album</key><string>アルバム</string>
+			<key>Genre</key><string>House</string>
+			<key>BPM</key><integer>128</integer>
+			<key>Track Number</key><integer>2</integer>
+			<key>Rating</key><integer>100</integer>
+			<key>Total Time</key><integer>200000</integer>
+			<key>Bit Rate</key><integer>320</integer>
+			<key>Sample Rate</key><integer>48000</integer>
+			<key>Compilation</key><true/>
+			<key>Location</key><string>file:///music/%E6%97%A5%E6%9C%AC%E8%AA%9E%20%231%3F.mp3</string>
+		</dict>
+		<key>3</key>
+		<dict>
+			<key>Track ID</key><integer>3</integer>
+			<key>Persistent ID</key><string>AAAA000000000003</string>
+			<key>Name</key><string>Techno One</string>
+			<key>Genre</key><string>Techno</string>
+			<key>Year</key><integer>1999</integer>
+			<key>BPM</key><integer>135</integer>
+			<key>Comments</key><string></string>
+			<key>Track Type</key><string>URL</string>
+			<key>Disabled</key><true/>
+		</dict>
+		<key>4</key>
+		<dict>
+			<key>Track ID</key><integer>4</integer>
+			<key>Genre</key><string>IDM</string>
+			<key>Rating</key><integer>20</integer>
+			<key>Play Count</key><integer>5</integer>
+			<key>Skip Count</key><integer>2</integer>
+			<key>Total Time</key><integer>1000</integer>
+		</dict>
+		<key>5</key>
+		<dict>
+			<key>Track ID</key><integer>5</integer>
+			<key>Persistent ID</key><string>AAAA000000000005</string>
+			<key>Name</key><string>Deep</string>
+			<key>Artist</key><string>Bob</string>
+			<key>Album</key><string>Second</string>
+			<key>Genre</key><string>House</string>
+			<key>Year</key><integer>2010</integer>
+			<key>BPM</key><integer>122</integer>
+			<key>Rating</key><integer>60</integer>
+			<key>Play Count</key><integer>1</integer>
+			<key>Total Time</key><integer>400000</integer>
+			<key>Size</key><integer>999</integer>
+			<key>Location</key><string>file://localhost/C:/Music/deep.m4a</string>
+		</dict>
+		<key>6</key>
+		<dict>
+			<key>Track ID</key><integer>6</integer>
+			<key>Persistent ID</key><string>AAAA000000000006</string>
+			<key>Name</key><string>Tech Two</string>
+			<key>Artist</key><string>Bob</string>
+			<key>Album</key><string>Second</string>
+			<key>Genre</key><string>Techno</string>
+			<key>Year</key><integer>2011</integer>
+			<key>BPM</key><integer>140</integer>
+			<key>Location</key><string>file:///music/tech2.mp3</string>
+		</dict>
+	</dict>
+	<key>Playlists</key>
+	<array>
+		<dict>
+			<key>Name</key><string>Static &#60;&#38;&#62;</string>
+			<key>Playlist Persistent ID</key><string>P010</string>
+			<key>Playlist ID</key><integer>10</integer>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>3</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>1</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>5</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key><string>Folder</string>
+			<key>Playlist Persistent ID</key><string>P020</string>
+			<key>Playlist ID</key><integer>20</integer>
+			<key>All Items</key><true/>
+			<key>Folder</key><true/>
+		</dict>
+		<dict>
+			<key>Name</key><string>Child</string>
+			<key>Playlist Persistent ID</key><string>P021</string>
+			<key>Playlist ID</key><integer>21</integer>
+			<key>Parent Persistent ID</key><string>P020</string>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>4</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>2</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key><string>House Top2</string>
+			<key>Playlist Persistent ID</key><string>P030</string>
+			<key>Playlist ID</key><integer>30</integer>
+			<key>Parent Persistent ID</key><string>P020</string>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>2</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>1</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key><string>Of Smart</string>
+			<key>Playlist Persistent ID</key><string>P031</string>
+			<key>Playlist ID</key><integer>31</integer>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>4</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>1</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>2</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key><string>Energetic</string>
+			<key>Playlist Persistent ID</key><string>P032</string>
+			<key>Playlist ID</key><integer>32</integer>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>1</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>6</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key><string>Imported Smart</string>
+			<key>Playlist Persistent ID</key><string>P033</string>
+			<key>Playlist ID</key><integer>33</integer>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>2</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key><integer>6</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key><string>Broken</string>
+			<key>Playlist Persistent ID</key><string>P034</string>
+			<key>Playlist ID</key><integer>34</integer>
+			<key>All Items</key><true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key><integer>1</integer>
+				</dict>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
