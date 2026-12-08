@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readImage } from "@tauri-apps/plugin-clipboard-manager";
 import * as libraryApi from "../api/library";
+import { newActivityGroup } from "../api/activity";
 import * as analysisApi from "../api/analysis";
 import { Icon, Stars } from "./Icon";
 import { ratingToStars, starsToRating } from "../lib/rating";
@@ -313,9 +314,9 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
       // 空 = 上書き解除 (解析値へ戻す)。
       if (dirty.has("keyUser")) e.keyCamelotUser = form.keyUser || null;
 
-      for (const id of trackIds) {
-        await libraryApi.updateTrack(id, e);
-      }
+      // 1 回の保存で呼ぶコマンドは同じ group にして、操作履歴では 1 件にまとめる (#126)。
+      const group = newActivityGroup();
+      await libraryApi.updateTracks(trackIds, e, group);
       // 複数曲のジャンルは初期セットとの差分を add/remove で各曲にマージ（既存タグを保持）。
       if (!single && dirty.has("genre")) {
         const splitTags = splitGenre;
@@ -326,7 +327,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
         const removed = before.filter((t) => !after.some((x) => eqi(x, t)));
         // 追加・削除をまとめて 1 回で適用する (1 曲につきファイルの書き込みは 1 回)。
         if (added.length > 0 || removed.length > 0) {
-          const result = await libraryApi.editGenreTags(trackIds, added, removed);
+          const result = await libraryApi.editGenreTags(trackIds, added, removed, group);
           const warning = genreFileWriteFailureMessage(result);
           if (warning) pushToast("error", warning);
         }
@@ -336,8 +337,8 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
         const eqi = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
         const added = tagList.filter((t) => !initialTagList.some((x) => eqi(x, t)));
         const removed = initialTagList.filter((t) => !tagList.some((x) => eqi(x, t)));
-        for (const tag of added) await libraryApi.addTrackTags(trackIds, tag);
-        for (const tag of removed) await libraryApi.removeTrackTags(trackIds, tag);
+        for (const tag of added) await libraryApi.addTrackTags(trackIds, tag, group);
+        for (const tag of removed) await libraryApi.removeTrackTags(trackIds, tag, group);
       }
       // Key 上書きは解析結果マップ (表示・Lint・Similar の実効キー) に合成されるので、
       // 編集した曲だけ引き直して差し替える (全曲を取り直さない。#294)。
@@ -348,7 +349,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
           console.error("Failed to reload analyses:", err);
         }
       }
-      pushToast("success", "保存しました");
+      // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
       onSaved();
       onClose();
     } catch (err) {

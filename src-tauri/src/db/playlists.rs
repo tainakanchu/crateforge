@@ -848,7 +848,8 @@ impl Database {
         playlist_id: i64,
         ordered_track_ids: &[i64],
     ) -> Result<ReplacePlaylistTracksResult> {
-        let tx = self.conn.unchecked_transaction()?;
+        // 外側のトランザクション (操作履歴の Undo) の中ではそれに含める。
+        let tx = self.nested_txn(false)?;
         let playlist_exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM playlists WHERE playlist_id = ?1)",
             params![playlist_id],

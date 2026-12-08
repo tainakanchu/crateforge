@@ -58,14 +58,7 @@ export function DeletePlaylistDialog({
     const all = playlist.isFolder && withContents && childCount > 0;
     try {
       await playlistsApi.deletePlaylist(playlist.playlistId, all);
-      pushToast(
-        "success",
-        all
-          ? `フォルダ「${playlist.name}」を中身 (${childCount} 件) ごと削除しました`
-          : playlist.isFolder
-            ? `フォルダ「${playlist.name}」を削除しました（中身は残しています）`
-            : `「${playlist.name}」を削除しました`,
-      );
+      // 成功は操作履歴の記録のトーストで知らせる (中身ごとかどうかも要約に入る。#126)。
       onDeleted(all);
       onClose();
     } catch (err) {

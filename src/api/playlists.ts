@@ -33,31 +33,39 @@ export async function getPlaylistTracks(
   });
 }
 
+// 書き込み系の末尾の `activityGroup` (#126): 同じ値を渡したコマンド群は操作履歴で 1 件にまとまる。
 export async function createPlaylist(
   name: string,
   parentPersistentId?: string | null,
   isFolder?: boolean,
+  activityGroup?: string,
 ): Promise<Playlist> {
   return invoke("create_playlist", {
     name,
     parentPersistentId: parentPersistentId ?? null,
     isFolder: isFolder ?? false,
+    activityGroup,
   });
 }
 
 export async function renamePlaylist(
   playlistId: number,
   name: string,
+  activityGroup?: string,
 ): Promise<void> {
-  return invoke("rename_playlist", { playlistId, name });
+  return invoke("rename_playlist", { playlistId, name, activityGroup });
 }
 
 /**
  * プレイリストを削除する。フォルダで `withContents` が true なら中身 (子孫) ごと削除、
  * false / 省略なら中身は残してフォルダの親へ繰り上げる。
  */
-export async function deletePlaylist(playlistId: number, withContents = false): Promise<void> {
-  return invoke("delete_playlist", { playlistId, withContents });
+export async function deletePlaylist(
+  playlistId: number,
+  withContents = false,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("delete_playlist", { playlistId, withContents, activityGroup });
 }
 
 /** プレイリストの実際の曲数 (スマートはライブ評価、フォルダは子孫の和集合)。 */
@@ -73,15 +81,17 @@ export async function getSmartPlaylistCounts(): Promise<Record<number, number>> 
 export async function addTracksToPlaylist(
   playlistId: number,
   trackIds: number[],
+  activityGroup?: string,
 ): Promise<number> {
-  return invoke("add_tracks_to_playlist", { playlistId, trackIds });
+  return invoke("add_tracks_to_playlist", { playlistId, trackIds, activityGroup });
 }
 
 export async function removeTrackFromPlaylist(
   playlistId: number,
   trackId: number,
+  activityGroup?: string,
 ): Promise<void> {
-  return invoke("remove_track_from_playlist", { playlistId, trackId });
+  return invoke("remove_track_from_playlist", { playlistId, trackId, activityGroup });
 }
 
 /// 複数曲をまとめてプレイリストから外す (1 トランザクション)。各 ID につき最初の
@@ -89,8 +99,9 @@ export async function removeTrackFromPlaylist(
 export async function removeTracksFromPlaylist(
   playlistId: number,
   trackIds: number[],
+  activityGroup?: string,
 ): Promise<number> {
-  return invoke("remove_tracks_from_playlist", { playlistId, trackIds });
+  return invoke("remove_tracks_from_playlist", { playlistId, trackIds, activityGroup });
 }
 
 /// プレイリストの曲順を orderedTrackIds で全置換する (手動並べ替え)。
@@ -100,8 +111,14 @@ export async function reorderPlaylistTracks(
   playlistId: number,
   baseTrackIds: readonly number[],
   orderedTrackIds: readonly number[],
+  activityGroup?: string,
 ): Promise<"reordered" | "changed"> {
-  return invoke("reorder_playlist_tracks", { playlistId, baseTrackIds, orderedTrackIds });
+  return invoke("reorder_playlist_tracks", {
+    playlistId,
+    baseTrackIds,
+    orderedTrackIds,
+    activityGroup,
+  });
 }
 
 // ===== Smart playlists =====
@@ -109,15 +126,17 @@ export async function reorderPlaylistTracks(
 export async function createSmartPlaylist(
   name: string,
   criteria: SmartCriteria,
+  activityGroup?: string,
 ): Promise<Playlist> {
-  return invoke("create_smart_playlist", { name, criteria });
+  return invoke("create_smart_playlist", { name, criteria, activityGroup });
 }
 
 export async function updateSmartCriteria(
   playlistId: number,
   criteria: SmartCriteria,
+  activityGroup?: string,
 ): Promise<void> {
-  return invoke("update_smart_criteria", { playlistId, criteria });
+  return invoke("update_smart_criteria", { playlistId, criteria, activityGroup });
 }
 
 export async function getSmartCriteria(playlistId: number): Promise<SmartCriteria | null> {

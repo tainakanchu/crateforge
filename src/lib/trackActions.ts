@@ -117,10 +117,6 @@ export async function addTracksToPlaylist(
   return { added, name };
 }
 
-/** プレイリスト追加の成功トーストの文言。 */
-export function addedToPlaylistMessage(result: { added: number; name: string }): string {
-  return `「${result.name}」に ${result.added} 曲を追加しました`;
-}
 
 /**
  * ジャンルタグの追加・削除で、ファイルのタグへ書き込めなかった曲があるときのトーストの文言。

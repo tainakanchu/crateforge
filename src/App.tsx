@@ -74,6 +74,8 @@ import { isTauri } from "./lib/env";
 import { createCoalescer } from "./lib/coalesce";
 import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
+import { useActivityToasts } from "./hooks/useActivityToasts";
+import { ActivityDialog } from "./components/ActivityDialog";
 
 // 窓の幅がこれ未満なら右ペインを自動で畳む (最小 1024px でも曲名列が潰れないように)。
 const RAIL_AUTO_HIDE_WIDTH = 1200;
@@ -341,6 +343,9 @@ export default function App() {
   // 書き出しの進捗はダイアログを閉じていても store に集める。
   useUsbExportEvents();
   const [helpOpen, setHelpOpen] = useState(false);
+  // 操作履歴 (#126): 開閉はストア (トーストの「詳細」からも開く)。記録ごとに「元に戻す」トーストを出す。
+  const activityOpen = useStore((s) => s.activityOpen);
+  useActivityToasts();
   // コマンドパレット (Ctrl/Cmd+K, #130) の開閉は store/paletteStore.ts、クエリ等は CommandPalette の中。
   // App は購読しない (パレットでの打鍵・↑↓・ホバーで App から下を描き直さないため)。
   // パレットから開く確認 UI / ダイアログ (右クリックメニューと同じコンポーネント)。
@@ -1071,6 +1076,7 @@ export default function App() {
         },
         openSettings: () => setSettingsSection((cur) => cur ?? "general"),
         openShortcutHelp: () => setHelpOpen(true),
+        openActivity: () => st.openActivity(),
         openGetInfo: (ids) => {
           // 選択中の曲は一覧に読み込まれているとは限らないので、ID で取り直す (一覧の表示順)。
           // 曲の情報を読み込むので、選択が大きすぎるときは行わない。
@@ -1606,6 +1612,7 @@ export default function App() {
         />
       )}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
+      {activityOpen && <ActivityDialog />}
       <CommandPalette getContext={getCommandContext} onRun={runFromPalette} />
       {/* コマンドパレットから開く確認 UI / ダイアログ (右クリックメニューと同じコンポーネント)。 */}
       {deleteTargets && (

@@ -12,7 +12,7 @@ GET/DELETE では `<path>` の後ろに `key=value` を並べると `curl -G --d
 - **ループバック（`127.0.0.1` / `::1`）からのリクエストはトークン不要で全エンドポイント利用可**。このスキルの既定（`http://127.0.0.1:8787`）はこれに当たる。
 - ループバック**以外**から（アプリで LAN 公開を有効にしていて、WSL2 非ミラー構成で `CRATEFORGE_API=http://<ホストIP>:8787` を使う場合など）は:
   - トークン必須: クエリ `token=<トークン>` またはヘッダ `X-API-Token: <トークン>`。無い/無効なら `401`（アプリ側にトークンが 1 つも無ければ `403`）。
-  - 書き込みは大きく制限される。許可されるのは `GET` 全般・`POST /api/tracks/lookup`・`POST /api/analysis/lookup`・`/api/remote/*`・`POST /api/tracks/{trackId}/rating`・`POST /api/tracks/tags/{add,remove}`・`PUT`/`DELETE /api/tracks/{trackId}/artwork` のみ。**プレイリスト作成/編集・`PATCH /api/tracks*`・genre-tags は `403`**（ペアリングで sync 役割を与えられたデバイスのトークンを除く）。**解析の投入 `POST /api/tracks/analyze` は sync 役割でも `403`**（ループバック専用。進捗 `GET /api/analysis/status` は読める）。
+  - 書き込みは大きく制限される。許可されるのは `GET` 全般・`POST /api/tracks/lookup`・`POST /api/analysis/lookup`・`/api/remote/*`・`POST /api/tracks/{trackId}/rating`・`POST /api/tracks/tags/{add,remove}`・`PUT`/`DELETE /api/tracks/{trackId}/artwork` のみ（`GET /api/activity*` は読める。`POST /api/activity/{id}/undo` は `403`）。**プレイリスト作成/編集・`PATCH /api/tracks*`・genre-tags は `403`**（ペアリングで sync 役割を与えられたデバイスのトークンを除く）。**解析の投入 `POST /api/tracks/analyze` は sync 役割でも `403`**（ループバック専用。進捗 `GET /api/analysis/status` は読める）。
   - この `401`/`403` は認証ミドルウェアが返すため `{ "error": ... }` ボディは付かない。
   - `crate-api.sh` はトークンを付与しない（GET なら `token=...` を `key=value` で渡せるが、書き込みは上記制限で通らない）。プレイリスト作成まで行うならループバックで届く構成にする。
 
@@ -272,6 +272,22 @@ crate-api.sh POST /api/tracks/tags/add '{"trackIds":[12,7],"tag":"mood:dreamy"}'
 
 ### `POST /api/tracks/tags/remove`
 ボディ `{ "trackIds": [i64,...], "tag": String }` → `{ "updated": n }`（実際に外れた件数）。タグ自体（`GET /api/tags` の行）は `count: 0` で残る。`tag` が空白のみなら `400`。
+
+## 操作履歴と元に戻す
+API 経由の書き込みも 1 リクエスト = 1 件で履歴（`source: "api"`）に残る。間違えて書き込んだときの取り消しに使う（スキルの通常フローでは使わない）。
+
+### `GET /api/activity`
+`limit`（既定 50・最大 200）、`beforeId`。新しい順 → `{ "items": [{ id, createdAt, updatedAt, source, kind, summary, itemCount, undoState: "available"|"unavailable"|"undone", undoReason, undoneAt, undoActivityId, undoOf }] }`。
+
+### `GET /api/activity/{id}`
+上記 + `changes: [{ target, field, before, after }]`。無ければ `404`。
+
+### `POST /api/activity/{id}/undo`
+ボディ任意 `{ "partial": true }`。現在の状態に逆の変更を適用する → `200 { status: "undone", activity, reverted, skipped }`。
+その後に変更があれば何もせず `409 { error, conflicts: [{ target, field, expected, current, reason: "changed"|"missing" }], revertable }`（`partial: true` なら一致する項目だけ戻す）。取り消し済み・Undo 不可の記録も `409`、無ければ `404`。**ループバック専用**（LAN からは `403`）。
+```
+crate-api.sh POST /api/activity/42/undo '{"partial":true}'
+```
 
 ## 使い分けメモ
 - **候補集めはメタデータ主体**（`ratingMin`/`genre`/`yearFrom`/`q`）。解析は「あれば使う」程度に `analyzed=true` や `similar` で補助。

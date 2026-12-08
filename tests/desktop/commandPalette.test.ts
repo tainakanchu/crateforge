@@ -322,7 +322,9 @@ test("二段階: プレイリストに追加… → プレイリストを選ぶ�
   assert.ok(calls.includes("addTracksToPlaylist(1,[7,8])"), calls.join("\n"));
   assert.ok(calls.includes("rememberPlaylist(1)"));
   assert.ok(calls.includes("libraryChanged()"));
-  assert.ok(calls.some((c) => c.startsWith('notify("success"')));
+  // 成功はここでは知らせない: 操作履歴の記録のトーストが出る (戻せないときも要約だけの成功トースト。
+  // lib/activity.ts の activityToastView、#126)。二重に出さない。
+  assert.ok(!calls.some((c) => c.startsWith('notify("success"')));
 });
 
 test("二段階: Backspace (空欄) / Esc で 1 段戻り、元のクエリに戻る。最初の段の Esc で閉じる", () => {

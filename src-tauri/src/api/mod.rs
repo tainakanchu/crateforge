@@ -145,6 +145,19 @@ impl ApiState {
             })
     }
 
+    /// API 経由の変更を操作履歴に記録し (出所 = api)、WebView へ `activity-recorded` を送る (#126)。
+    /// 記録の失敗は書き込みの失敗にしない。
+    pub(crate) fn record_activity(
+        &self,
+        db: &crate::db::Database,
+        journal: crate::library::activity::Journal,
+    ) {
+        if let Some(recorded) = journal.commit(db) {
+            // WebView (あれば) と `GET /api/events` の購読者へ。
+            self.ctx.events.emit("activity-recorded", recorded);
+        }
+    }
+
     /// 書き込み後に WebView へ「ライブラリが変わった」と通知する。
     /// 連続した書き込みでは窓の間の通知を 1 回にまとめる ([`notify`] モジュール)。
     /// 送り先は `ctx.events` (WebView が無ければ SSE の購読者にだけ流れる)。emit 失敗は無視。
@@ -832,6 +845,11 @@ pub fn router(state: ApiState) -> Router {
                 .delete(handlers::delete_track_artwork)
                 .layer(axum::extract::DefaultBodyLimit::max(ARTWORK_MAX_BYTES)),
         )
+        // 操作履歴 (#126)。一覧・詳細は GET なので LAN からも読める。Undo (POST) は
+        // LAN の書き込み許可リストに入れていないためループバック専用 (PATCH /api/tracks と同じ)。
+        .route("/api/activity", get(handlers::list_activity))
+        .route("/api/activity/{id}", get(handlers::get_activity))
+        .route("/api/activity/{id}/undo", post(handlers::undo_activity))
         .route("/api/stats", get(handlers::get_stats))
         .route("/api/genres", get(handlers::get_genres))
         .route("/api/tags", get(handlers::get_tags))
@@ -1162,6 +1180,9 @@ async fn bind_reuse(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener
     Err(last_err
         .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, "address in use")))
 }
+
+#[cfg(test)]
+mod activity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5919,12 +5940,19 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        // 間引きの窓に入っても 500ms 後には届く。
-        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(ev.event, "library-changed");
+        // 間引きの窓に入っても 500ms 後には届く。操作履歴の記録 (`activity-recorded`, #126) が先に来る。
+        let mut seen = Vec::new();
+        let ev = loop {
+            let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if ev.event == "library-changed" {
+                break ev;
+            }
+            seen.push(ev.event);
+        };
+        assert_eq!(seen, vec!["activity-recorded".to_string()]);
         assert_eq!(
             ev.data,
             json!({ "playlistId": null, "artworkChanged": false })

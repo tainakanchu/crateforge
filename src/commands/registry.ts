@@ -61,6 +61,7 @@ export type CommandId =
   | "hideRightPane"
   | "openSettings"
   | "openShortcutHelp"
+  | "openActivity"
   | "openCommandPalette"
   | "newPlaylist"
   | "newSmartPlaylist"
@@ -180,6 +181,12 @@ const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
     keys: ["?"],
     group: "app",
     keywords: ["keyboard shortcuts", "help", "keys"],
+  },
+  openActivity: {
+    label: "履歴",
+    icon: "clock",
+    group: "app",
+    keywords: ["activity", "history", "undo", "操作履歴", "元に戻す"],
   },
   openCommandPalette: {
     label: "コマンドパレット",

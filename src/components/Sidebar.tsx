@@ -10,6 +10,7 @@ import {
 import { useStore } from "../store/useStore";
 import { useShallow } from "zustand/react/shallow";
 import * as playlistsApi from "../api/playlists";
+import { newActivityGroup } from "../api/activity";
 import { Icon } from "./Icon";
 import { DeletePlaylistDialog } from "./DeletePlaylistDialog";
 import { MenuButton, MenuPopup } from "./Menu";
@@ -353,14 +354,21 @@ export function Sidebar({
         } else {
           // limit 未指定だとバックエンドが 500 件で打ち切るため、全曲を明示的に取得する。
           const tracks = await playlistsApi.getPlaylistTracks(pl.playlistId, 1_000_000);
-          const created = await playlistsApi.createPlaylist(newName, pl.parentPersistentId);
+          // 作成と曲の追加は操作履歴で 1 件にまとめる (#126)。
+          const group = newActivityGroup();
+          const created = await playlistsApi.createPlaylist(
+            newName,
+            pl.parentPersistentId,
+            false,
+            group,
+          );
           const ids = tracks.map((t) => t.trackId);
           if (ids.length > 0) {
-            await playlistsApi.addTracksToPlaylist(created.playlistId, ids);
+            await playlistsApi.addTracksToPlaylist(created.playlistId, ids, group);
           }
         }
+        // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
         onPlaylistsChanged();
-        pushToast("success", `「${pl.name}」を複製しました`);
       } catch (err) {
         pushToast("error", `複製に失敗しました: ${err}`);
       }
@@ -476,10 +484,10 @@ export function Sidebar({
       const ids = getTrackIdsData(e.dataTransfer);
       if (ids.length === 0) return;
       try {
-        const added = await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
+        await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
         pushRecentPlaylist(pl.playlistId);
+        // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
         onPlaylistsChanged();
-        pushToast("success", `「${pl.name}」に ${added} 曲を追加しました`);
       } catch (err) {
         pushToast("error", `追加に失敗しました: ${err}`);
       }
@@ -614,6 +622,8 @@ export function Sidebar({
   const settingsCmd = command("openSettings");
   const settingsKey = commandShortcut("openSettings");
   const helpCmd = command("openShortcutHelp");
+  const activityCmd = command("openActivity");
+  const openActivity = useStore((s) => s.openActivity);
 
   return (
     <aside className="cb-side">
@@ -735,7 +745,7 @@ export function Sidebar({
         </>
       )}
 
-      {/* 設定とショートカット一覧の入口はここだけ (#254)。 */}
+      {/* 設定・操作履歴 (#126)・ショートカット一覧の入口はここだけ (#254)。 */}
       <div className="cb-side-foot">
         <button
           type="button"
@@ -745,6 +755,15 @@ export function Sidebar({
         >
           <Icon name={settingsCmd.icon} size={15} />
           {settingsCmd.label}
+        </button>
+        <button
+          type="button"
+          className="cb-side-footbtn"
+          onClick={() => openActivity()}
+          title="操作履歴 (元に戻す)"
+        >
+          <Icon name={activityCmd.icon} size={15} />
+          {activityCmd.label}
         </button>
         <button
           type="button"

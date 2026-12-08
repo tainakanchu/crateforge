@@ -49,6 +49,8 @@ export interface CommandUi {
   showRailTab: (tab: RailTab) => void;
   openSettings: () => void;
   openShortcutHelp: () => void;
+  /** 操作履歴ダイアログを開く (#126)。 */
+  openActivity: () => void;
   /** Get Info (TrackEditor) を開く (曲の取得・件数の上限は実装側)。 */
   openGetInfo: (trackIds: number[]) => void;
   openConvert: (trackIds: number[], mode: "export" | "replace") => void;
@@ -211,7 +213,7 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
           if (targets.length === 0) return false;
           // 右クリック「プレイリストに追加」と同じ手順 (lib/trackActions.ts)。
           return trackActions.runTrackAction(errorNotifier(c), "addToPlaylist", async () => {
-            const added = await trackActions.addTracksToPlaylist(
+            await trackActions.addTracksToPlaylist(
               c.api,
               c.playlists,
               playlist.playlistId,
@@ -219,7 +221,7 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
             );
             c.ui.rememberPlaylist(playlist.playlistId);
             c.ui.libraryChanged();
-            c.notify("success", trackActions.addedToPlaylistMessage(added));
+            // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
           });
         },
       })),
@@ -310,6 +312,7 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
   },
   openSettings: { run: (ctx) => ctx.ui.openSettings() },
   openShortcutHelp: { run: (ctx) => ctx.ui.openShortcutHelp() },
+  openActivity: { run: (ctx) => ctx.ui.openActivity() },
   newPlaylist: viaHandler("newPlaylist"),
   newFolder: viaHandler("newFolder"),
   newSmartPlaylist: { run: (ctx) => ctx.ui.openSmartEditor() },

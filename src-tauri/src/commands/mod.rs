@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod analysis;
 pub mod api;
 pub mod artwork;
