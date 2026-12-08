@@ -39,37 +39,46 @@ pub fn parse_library_file(xml_path: &str) -> Result<(Vec<RawTrack>, Vec<RawPlayl
 pub fn import_library(xml_path: &str, db: &Database) -> Result<(usize, usize, usize), String> {
     let (tracks, playlists) = parse_library_file(xml_path)?;
 
+    // 実ファイルの有無 (stat) は書き込みトランザクションを始める前にまとめて調べる。
+    // NAS 上のライブラリでは 1 件ごとの stat が遅く、トランザクション内で行うと
+    // その間ずっと書き込みロックを握ってしまうため。
     let mut missing_files = 0;
+    let locations: Vec<(String, bool)> = tracks
+        .iter()
+        .map(|track| {
+            let location_raw = track
+                .fields
+                .get("Location")
+                .and_then(|v| match v {
+                    PlistValue::Str(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+
+            let location_path = resolve_file_url(location_raw);
+            let file_exists = if location_path.is_empty() {
+                false
+            } else {
+                Path::new(&location_path).exists()
+            };
+            if !file_exists && !location_raw.is_empty() {
+                missing_files += 1;
+            }
+            (location_path, file_exists)
+        })
+        .collect();
+
     let mut track_id_map = HashMap::new();
     let mut imported_track_persistent_ids = HashSet::new();
     let mut claimed_track_ids = HashSet::new();
     db.begin_import().map_err(|e| e.to_string())?;
 
-    for track in &tracks {
-        let location_raw = track
-            .fields
-            .get("Location")
-            .and_then(|v| match v {
-                PlistValue::Str(s) => Some(s.as_str()),
-                _ => None,
-            })
-            .unwrap_or("");
-
-        let location_path = resolve_file_url(location_raw);
-        let file_exists = if location_path.is_empty() {
-            false
-        } else {
-            Path::new(&location_path).exists()
-        };
-        if !file_exists && !location_raw.is_empty() {
-            missing_files += 1;
-        }
-
+    for (track, (location_path, file_exists)) in tracks.iter().zip(&locations) {
         let db_track_id = db
             .insert_track(
                 track,
-                &location_path,
-                file_exists,
+                location_path,
+                *file_exists,
                 &mut imported_track_persistent_ids,
                 &mut claimed_track_ids,
             )
@@ -133,6 +142,49 @@ pub fn resolve_file_url(url: &str) -> String {
     }
 }
 
+/// 値要素の種類 (`<string>` / `<integer>` ...)。タグ名を毎回 String にしないための区別。
+#[derive(Debug, Clone, Copy)]
+enum ValueKind {
+    Str,
+    Int,
+    Date,
+    Data,
+    /// 未知の型 (`<real>` など)。従来どおり文字列として持つ。
+    Other,
+}
+
+impl ValueKind {
+    fn of(tag: &[u8]) -> Self {
+        match tag {
+            b"string" => Self::Str,
+            b"integer" => Self::Int,
+            b"date" => Self::Date,
+            b"data" => Self::Data,
+            _ => Self::Other,
+        }
+    }
+
+    fn value(self, text: &str) -> PlistValue {
+        match self {
+            Self::Str | Self::Other => PlistValue::Str(text.to_string()),
+            Self::Int => PlistValue::Int(text.trim().parse().unwrap_or(0)),
+            Self::Date => PlistValue::Date(text.to_string()),
+            Self::Data => PlistValue::Data(text.to_string()),
+        }
+    }
+}
+
+/// 前後の XML 空白 (space / tab / CR / LF) をその場で落とす (確保し直さない)。
+fn trim_xml_space(buf: &mut String) {
+    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
+    let end = buf.trim_end_matches(is_ws).len();
+    buf.truncate(end);
+    let start = buf.len() - buf.trim_start_matches(is_ws).len();
+    if start > 0 {
+        buf.drain(..start);
+    }
+}
+
 fn parse_itunes_xml(content: &str) -> Result<(Vec<RawTrack>, Vec<RawPlaylist>), String> {
     let mut reader = Reader::from_str(content);
     // quick-xml 0.38+ は実体参照を別イベントで返すため、イベント単位で trim すると
@@ -163,7 +215,7 @@ fn parse_itunes_xml(content: &str) -> Result<(Vec<RawTrack>, Vec<RawPlaylist>), 
     let mut track_key = String::new();
     let mut playlist_key = String::new();
     let mut text_buf = String::new();
-    let mut pending_value_type: Option<String> = None;
+    let mut pending_value_type: Option<ValueKind> = None;
     let mut skip_depth: i32 = 0;
     let mut skipping = false;
 
@@ -171,7 +223,8 @@ fn parse_itunes_xml(content: &str) -> Result<(Vec<RawTrack>, Vec<RawPlaylist>), 
         match reader.read_event() {
             Ok(Event::Eof) => break,
             Ok(Event::Start(ref e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name();
+                let tag: &[u8] = name.as_ref();
 
                 if skipping {
                     skip_depth += 1;
@@ -180,72 +233,70 @@ fn parse_itunes_xml(content: &str) -> Result<(Vec<RawTrack>, Vec<RawPlaylist>), 
 
                 match state {
                     State::TopLevel => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             text_buf.clear();
-                        } else if tag == "dict" {
+                        } else if tag == b"dict" {
                             depth += 1;
                             if depth == 2 && current_key == "Tracks" {
                                 state = State::InTracksDict;
                             }
-                        } else if tag == "array" && current_key == "Playlists" {
+                        } else if tag == b"array" && current_key == "Playlists" {
                             state = State::InPlaylistsArray;
                         }
                     }
                     State::InTracksDict => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             text_buf.clear();
-                        } else if tag == "dict" {
+                        } else if tag == b"dict" {
                             state = State::InSingleTrack;
                             current_track = RawTrack::default();
                         }
                     }
                     State::InSingleTrack => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             text_buf.clear();
-                        } else if tag == "dict" || tag == "array" {
+                        } else if tag == b"dict" || tag == b"array" {
                             skipping = true;
                             skip_depth = 1;
                         } else {
                             text_buf.clear();
-                            pending_value_type = Some(tag.clone());
+                            pending_value_type = Some(ValueKind::of(tag));
                         }
                     }
                     State::InPlaylistsArray => {
-                        if tag == "dict" {
+                        if tag == b"dict" {
                             state = State::InSinglePlaylist;
                             current_playlist = RawPlaylist::default();
                         }
                     }
                     State::InSinglePlaylist => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             text_buf.clear();
-                        } else if tag == "array" && playlist_key == "Playlist Items" {
+                        } else if tag == b"array" && playlist_key == "Playlist Items" {
                             state = State::InPlaylistItems;
-                        } else if tag == "dict" || tag == "array" {
+                        } else if tag == b"dict" || tag == b"array" {
                             skipping = true;
                             skip_depth = 1;
                         } else {
                             text_buf.clear();
-                            pending_value_type = Some(tag);
+                            pending_value_type = Some(ValueKind::of(tag));
                         }
                     }
                     State::InPlaylistItems => {
-                        if tag == "dict" {
-                        } else if tag == "key" {
+                        if tag == b"dict" {
+                        } else if tag == b"key" {
                             text_buf.clear();
                         } else {
                             text_buf.clear();
-                            pending_value_type = Some(tag);
+                            pending_value_type = Some(ValueKind::of(tag));
                         }
                     }
                 }
             }
             Ok(Event::End(ref e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                let trimmed = text_buf.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
-                if trimmed.len() != text_buf.len() {
-                    text_buf = trimmed.to_string();
-                }
+                let name = e.name();
+                let tag: &[u8] = name.as_ref();
+                trim_xml_space(&mut text_buf);
 
                 if skipping {
                     skip_depth -= 1;
@@ -257,58 +308,46 @@ fn parse_itunes_xml(content: &str) -> Result<(Vec<RawTrack>, Vec<RawPlaylist>), 
 
                 match state {
                     State::TopLevel => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             current_key = text_buf.clone();
                         }
                     }
                     State::InTracksDict => {
-                        if tag == "dict" {
+                        if tag == b"dict" {
                             state = State::TopLevel;
                         }
                     }
                     State::InSingleTrack => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             track_key = text_buf.clone();
-                        } else if tag == "dict" {
+                        } else if tag == b"dict" {
                             tracks.push(std::mem::take(&mut current_track));
                             state = State::InTracksDict;
                         } else if let Some(vtype) = pending_value_type.take() {
-                            let val = match vtype.as_str() {
-                                "string" => PlistValue::Str(text_buf.clone()),
-                                "integer" => PlistValue::Int(text_buf.trim().parse().unwrap_or(0)),
-                                "date" => PlistValue::Date(text_buf.clone()),
-                                "data" => PlistValue::Data(text_buf.clone()),
-                                _ => PlistValue::Str(text_buf.clone()),
-                            };
+                            let val = vtype.value(&text_buf);
                             current_track.fields.insert(track_key.clone(), val);
                         }
                     }
                     State::InPlaylistsArray => {
-                        if tag == "array" {
+                        if tag == b"array" {
                             state = State::TopLevel;
                         }
                     }
                     State::InSinglePlaylist => {
-                        if tag == "key" {
+                        if tag == b"key" {
                             playlist_key = text_buf.clone();
-                        } else if tag == "dict" {
+                        } else if tag == b"dict" {
                             playlists.push(std::mem::take(&mut current_playlist));
                             state = State::InPlaylistsArray;
                         } else if let Some(vtype) = pending_value_type.take() {
-                            let val = match vtype.as_str() {
-                                "string" => PlistValue::Str(text_buf.clone()),
-                                "integer" => PlistValue::Int(text_buf.trim().parse().unwrap_or(0)),
-                                "date" => PlistValue::Date(text_buf.clone()),
-                                "data" => PlistValue::Data(text_buf.clone()),
-                                _ => PlistValue::Str(text_buf.clone()),
-                            };
+                            let val = vtype.value(&text_buf);
                             current_playlist.fields.insert(playlist_key.clone(), val);
                         }
                     }
                     State::InPlaylistItems => {
-                        if tag == "array" {
+                        if tag == b"array" {
                             state = State::InSinglePlaylist;
-                        } else if tag == "key" {
+                        } else if tag == b"key" {
                         } else if pending_value_type.take().is_some() {
                             if let Ok(tid) = text_buf.trim().parse::<i64>() {
                                 current_playlist.track_ids.push(tid);
@@ -318,23 +357,24 @@ fn parse_itunes_xml(content: &str) -> Result<(Vec<RawTrack>, Vec<RawPlaylist>), 
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name();
+                let tag: &[u8] = name.as_ref();
                 if skipping {
                     continue;
                 }
                 match state {
                     State::InSingleTrack => {
-                        if tag == "true" || tag == "false" {
+                        if tag == b"true" || tag == b"false" {
                             current_track
                                 .fields
-                                .insert(track_key.clone(), PlistValue::Bool(tag == "true"));
+                                .insert(track_key.clone(), PlistValue::Bool(tag == b"true"));
                         }
                     }
                     State::InSinglePlaylist => {
-                        if tag == "true" || tag == "false" {
+                        if tag == b"true" || tag == b"false" {
                             current_playlist
                                 .fields
-                                .insert(playlist_key.clone(), PlistValue::Bool(tag == "true"));
+                                .insert(playlist_key.clone(), PlistValue::Bool(tag == b"true"));
                         }
                     }
                     _ => {}
@@ -509,6 +549,118 @@ mod tests {
         assert_eq!(
             playlists[0].get_data("Smart Info"),
             Some(vec![1, 1, 0, 3, 0, 0, 0, 2])
+        );
+    }
+
+    fn dump_fields(out: &mut String, fields: &HashMap<String, PlistValue>) {
+        let mut keys: Vec<_> = fields.keys().collect();
+        keys.sort();
+        for k in keys {
+            out.push_str(&format!("  {k:?} = {:?}\n", fields[k]));
+        }
+    }
+
+    /// パース結果を固定する (#304: タグ名の String 確保をやめる前後で不変)。
+    /// 書き出しのゴールデン XML と、入れ子・未知の型・空要素などを含む XML の両方を読む。
+    /// 期待値を作り直すときは Linux で `CRATEFORGE_UPDATE_GOLDEN=1` を付けて実行する。
+    #[test]
+    fn parse_matches_golden() {
+        let odd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Major Version</key><integer>1</integer>
+<key>Music Folder</key><string>file:///m/</string>
+<key>Tracks</key><dict>
+<key>7</key><dict><key>Track ID</key><integer> 7 </integer>
+<key>Name</key><string/>
+<key>Nested</key><dict><key>x</key><string>skip</string><key>y</key><array><integer>1</integer></array></dict>
+<key>Ratio</key><real>1.5</real>
+<key>Bad Int</key><integer>abc</integer>
+<key>Art</key><data>AQID</data>
+<key>Played</key><date>2020-01-01T00:00:00Z</date>
+<key>Loved</key><true/><key>Hidden</key><false/>
+<key>Ns</key><ns:string>prefixed</ns:string>
+</dict>
+<key>8</key><dict><key>Track ID</key><integer>8</integer><key>Name</key><string>Two &amp; &#x41;</string></dict>
+</dict>
+<key>Playlists</key><array>
+<dict><key>Name</key><string>P</string><key>Master</key><true/>
+<key>Smart Info</key><data>AQ==</data>
+<key>Other Array</key><array><string>z</string></array>
+<key>Playlist Items</key><array>
+<dict><key>Track ID</key><integer>8</integer></dict>
+<dict><key>Track ID</key><integer>x</integer></dict>
+<dict><key>Track ID</key><integer>7</integer></dict>
+</array></dict>
+<dict><key>Name</key><string>Empty</string><key>Playlist Items</key><array></array></dict>
+</array>
+</dict></plist>"#;
+        let mut out = String::new();
+        for (label, xml) in [
+            ("export_golden", include_str!("testdata/export_golden.xml")),
+            ("odd", odd),
+        ] {
+            let (tracks, playlists) = parse_itunes_xml(xml).unwrap();
+            out.push_str(&format!("### {label}\n"));
+            for t in &tracks {
+                out.push_str("track\n");
+                dump_fields(&mut out, &t.fields);
+            }
+            for p in &playlists {
+                out.push_str(&format!("playlist items={:?}\n", p.track_ids));
+                dump_fields(&mut out, &p.fields);
+            }
+        }
+        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/src/itunes_xml/testdata/parse_golden.txt");
+        if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
+            // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
+            // Windows 形式に書き換わってしまうので拒否する。
+            assert!(
+                cfg!(target_os = "linux"),
+                "CRATEFORGE_UPDATE_GOLDEN は Linux でのみ使う (期待値は Linux の出力で固定)"
+            );
+            fs::write(golden, &out).unwrap();
+        }
+        assert_eq!(out, fs::read_to_string(golden).unwrap());
+    }
+
+    /// 実ファイルの有無はトランザクションの外で調べても結果 (file_exists / 欠損数) は同じ。
+    #[test]
+    fn import_marks_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("here.mp3");
+        fs::write(&present, b"x").unwrap();
+        let missing = dir.path().join("gone.mp3");
+        let url = |p: &Path| super::super::writer::path_to_file_url(&p.to_string_lossy());
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Tracks</key><dict>
+<key>1</key><dict><key>Track ID</key><integer>1</integer><key>Persistent ID</key><string>AAAA000000000001</string><key>Location</key><string>{}</string></dict>
+<key>2</key><dict><key>Track ID</key><integer>2</integer><key>Persistent ID</key><string>AAAA000000000002</string><key>Location</key><string>{}</string></dict>
+<key>3</key><dict><key>Track ID</key><integer>3</integer><key>Persistent ID</key><string>AAAA000000000003</string></dict>
+</dict><key>Playlists</key><array></array></dict></plist>"#,
+            url(&present),
+            url(&missing)
+        );
+        let xml_path = dir.path().join("lib.xml");
+        fs::write(&xml_path, xml).unwrap();
+        let db = Database::open_memory().unwrap();
+        let (tracks, playlists, missing_count) =
+            import_library(&xml_path.to_string_lossy(), &db).unwrap();
+        assert_eq!((tracks, playlists, missing_count), (3, 0, 1));
+        let mut flags: Vec<(String, bool)> = db
+            .get_all_tracks()
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.persistent_id.unwrap_or_default(), t.file_exists))
+            .collect();
+        flags.sort();
+        assert_eq!(
+            flags,
+            vec![
+                ("AAAA000000000001".to_string(), true),
+                ("AAAA000000000002".to_string(), false),
+                ("AAAA000000000003".to_string(), false),
+            ]
         );
     }
 }

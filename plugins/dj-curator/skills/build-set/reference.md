@@ -44,7 +44,7 @@ GET/DELETE では `<path>` の後ろに `key=value` を並べると `curl -G --d
   - `artist:` `album:` `albumartist:`（`album_artist:` も可）`comment:` — その列の部分一致。
   - `genre:` — ジャンルタグの完全一致（クエリパラメータ `genre` と同じ規則。`genre:House` は `DeepHouse` に一致しない。`genre:"House Techno"` は両方のタグを持つ曲）。ジャンル名の部分一致で探したいときはフィールド指定なしのトークン（`house`）を使う。
   - `year:2015` / `year:2010-2019` — 年（範囲は両端含む）。
-  - `rating:` — **★（0〜5、0.5 刻み）で指定**（0–100 ではない）。`rating:4`（rating 80〜99）、`rating:3.5-5`、`rating:>=3`、`rating:<2`、`rating:0`（rating 0〜19。未評価も含む）。
+  - `rating:` — **★（0〜5、0.5 刻み）で指定**（0–100 ではない）。`rating:4`（rating 80〜99。整数 n は n〜n.5 星）、`rating:4.0`（ちょうど 4 星）、`rating:3.5-5`、`rating:>=3`、`rating:<2`、`rating:0`（rating 0〜19。未評価も含む）。`rating:>3` は 4 星以上（3.5 星は含まない）。
   - `bpm:120-128` / `bpm:124`（単一値は ±2）。解析 BPM があればそれを、無ければ曲の BPM タグを見る。
   - `key:8A` — 実効キー（手動上書き ?? 解析値）の一致。Camelot（`8A`）/ Open Key（`1m`）/ 通常表記（`Am`, `F#m`, `Db`）のいずれでも可。`key:compat:8A` で 8A とハーモニック互換なキー（同キー・平行調・ホイール ±1）をまとめて指定。
   - `energy:0.6-0.9` / `energy:0.7`（単一値は ±0.05）。1 より大きい値はパーセントとみなす（`energy:60-90` = 0.6〜0.9）。解析済みの曲のみ該当。

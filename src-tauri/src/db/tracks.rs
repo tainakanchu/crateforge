@@ -1847,13 +1847,15 @@ impl Database {
 
     /// 技術メタデータ列 (#171) だけを更新する。ユーザー編集の対象列 (曲名等) には触れない。
     /// ファイルから読めなかった項目 (None) は既存値を残す (`COALESCE(新, 旧)`)。
+    /// ただし bit_depth はロッシー形式では常に None なので、コーデックが読めたときは
+    /// None でも上書きする (再エンコードで古い bit depth が残らないように)。
     /// 1 行も一致しなければ false。
     pub fn set_track_tech_meta(&self, track_id: i64, meta: &TechMeta) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE tracks SET
                  bitrate_kbps = COALESCE(?1, bitrate_kbps),
                  sample_rate_hz = COALESCE(?2, sample_rate_hz),
-                 bit_depth = COALESCE(?3, bit_depth),
+                 bit_depth = CASE WHEN ?6 IS NULL THEN COALESCE(?3, bit_depth) ELSE ?3 END,
                  channels = COALESCE(?4, channels),
                  file_size_bytes = COALESCE(?5, file_size_bytes),
                  codec = COALESCE(?6, codec)
@@ -1869,6 +1871,43 @@ impl Database {
             ],
         )?;
         Ok(n > 0)
+    }
+
+    /// アプリがファイルをその場で書き換えた後 (タグの書き戻し / アートワークの差し替え・削除)、
+    /// `file_size_bytes` を実ファイルのサイズに揃える (#291)。揃えておかないと、技術情報の
+    /// 一括再読み取りで「サイズ不一致」として毎回読み直しの対象になる。
+    /// stat はトランザクションの外で 1 回だけ。ファイルが無い / stat できないときは何もしない。
+    /// 書き込み中に場所が変わった行 (`location_path` が `path` でない) は更新しない。
+    pub fn record_file_size_after_write(&self, track_id: i64, path: &str) -> Result<bool> {
+        let len = match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => i64::try_from(m.len()).ok(),
+            _ => None,
+        };
+        let Some(len) = len else { return Ok(false) };
+        let n = self.conn.execute(
+            "UPDATE tracks SET file_size_bytes = ?1 WHERE track_id = ?2 AND location_path = ?3",
+            params![len, track_id, path],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 技術メタデータ再読み取りの候補 (場所がある全曲) を
+    /// `(track_id, location_path, 未取得の列があるか, 記録済みの file_size_bytes)` で返す。
+    /// 未取得の判定は [`Self::tracks_missing_tech_meta`] と同じ (bit_depth は含めない)。
+    pub fn tech_meta_candidates(&self) -> Result<Vec<(i64, String, bool, Option<i64>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, location_path,
+                    (bitrate_kbps IS NULL OR sample_rate_hz IS NULL OR channels IS NULL
+                     OR file_size_bytes IS NULL OR codec IS NULL),
+                    file_size_bytes
+             FROM tracks
+             WHERE location_path IS NOT NULL AND location_path <> ''
+             ORDER BY track_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?))
+        })?;
+        rows.collect()
     }
 
     /// 技術メタデータが未取得の、実ファイルがある曲 `(track_id, location_path)` を返す。
@@ -3456,6 +3495,31 @@ mod tests {
         assert!(ids(&db, "rating:9").is_empty());
     }
 
+    /// #199 案 A: 整数 n は n〜n.5 星、小数点付きはその値だけ。比較は区間の外側・内側。
+    /// 3 星 (60)・3.5 星 (70)・4 星 (80) の曲で各演算子を確かめる。
+    #[test]
+    fn fielded_rating_whole_vs_explicit_decimal() {
+        let db = fielded_db();
+        db.set_rating(4, 60).unwrap(); // さくら = 3 星
+        db.set_rating(3, 70).unwrap(); // Windowlicker = 3.5 星
+        db.set_rating(2, 80).unwrap(); // 4 星
+        db.set_rating(1, 100).unwrap(); // 5 星
+        assert_eq!(ids(&db, "rating:3"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:3.0"), vec![4]);
+        assert_eq!(ids(&db, "rating:3.5"), vec![3]);
+        assert_eq!(ids(&db, "rating:4"), vec![2]);
+        assert_eq!(ids(&db, "rating:4.0"), vec![2]);
+        assert_eq!(ids(&db, "rating:>=3"), vec![1, 2, 3, 4]);
+        assert_eq!(ids(&db, "rating:>3"), vec![1, 2]);
+        assert_eq!(ids(&db, "rating:>3.0"), vec![1, 2, 3]);
+        assert_eq!(ids(&db, "rating:<4"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:<=3"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:<=3.0"), vec![4]);
+        assert_eq!(ids(&db, "rating:<3.5"), vec![4]);
+        assert_eq!(ids(&db, "rating:3-3.5"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:3.0-4.0"), vec![2, 3, 4]);
+    }
+
     /// #172 半星: rating 列は 10 刻み (70 = 3.5 星)。`rating:` は 0.5 刻みの星と
     /// 比較演算子 (>= > <= <) を受ける。整数星 n は従来どおり n〜n.5 星を含む。
     #[test]
@@ -4693,5 +4757,13 @@ mod tests {
             .unwrap();
         assert_eq!(t1.bit_depth, Some(16));
         assert_eq!(t1.file_size_bytes, Some(30_000_000));
+
+        // コーデックが読めた (= 実際に読み直した) ときは bit_depth の None も反映する
+        // (FLAC → MP3 の再エンコードで 16bit が残らないように)。
+        db.set_track_tech_meta(1, &mp3).unwrap();
+        let t1 = db.get_track_by_track_id(1).unwrap().unwrap();
+        assert_eq!(t1.bit_depth, None);
+        assert_eq!(t1.sample_rate_hz, Some(44_100));
+        assert_eq!(t1.codec.as_deref(), Some("MP3"));
     }
 }

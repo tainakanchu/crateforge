@@ -2057,6 +2057,7 @@ pub async fn set_track_artwork(
         }
         crate::artwork::set_picture(path_str, body.to_vec())
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let _ = db.record_file_size_after_write(track_id, path_str);
         let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
         journal.artwork_changed(&db, &[track_id], false);
         st.record_activity(&db, journal);
@@ -2091,6 +2092,7 @@ pub async fn delete_track_artwork(
         }
         crate::artwork::remove_cover(path_str)
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let _ = db.record_file_size_after_write(track_id, path_str);
         let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
         journal.artwork_changed(&db, &[track_id], true);
         st.record_activity(&db, journal);

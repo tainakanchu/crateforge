@@ -31,6 +31,14 @@ Of the analysis results, **Key / Energy** can be shown as columns in the track t
 - When a track has an override, the **override** is used everywhere: display, search (`key:` / `key:compat:`), smart playlists,
   Similar, Set Lint and the file-tag (InitialKey) write-back.
 
+### Key colours
+
+- Keys are shown as **chips in Camelot colours** in the track table, the track editor (analyzed value) and the right rail (Crate / Similar / Now Playing).
+  Each number has its own hue; A (minor) is darker and B (major) is brighter. Changing the key notation does not change the colour.
+  The colours match the Camelot wheel on this site.
+- While a track is playing, the Key column of the track table faintly highlights the chips of **keys that mix well with it**
+  (the same key, ±1 on the same ring, and A⇄B on the same number). The check is the same as Similar's key compatibility.
+
 ## When analysis runs
 
 Analysis runs in the background only for "the tracks you use often." It is triggered by either of the following.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   useStore,
   RIGHT_RAIL_WIDTH_DEFAULT,
@@ -14,7 +14,8 @@ import * as analysisApi from "../api/analysis";
 import * as audition from "../lib/audition";
 import { isCasting } from "../api/cast";
 import { buildSimilarReasons } from "../lib/similarReasons";
-import { effectiveKeyCamelot, formatKey } from "../lib/keyNotation";
+import { effectiveKeyCamelot, isKeyOverridden } from "../lib/keyNotation";
+import { KeyChip } from "./KeyChip";
 import { hasAnyAnchor, hasSectionSplits, smoothCrateOrder } from "../lib/setSmooth";
 import { lintSet } from "../lib/setLint";
 import { TRACK_IDS_MIME, parseTrackIds } from "../lib/trackDrag";
@@ -1261,7 +1262,7 @@ export function RightRail({
         ) : (
           crate.map((t, i) => {
             const a = analysisByTrack.get(t.trackId);
-            const keyLabel = formatKey(effectiveKeyCamelot(t, a), keyNotation);
+            const keyCamelot = effectiveKeyCamelot(t, a);
             const rowSec = rowSections[i];
             const anchor = crateAnchors[t.trackId] ?? null;
             const sectionAt = crateSections.find(
@@ -1401,8 +1402,8 @@ export function RightRail({
                     {t.bpm != null && (
                       <b style={{ color: bpmColor(t.bpm) }}>{t.bpm}</b>
                     )}
-                    {showRichMeta && keyLabel && (
-                      <b style={{ color: "var(--ac)" }}>{keyLabel}</b>
+                    {showRichMeta && keyCamelot && (
+                      <KeyChip camelot={keyCamelot} notation={keyNotation} overridden={isKeyOverridden(t, a)} size="sm" />
                     )}
                     {showRichMeta && a?.energy != null && (
                       <span>{Math.round(a.energy * 100)}%</span>
@@ -1668,7 +1669,12 @@ export function RightRail({
               <div className="la ell">
                 {similarBaseTrackId != null ? "固定" : "再生中"}
                 {similarBase.artist ? ` · ${similarBase.artist}` : ""}
-                {baseKey ? ` · ${formatKey(baseKey, keyNotation)}` : ""}
+                {baseKey && (
+                  <>
+                    {" · "}
+                    <KeyChip camelot={baseKey} notation={keyNotation} size="sm" />
+                  </>
+                )}
                 {baseAnalysis?.bpm != null
                   ? ` · ${Math.round(baseAnalysis.bpm)} BPM`
                   : ""}
@@ -1838,7 +1844,12 @@ export function RightRail({
                   <div className="cj">{t.name || "(unknown)"}</div>
                   <div className="la">
                     {hitKey && (
-                      <b style={{ color: "var(--ac)" }}>{formatKey(hitKey, keyNotation)}</b>
+                      <KeyChip
+                        camelot={hitKey}
+                        notation={keyNotation}
+                        overridden={isKeyOverridden(t, a)}
+                        size="sm"
+                      />
                     )}
                     {aBpm != null && (
                       <span style={{ color: bpmColor(aBpm) }}>{Math.round(aBpm)}</span>
@@ -2074,7 +2085,7 @@ export function RightRail({
         <div className="cb-cratelist">
           {now ? (() => {
             const na = now.trackId != null ? analysisByTrack.get(now.trackId) : null;
-            const nowKey = formatKey(effectiveKeyCamelot(now, na), keyNotation);
+            const nowKey = effectiveKeyCamelot(now, na);
             return (
               <div style={{ padding: "4px 6px", display: "flex", flexDirection: "column", gap: 8 }}>
                 <NowRow label="アルバム" value={now.album} />
@@ -2084,7 +2095,18 @@ export function RightRail({
                   label="BPM"
                   value={nowBpm ? `${nowBpm.value}${nowBpm.fromAnalysis ? "（解析値）" : ""}` : null}
                 />
-                {nowKey != null && <NowRow label="Key" value={nowKey} />}
+                {nowKey != null && (
+                  <NowRow
+                    label="Key"
+                    value={
+                      <KeyChip
+                        camelot={nowKey}
+                        notation={keyNotation}
+                        overridden={isKeyOverridden(now, na)}
+                      />
+                    }
+                  />
+                )}
                 {na?.energy != null && (
                   <NowRow label="Energy" value={String(Math.round(na.energy * 100)) + "%"} />
                 )}
@@ -2214,7 +2236,7 @@ export function RightRail({
   );
 }
 
-function NowRow({ label, value }: { label: string; value: string | null }) {
+function NowRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div style={{ display: "flex", gap: 10, fontSize: 12 }}>
       <span style={{ color: "var(--mut)", width: 56, flexShrink: 0 }}>{label}</span>

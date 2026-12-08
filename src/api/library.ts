@@ -104,8 +104,8 @@ export async function onImportProgress(
 }
 
 /**
- * 技術メタデータ (bitrate / sample rate / size / codec 等, #171) が未取得の曲だけを
- * ファイルから読み直す。タグ由来のユーザー編集列には触れない。
+ * 技術メタデータ (bitrate / sample rate / size / codec 等, #171) が未取得の曲と、
+ * 実ファイルのサイズが記録と違う曲 (#291) をファイルから読み直す。タグ由来のユーザー編集列には触れない。
  * Rust 側はワーカースレッドで実行し、進捗を `tech-meta-progress` で通知する。
  */
 export async function refreshTechMetadata(): Promise<TechMetaRefreshSummary> {
