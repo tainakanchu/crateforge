@@ -120,6 +120,33 @@ impl Scope {
         }
     }
 
+    /// `stamp` の時点から、覚えた結果を変えうるコミットが無いか (時間切れは見ない)。
+    /// `stamp` は [`Self::settled`] が返したもの。
+    pub(crate) fn unchanged_since(&self, stamp: &Stamp, data_version: Option<i64>) -> bool {
+        stamp.relevant == self.relevant
+            && (stamp.data_version == data_version
+                // data_version が変わったのがこのプロセスの (一覧に関係しない) コミットのせいなら使える。
+                // 確定前のエントリは、古い内容かもしれないので data_version が同じあいだだけ。
+                || (!stamp.unsettled && stamp.commits != self.commits))
+    }
+
+    /// 計算の前後で書き込みが入っていなければ、覚えるときの値を返す (入っていたら None)。
+    /// `before` は計算を始める前の [`Self::stamp`]、`data_version_after` は計算のあとに読んだ値。
+    pub(crate) fn settled(&self, before: Stamp, data_version_after: Option<i64>) -> Option<Stamp> {
+        if before.relevant != self.relevant || before.data_version != data_version_after {
+            return None;
+        }
+        // data_version で確かめられない DB では、コミットの直後に始めた計算は覚えない。
+        if before.unsettled && before.data_version.is_none() {
+            return None;
+        }
+        // その後のコミット数で「一覧に関係しないコミットがあったか」を見るので、覚えた時点の値にする。
+        Some(Stamp {
+            commits: self.commits,
+            ..before
+        })
+    }
+
     /// 覚えている列 (使ってよいものだけ)。
     pub(crate) fn lookup(
         &mut self,
@@ -127,15 +154,11 @@ impl Scope {
         data_version: Option<i64>,
         now: Instant,
     ) -> Option<Arc<Vec<i64>>> {
-        let (relevant, commits) = (self.relevant, self.commits);
-        self.entries.retain(|e| {
-            e.stamp.relevant == relevant
-                && now.duration_since(e.stored_at) < TTL
-                && (e.stamp.data_version == data_version
-                    // data_version が変わったのがこのプロセスの (一覧に関係しない) コミットのせいなら使える。
-                    // 確定前のエントリは、古い内容かもしれないので data_version が同じあいだだけ。
-                    || (!e.stamp.unsettled && e.stamp.commits != commits))
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.retain(|e| {
+            now.duration_since(e.stored_at) < TTL && self.unchanged_since(&e.stamp, data_version)
         });
+        self.entries = entries;
         let pos = self.entries.iter().position(|e| e.key == key)?;
         let entry = self.entries.remove(pos)?;
         let ids = entry.ids.clone();
@@ -153,21 +176,13 @@ impl Scope {
         data_version_after: Option<i64>,
         now: Instant,
     ) -> bool {
-        if before.relevant != self.relevant || before.data_version != data_version_after {
+        let Some(stamp) = self.settled(before, data_version_after) else {
             return false;
-        }
-        // data_version で確かめられない DB では、コミットの直後に始めた計算は覚えない。
-        if before.unsettled && before.data_version.is_none() {
-            return false;
-        }
+        };
         self.entries.retain(|e| e.key != key);
         self.entries.push_front(Entry {
             key,
-            // その後のコミット数で「一覧に関係しないコミットがあったか」を見るので、覚えた時点の値にする。
-            stamp: Stamp {
-                commits: self.commits,
-                ..before
-            },
+            stamp,
             stored_at: now,
             ids,
         });
@@ -303,6 +318,26 @@ impl Handle {
 
     fn data_version(&self) -> Option<i64> {
         lock(&self.shared.monitor).data_version()
+    }
+
+    /// 一覧以外のプロセス内キャッシュ (DJ アシストの照合用索引など) 用: 計算を始める前の値。
+    /// 計算のあとに [`Self::settled`] へ渡し、使う前に [`Self::unchanged_since`] で確かめる。
+    /// 判定は一覧の ID 列と同じ (一覧に関係するテーブルへのコミット・別プロセスの書き込みで無効)。
+    pub(crate) fn stamp(&self) -> Stamp {
+        let version = self.data_version();
+        lock(&self.shared.scope).stamp(version, Instant::now())
+    }
+
+    /// 計算の前後で書き込みが入っていなければ、覚えるときの値 (入っていたら None = 覚えない)。
+    pub(crate) fn settled(&self, before: Stamp) -> Option<Stamp> {
+        let version = self.data_version();
+        lock(&self.shared.scope).settled(before, version)
+    }
+
+    /// [`Self::settled`] で得た値の時点から、ライブラリが書き換わっていないか。
+    pub(crate) fn unchanged_since(&self, stamp: &Stamp) -> bool {
+        let version = self.data_version();
+        lock(&self.shared.scope).unchanged_since(stamp, version)
     }
 
     /// `key` の一覧の ID 列。使ってよいエントリがあればそれを、無ければ `compute` して覚える。

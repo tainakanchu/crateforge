@@ -46,6 +46,10 @@ pub fn forget_migrated(app_dir: &Path) {
         .remove(&key);
 }
 
+/// ライブラリの版 ([`Database::library_version`])。中身は一覧の ID 列キャッシュと同じ判定用の値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LibraryVersion(list_cache::Stamp);
+
 pub struct Database {
     pub(crate) conn: Connection,
     #[allow(dead_code)]
@@ -173,6 +177,24 @@ impl Database {
         compute: impl FnOnce() -> Result<Vec<i64>>,
     ) -> Result<std::sync::Arc<Vec<i64>>> {
         self.lists.get_or_compute(list, compute)
+    }
+
+    /// ライブラリの版を読む (計算を始める前に呼ぶ)。一覧以外のプロセス内キャッシュ用 (#297)。
+    /// 計算のあと [`Self::library_version_settled`] で覚えてよい値にし、使う前に
+    /// [`Self::library_unchanged_since`] で確かめる。判定は一覧の ID 列キャッシュ ([`list_cache`]) と同じ。
+    pub fn library_version(&self) -> LibraryVersion {
+        LibraryVersion(self.lists.stamp())
+    }
+
+    /// `before` から今までに書き込みが入っていなければ、覚えてよい版 (入っていたら None = 覚えない)。
+    pub fn library_version_settled(&self, before: LibraryVersion) -> Option<LibraryVersion> {
+        self.lists.settled(before.0).map(LibraryVersion)
+    }
+
+    /// [`Self::library_version_settled`] で得た版から、ライブラリ (一覧に関係するテーブル) が
+    /// 書き換わっていないか。別プロセスの書き込み・DB の差し替え (復元) でも false になる。
+    pub fn library_unchanged_since(&self, version: &LibraryVersion) -> bool {
+        self.lists.unchanged_since(&version.0)
     }
 
     /// このコネクションでは一覧の ID 列キャッシュを使わない (毎回計算し、覚えない)。
