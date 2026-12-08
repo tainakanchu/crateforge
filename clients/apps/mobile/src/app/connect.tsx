@@ -1,8 +1,17 @@
 // Connect 画面。手入力（URL + token）・QR スキャン・mDNS 発見ホスト選択の 3 通りでサーバーに接続する。
 // 発見ホスト選択時はトークン不要のペアリングフロー（pairStart→コード表示→pairPoll→接続）に入る。
 // 接続成功後の遷移は _layout の Gate が担う（status==='connected' で / へ）。
+//
+// サーバー追加モード（/connect?add=1。サーバー一覧の「追加」「近くのサーバー」から。#92）:
+// - 今の接続を切らずに新しいサーバーを足す（core の addServer: 疎通確認できたら登録して切替、
+//   失敗しても今の接続は変わらない）。失敗は画面内だけで表示し、成功したら前の画面（一覧）へ戻る。
+// - 新しいサーバーに切り替わるとキューが消えるので、キューがあれば先に確認する。
+// - url=… で URL を入れた状態で開き、pair=1 ならそのアドレスでペアリングを始める（mDNS の候補から）。
+//
+// 近くのサーバーには登録済みのサーバーも出す（追加モードではペアリングし直しが要るものだけ）。トークンが
+// 失効したサーバーを選び直してペアリングできるように。承認後の接続は同じ serverId のエントリを更新する。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -18,28 +27,27 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Device from "expo-device";
-import {
-  isAvailable as mdnsIsAvailable,
-  startDiscovery,
-  stopDiscovery,
-  addServiceFoundListener,
-  type DiscoveredService,
-} from "expo-crateforge-mdns";
+import type { DiscoveredService } from "expo-crateforge-mdns";
 
 import Screen from "@/components/Screen";
 import BackButton from "@/components/BackButton";
 import { splitUrlToken } from "@/features/connect/splitUrlToken";
 import { BRAND, PALETTE } from "@/constants/brand";
+import { discoveryAvailable, useDiscovery } from "@/lib/mdnsDiscovery";
+import { confirmQueueLoss } from "@/features/servers/confirm";
 import {
   ApiClient,
   DESKTOP_API_SETTINGS_PATH,
   DESKTOP_PAIR_APPROVE_PATH,
   PAIRING_EXPIRED_MESSAGE,
   type PairingSession,
-  dedupeDiscovered,
   describeApiError,
+  discoveredBaseUrl,
   discoveredKey,
+  pairingCandidates,
+  serverNeedsPairing,
   startPairingSession,
+  toDiscoveredCandidate,
   useConnection,
   useDownloads,
 } from "@crateforge/core";
@@ -47,7 +55,7 @@ import QrScanner, { parseConnectionQr } from "@/features/connect/QrScanner";
 
 // ネイティブ mDNS モジュールが使えるか（Expo Go / web では false）。
 // false のときは探索 UI を出さず、従来どおり手入力 URL + QR で接続する。
-const DISCOVERY_AVAILABLE = mdnsIsAvailable();
+const DISCOVERY_AVAILABLE = discoveryAvailable();
 
 type PairingPhase = "idle" | "pairing" | "pairError";
 
@@ -61,29 +69,43 @@ export default function ConnectScreen() {
   const errorKind = useConnection((s) => s.errorKind);
   const lastBaseUrl = useConnection((s) => s.lastBaseUrl);
   const lastToken = useConnection((s) => s.lastToken);
-  const params = useLocalSearchParams<{ reauth?: string }>();
+  const params = useLocalSearchParams<{ reauth?: string; add?: string; url?: string; pair?: string }>();
+  // サーバー追加モード（今の接続はそのまま。上の説明）。
+  const [addMode] = useState(() => params.add === "1");
+  const hasServers = useConnection((s) => Object.keys(s.servers ?? {}).length > 0);
+  const servers = useConnection((s) => s.servers);
   // トークン再入力モード（設定/未接続バナーの「トークンを入力し直す」から来た、または 401 で開いた）。
   // URL は残し、旧トークンは入れない（同じトークンでは直らないため）。
   const [reauth] = useState(
-    () => params.reauth === "1" || (status === "error" && errorKind === "unauthorized"),
+    () => !addMode && (params.reauth === "1" || (status === "error" && errorKind === "unauthorized")),
   );
-  // 保存済み（または切断時に残した）接続先を初期表示する。
-  const [url, setUrl] = useState(savedUrl ?? lastBaseUrl ?? "");
-  const [token, setToken] = useState(reauth ? "" : (savedToken ?? lastToken ?? ""));
+  // 保存済み（または切断時に残した）接続先を初期表示する。追加モードは渡された URL（無ければ空）。
+  const [url, setUrl] = useState(
+    addMode ? (params.url ?? "") : (params.url ?? savedUrl ?? lastBaseUrl ?? ""),
+  );
+  const [token, setToken] = useState(addMode || reauth ? "" : (savedToken ?? lastToken ?? ""));
   // 画面を開いた時点で残っている前回の接続エラーはクリアする（今回の試行の結果だけ表示する）。
+  // 追加モードでは今のサーバーの状態（オフライン等）を触らない。
   useEffect(() => {
+    if (addMode) return;
     const st = useConnection.getState();
     if (st.status === "error") useConnection.setState({ status: "idle", error: null });
-  }, []);
+  }, [addMode]);
   // 直近の試行で使ったトークンが空だったか（401 のときの文言を出し分ける）。
   const [triedWithoutToken, setTriedWithoutToken] = useState(false);
+  // 追加モードの試行状態（ストアの status は今のサーバーのものなので使わない）。
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
   // 入力を変えたら前回の試行のエラー表示は消す。
   const clearError = () => {
+    if (addMode) {
+      setAddError(null);
+      return;
+    }
     const st = useConnection.getState();
     if (st.status === "error") useConnection.setState({ status: "idle", error: null });
   };
   const [scanning, setScanning] = useState(false);
-  const [discovered, setDiscovered] = useState<DiscoveredService[]>([]);
 
   // ペアリングフロー状態（発見ホスト選択時に使う）
   const [pairingPhase, setPairingPhase] = useState<PairingPhase>("idle");
@@ -93,7 +115,7 @@ export default function ConnectScreen() {
   // 進行中のペアリング（core の状態機械）。cancel でポーリングごと止まる。
   const pairingRef = useRef<PairingSession | null>(null);
 
-  const connecting = status === "connecting";
+  const connecting = addMode ? adding : status === "connecting";
   // 接続失敗がデスクトップ不達（network/timeout）なら、ルートの接続監視が同じ接続先で自動再試行している
   // （入力を変えると status が idle に戻り再試行も止まる）。そのときだけ自動接続の案内を添える（round-3 N3）。
   const autoRetrying = status === "error" && (errorKind === "network" || errorKind === "timeout");
@@ -108,18 +130,42 @@ export default function ConnectScreen() {
     return () => stopPolling();
   }, [stopPolling]);
 
-  // mDNS 探索: ペアリング中以外に走らせる。ネイティブが無ければ何もしない。
-  useEffect(() => {
-    if (!DISCOVERY_AVAILABLE || pairingPhase !== "idle") return;
-    startDiscovery();
-    const sub = addServiceFoundListener((svc) => {
-      setDiscovered((prev) => dedupeDiscovered(prev, svc));
-    });
-    return () => {
-      sub.remove();
-      stopDiscovery();
-    };
-  }, [pairingPhase]);
+  // mDNS 探索: ペアリング中以外に走らせる。ネイティブが無ければ何もしない（結果は接続ストアにも渡る）。
+  const found = useDiscovery(DISCOVERY_AVAILABLE && pairingPhase === "idle");
+  // 登録済みのサーバーも出す（ペアリングし直し用）。追加モードではペアリングし直しが要るものだけ。
+  const activeServerId = useConnection((s) => s.activeServerId);
+  const discovered = useMemo(() => {
+    const list = servers ?? {};
+    const candidates = found.map(toDiscoveredCandidate).filter((c) => c != null);
+    const conn = { activeServerId, status, errorKind };
+    const pairable = pairingCandidates(
+      list,
+      candidates,
+      (id) => !addMode || (list[id] != null && serverNeedsPairing(list[id], conn)),
+    );
+    const registered = new Map(pairable.map((c) => [c.baseUrl, c.registeredId]));
+    return found
+      .filter((svc) => registered.has(discoveredBaseUrl(svc)))
+      .map((svc) => ({ svc, registered: registered.get(discoveredBaseUrl(svc)) != null }));
+  }, [found, servers, addMode, activeServerId, status, errorKind]);
+
+  /**
+   * 追加モードで登録する（手入力 / QR / ペアリング承認後）。今の接続を保ったまま確認し、成功で前の画面へ。
+   * 失敗時はエラー文言を返す（今の接続はそのまま）。
+   */
+  const commitAdd = useCallback(
+    async (baseUrl: string, t: string | null): Promise<string | null> => {
+      const res = await useConnection.getState().addServer(baseUrl, t);
+      if (res.ok) {
+        if (router.canGoBack()) router.back();
+        else router.replace("/");
+        return null;
+      }
+      setAddError(res.error);
+      return res.error;
+    },
+    [router],
+  );
 
   // URL 欄に `?token=` 付き URL が貼られたら URL とトークンへ自動分解する。
   function handleChangeUrl(text: string) {
@@ -141,7 +187,22 @@ export default function ConnectScreen() {
   function connect(rawUrl: string, rawToken: string | null) {
     const t = rawToken && rawToken.trim() !== "" ? rawToken.trim() : null;
     setTriedWithoutToken(t == null);
+    if (addMode) {
+      void addServer(rawUrl, t);
+      return;
+    }
     void useConnection.getState().connect(rawUrl, t);
+  }
+
+  async function addServer(rawUrl: string, t: string | null) {
+    if (!(await confirmQueueLoss())) return;
+    setAdding(true);
+    setAddError(null);
+    try {
+      await commitAdd(rawUrl, t);
+    } finally {
+      setAdding(false);
+    }
   }
 
   function handleConnect() {
@@ -186,6 +247,13 @@ export default function ConnectScreen() {
           if (ev.type === "code") {
             setPairingCode(ev.code);
           } else if (ev.type === "approved") {
+            if (addMode) {
+              // 追加モード: 成功で前の画面へ、失敗はエラー表示（今の接続はそのまま）。
+              void commitAdd(baseUrl, ev.token).then((err) => {
+                if (err) fail(err);
+              });
+              return;
+            }
             // Gate が / へリダイレクトする
             void useConnection.getState().connect(baseUrl, ev.token);
           } else if (ev.type === "expired") {
@@ -196,7 +264,7 @@ export default function ConnectScreen() {
         },
       });
     },
-    [stopPolling],
+    [stopPolling, addMode, commitAdd],
   );
 
   // ペアリングをキャンセルしてフォームに戻る。
@@ -206,13 +274,24 @@ export default function ConnectScreen() {
     setPairingCode(null);
     setPairingError(null);
     setPairingBaseUrl(null);
-    setDiscovered([]);
   }, [stopPolling]);
 
-  function handlePickDiscovered(svc: DiscoveredService) {
-    stopDiscovery();
+  async function handlePickDiscovered(svc: DiscoveredService) {
+    if (addMode && !(await confirmQueueLoss())) return;
     startPairing(discoveredKey(svc));
   }
+
+  // サーバー一覧の「近くのサーバー」から来たら、そのアドレスでペアリングを始める（1 回だけ）。
+  const autoPairStarted = useRef(false);
+  useEffect(() => {
+    if (autoPairStarted.current || params.pair !== "1" || !params.url) return;
+    autoPairStarted.current = true;
+    const target = params.url;
+    void (async () => {
+      if (addMode && !(await confirmQueueLoss())) return;
+      startPairing(target);
+    })();
+  }, [params.pair, params.url, addMode, startPairing]);
 
   function handleScanned(data: string) {
     setScanning(false);
@@ -240,7 +319,7 @@ export default function ConnectScreen() {
       >
       <View style={styles.brand}>
         <Ionicons name="disc" size={48} color={PALETTE.accent} />
-        <Text style={styles.title}>Crateforge に接続</Text>
+        <Text style={styles.title}>{addMode ? "サーバーを追加" : "Crateforge に接続"}</Text>
         <Text style={styles.subtitle}>同じ LAN のデスクトップへ接続します</Text>
       </View>
 
@@ -287,8 +366,14 @@ export default function ConnectScreen() {
             </Text>
           ) : null}
 
+          {addMode && addError ? (
+            <Text style={styles.error} accessibilityLiveRegion="polite">
+              {addError}
+            </Text>
+          ) : null}
+
           {/* 接続画面では「オフライン:」等の状態接頭辞は付けない（URL 違いなどはオフラインではない）。 */}
-          {status === "error" && error ? (
+          {!addMode && status === "error" && error ? (
             <Text style={styles.error} accessibilityLiveRegion="polite">
               {errorKind === "unauthorized" && triedWithoutToken
                 ? "LAN 接続にはトークンが必要です。デスクトップの「設定 → モバイル / API」に表示されるトークンを入力してください"
@@ -338,12 +423,12 @@ export default function ConnectScreen() {
               {discovered.length === 0 ? (
                 <Text style={styles.discoverHint}>同じ Wi-Fi を検索中…</Text>
               ) : (
-                discovered.map((svc) => {
+                discovered.map(({ svc, registered }) => {
                   const key = discoveredKey(svc);
                   return (
                     <Pressable
                       key={key}
-                      onPress={() => handlePickDiscovered(svc)}
+                      onPress={() => void handlePickDiscovered(svc)}
                       disabled={connecting}
                       accessibilityRole="button"
                       accessibilityLabel={`${svc.name} (${key}) に接続`}
@@ -357,6 +442,7 @@ export default function ConnectScreen() {
                         <Text style={styles.discoverItemName}>{svc.name}</Text>
                         <Text style={styles.discoverItemAddr}>{key}</Text>
                       </View>
+                      {registered ? <Text style={styles.discoverItemTag}>登録済み</Text> : null}
                       <Ionicons name="chevron-forward" size={18} color={PALETTE.textFaint} />
                     </Pressable>
                   );
@@ -365,7 +451,20 @@ export default function ConnectScreen() {
             </View>
           ) : null}
 
-          {hasDownloads ? (
+          {hasServers && !addMode ? (
+            <Pressable
+              onPress={() => router.push("/servers")}
+              accessibilityRole="button"
+              accessibilityLabel="保存済みのサーバー"
+              accessibilityHint="登録済みのサーバーから選んで接続します"
+              style={({ pressed }) => [styles.offlineLink, pressed && styles.pressed]}
+            >
+              <Ionicons name="albums-outline" size={18} color={PALETTE.accent} />
+              <Text style={[styles.offlineLinkText, { color: PALETTE.accent }]}>保存済みのサーバー</Text>
+            </Pressable>
+          ) : null}
+
+          {hasDownloads && !addMode ? (
             <Pressable
               onPress={() => router.replace("/")}
               accessibilityRole="button"
@@ -577,6 +676,10 @@ const styles = StyleSheet.create({
     color: PALETTE.textDim,
     fontSize: 13,
     marginTop: 2,
+  },
+  discoverItemTag: {
+    color: PALETTE.textFaint,
+    fontSize: 12,
   },
   offlineLink: {
     flexDirection: "row",

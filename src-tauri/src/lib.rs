@@ -47,6 +47,7 @@ mod rating;
 mod rt;
 #[cfg(feature = "desktop")]
 mod rbx_cli;
+mod server_identity;
 mod server_mode;
 mod smart;
 #[cfg(feature = "desktop")]
@@ -619,6 +620,8 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::api::set_api_server_config,
             commands::api::set_api_lan_enabled,
             commands::api::regenerate_api_token,
+            commands::api::get_server_name,
+            commands::api::set_server_name,
             commands::api::lan_qr_svg,
             // ログイン時の自動起動 (#88)
             commands::autostart::get_autostart,

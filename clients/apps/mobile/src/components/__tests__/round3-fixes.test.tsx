@@ -169,9 +169,16 @@ describe("N3 接続失敗でも入力した接続先を残す", () => {
     const st = useConnection.getState();
     expect(st.lastBaseUrl).toBe("http://192.0.2.2:18833");
     expect(st.lastToken).toBe("tok");
-    expect(setItem).toHaveBeenCalledWith("crateforge.lastBaseUrl", "http://192.0.2.2:18833");
-    expect(setItem).toHaveBeenCalledWith("crateforge.lastToken", "tok");
-    expect(setItem).not.toHaveBeenCalledWith("crateforge.baseUrl", expect.anything());
+    // 複数サーバー対応（#92）以降: 入力 URL は servers JSON の pendingBaseUrl、トークンは pendingToken に退避する。
+    expect(setItem).toHaveBeenCalledWith(
+      "crateforge.servers",
+      expect.stringContaining('"pendingBaseUrl":"http://192.0.2.2:18833"'),
+    );
+    expect(setItem).toHaveBeenCalledWith("crateforge.pendingToken", "tok");
+    // 自動再接続の対象（アクティブ・登録）にはしない。
+    expect(setItem).not.toHaveBeenCalledWith("crateforge.activeServerId", expect.anything());
+    expect(useConnection.getState().servers).toEqual({});
+    expect(useConnection.getState().activeServerId).toBeNull();
   });
 
   test("デスクトップ不達の失敗にだけ「自動で接続します」を添える", async () => {

@@ -176,6 +176,8 @@ pub(crate) fn restore_library_file(app_dir: &Path, src_path: &Path) -> Result<()
     // 5. 復元した DB は古いスキーマかもしれないので、次の open で
     //    マイグレーションをやり直させる (open はプロセス内で 1 パス 1 回しか migrate しない)。
     crate::db::forget_migrated(app_dir);
+    // 復元した DB の serverId は違うかもしれない（401 のヘッダを health とそろえる）。
+    crate::server_identity::forget_cached_server_id(app_dir);
 
     Ok(())
 }
@@ -227,6 +229,27 @@ mod tests {
         let found = list_backups(dir.path());
         assert_eq!(found.len(), 1);
         assert!(found[0].to_string_lossy().contains("20260101"));
+    }
+
+    #[test]
+    fn restore_refreshes_cached_server_id() {
+        use crate::server_identity::{cached_server_id, KEY_SERVER_ID};
+        let live_dir = tempfile::tempdir().unwrap();
+        {
+            let db = Database::open(live_dir.path()).unwrap();
+            db.set_state(KEY_SERVER_ID, "AAAAAAAAAAAAAAAA").unwrap();
+        }
+        assert_eq!(cached_server_id(live_dir.path()).as_deref(), Some("AAAAAAAAAAAAAAAA"));
+
+        let other_dir = tempfile::tempdir().unwrap();
+        let backup_path = other_dir.path().join("library-20260101-000000.db");
+        {
+            let other = Database::open(other_dir.path()).unwrap();
+            other.set_state(KEY_SERVER_ID, "BBBBBBBBBBBBBBBB").unwrap();
+            other.backup_to(&backup_path).unwrap();
+        }
+        restore_library_file(live_dir.path(), &backup_path).unwrap();
+        assert_eq!(cached_server_id(live_dir.path()).as_deref(), Some("BBBBBBBBBBBBBBBB"));
     }
 
     #[test]

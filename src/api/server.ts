@@ -53,6 +53,23 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
   return invoke("set_autostart", { enabled });
 }
 
+export interface ServerNameInfo {
+  /** ユーザー設定のサーバー名。未設定なら null。 */
+  name: string | null;
+  /** 未設定時に使われる既定名 (ホスト名)。 */
+  defaultName: string;
+}
+
+/// サーバー名の設定を取得する。
+export async function getServerName(): Promise<ServerNameInfo> {
+  return invoke("get_server_name");
+}
+
+/// サーバー名を設定する。空文字・空白のみで既定名に戻す。64 文字超は throw。
+export async function setServerName(name: string): Promise<ServerNameInfo> {
+  return invoke("set_server_name", { name });
+}
+
 /// QR コードを SVG 文字列として生成する。
 export async function lanQrSvg(data: string): Promise<string> {
   return invoke("lan_qr_svg", { data });

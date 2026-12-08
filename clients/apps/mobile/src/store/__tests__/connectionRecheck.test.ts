@@ -2,7 +2,15 @@
 
 import * as SecureStore from "expo-secure-store";
 
-import { ApiError, NetworkError, selectIsOffline, useConnection } from "@crateforge/core";
+import {
+  ApiError,
+  NetworkError,
+  resetConnection,
+  selectIsOffline,
+  serverTokenKey,
+  syntheticServerId,
+  useConnection,
+} from "@crateforge/core";
 
 const healthBody = { name: "crateforge", version: "0.7.1", trackCount: 3 };
 
@@ -22,6 +30,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   global.fetch = fetchMock as unknown as typeof fetch;
   getItem.mockReset().mockResolvedValue(null);
+  resetConnection();
   useConnection.setState({
     baseUrl: null,
     token: null,
@@ -140,8 +149,10 @@ describe("接続先の永続化（round-2 M5）", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(healthBody));
     await expect(useConnection.getState().recheck()).resolves.toBe(true);
     expect(useConnection.getState().status).toBe("connected");
-    expect(setItem).toHaveBeenCalledWith("crateforge.baseUrl", "http://h:9");
-    expect(setItem).toHaveBeenCalledWith("crateforge.token", "tok9");
+    expect(setItem).toHaveBeenCalledWith("crateforge.servers", expect.stringContaining('"baseUrl":"http://h:9"'));
+    expect(setItem).toHaveBeenCalledWith("crateforge.activeServerId", syntheticServerId("http://h:9"));
+    expect(setItem).toHaveBeenCalledWith(serverTokenKey(syntheticServerId("http://h:9")), "tok9");
+    expect(useConnection.getState().activeServerId).toBe(syntheticServerId("http://h:9"));
 
     // 保存済みになったら以後の recheck では書き直さない。
     setItem.mockClear();

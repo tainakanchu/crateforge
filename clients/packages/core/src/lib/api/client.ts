@@ -72,6 +72,11 @@ export class ApiError extends Error {
     message: string,
     /** エラー応答が HTML だった（= Crateforge の API ではない URL の可能性が高い）。 */
     readonly htmlBody: boolean = false,
+    /**
+     * 断ったサーバーの serverId（401 の `X-Crateforge-Server-Id`。新しいデスクトップのみ）。
+     * 登録したサーバーと違えば「アドレスが別の Crateforge に変わった」と分かる。
+     */
+    readonly serverId: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -106,6 +111,14 @@ export function isAbortError(e: unknown): boolean {
 }
 
 /** レスポンスのヘッダから content-type を安全に読む（テストのモック応答は headers を持たない）。 */
+function headerOf(res: Response, name: string): string | null {
+  try {
+    return res.headers?.get?.(name) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function contentTypeOf(res: Response): string {
   try {
     return res.headers?.get?.("content-type") ?? "";
@@ -236,7 +249,7 @@ export class ApiClient {
       } catch {
         // ignore
       }
-      throw new ApiError(res.status, msg, html);
+      throw new ApiError(res.status, msg, html, headerOf(res, "x-crateforge-server-id"));
     }
     if (res.status === 204) return undefined as T;
     try {

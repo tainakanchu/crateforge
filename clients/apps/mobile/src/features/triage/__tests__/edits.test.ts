@@ -29,7 +29,8 @@ function queuedOps() {
 }
 
 beforeEach(() => {
-  useConnection.setState({ client: null, status: "idle" });
+  // 編集は積んだときのアクティブサーバーのもの（#92）。
+  useConnection.setState({ client: null, status: "idle", activeServerId: "srv-a" });
   usePendingEdits.setState({ ops: [], conflicts: [], flushing: false, hydrated: true });
 });
 
@@ -55,14 +56,14 @@ describe("writeRating", () => {
       "queued",
     );
     expect(queuedOps()).toEqual([
-      { kind: "rating", trackId: 1, rating: 70, baseRating: 40, trackName: "A" },
+      { kind: "rating", trackId: 1, rating: 70, baseRating: 40, trackName: "A", serverId: "srv-a" },
     ]);
   });
 
   it("baseRating / trackName 省略時は null でキューに積む", async () => {
     await writeRating({ trackId: 2, rating: 0 });
     expect(queuedOps()).toEqual([
-      { kind: "rating", trackId: 2, rating: 0, baseRating: null, trackName: null },
+      { kind: "rating", trackId: 2, rating: 0, baseRating: null, trackName: null, serverId: "srv-a" },
     ]);
   });
 });
@@ -90,7 +91,7 @@ describe("writeTag", () => {
 
   it("オフラインは tag-add としてキューに積んで queued", async () => {
     await expect(writeTag({ trackId: 3, tag: "mood:chill", trackName: "C" })).resolves.toBe("queued");
-    expect(queuedOps()).toEqual([{ kind: "tag-add", trackId: 3, tag: "mood:chill", trackName: "C" }]);
+    expect(queuedOps()).toEqual([{ kind: "tag-add", trackId: 3, tag: "mood:chill", trackName: "C", serverId: "srv-a" }]);
   });
 });
 
@@ -103,7 +104,7 @@ describe("writeTag: review:later", () => {
 
   it("オフラインは tag-add ではなく review-later としてキューに積む（どの経路でも同じ種別）", async () => {
     await expect(writeTag({ trackId: 4, tag: "review:later", trackName: "D" })).resolves.toBe("queued");
-    expect(queuedOps()).toEqual([{ kind: "review-later", trackId: 4, trackName: "D" }]);
+    expect(queuedOps()).toEqual([{ kind: "review-later", trackId: 4, trackName: "D", serverId: "srv-a" }]);
   });
 
   it("オンラインは review:later タグを付ける", async () => {
@@ -118,7 +119,7 @@ describe("queueReviewLater", () => {
     const client = connect();
     queueReviewLater({ trackId: 5 });
     expect(client.addTrackTags).not.toHaveBeenCalled();
-    expect(queuedOps()).toEqual([{ kind: "review-later", trackId: 5, trackName: null }]);
+    expect(queuedOps()).toEqual([{ kind: "review-later", trackId: 5, trackName: null, serverId: "srv-a" }]);
   });
 });
 

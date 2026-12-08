@@ -332,6 +332,11 @@ API 経由の変更は `library-changed` イベントで起動中アプリの UI
 AI は **候補プールの選定に集中** し、**曲順は GUI で人間が詰める** 方針です。
 詳細は [dj-curator の README](https://github.com/tainakanchu/crateforge/tree/main/plugins/dj-curator) を参照してください。
 
+## サーバー名
+
+設定の **「モバイル・API」** で **サーバー名** を付けられます。モバイル / TV のサーバー一覧に表示される名前で、未設定（空欄）のときはこの PC のホスト名です（`/api/health` の `name` と mDNS の TXT にも使われます）。
+
+
 ## キャスト用メディア URL
 
 [Google Cast 再生](../playback/)のために、キャスト端末が音源を取得するエンドポイント `GET /api/cast/media/{ticket}` があります（`HEAD` と `Range` に対応）。

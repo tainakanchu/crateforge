@@ -70,7 +70,9 @@ describe("useConnection.serverId", () => {
   });
 
   it("hydrate の疎通確認で serverId を設定し、disconnect で消す", async () => {
-    getItem.mockImplementation(async (k: string) => (k === "crateforge.baseUrl" ? "http://h:2" : "t"));
+    getItem.mockImplementation(async (k: string) =>
+      k === "crateforge.baseUrl" ? "http://h:2" : k === "crateforge.token" ? "t" : null,
+    );
     mockFetch({ body: { name: "c", version: "1", trackCount: 1, serverId: SERVER_ID } });
     await useConnection.getState().hydrate();
     expect(useConnection.getState().serverId).toBe(SERVER_ID);

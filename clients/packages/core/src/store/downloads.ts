@@ -11,6 +11,25 @@
 //   ネイティブカタログが libraryScope に使う。旧データは serverId 無し＝legacy 扱い）。
 // - index.json / playlists.json を書き出した後は persist リスナーへ通知する。core は
 //   ネイティブモジュールを import しないので、同期の配線はアプリ側が setDownloadsPersistListener で行う。
+//
+// 複数サーバー（#92）:
+// - trackId / playlistId はサーバーごとの番号なので、メモリ上の entries / playlists は
+//   アクティブサーバーの分だけを見せる（スコープ）。他サーバーの分はモジュール内に退避し、
+//   永続化時に合算して書く（index.json / playlists.json の場所と形式は Android Auto ネイティブが
+//   読むので変えない。全サーバー分が入る）。
+// - 新規 DL は downloads/<serverId>/<trackId>.<ext> に保存する（別サーバーの同じ trackId と衝突させない）。
+//   旧データは downloads/<trackId>.<ext> のまま。削除・再生は常に記録した localUri を使う。
+// - serverId を持たない旧データ（#92 以前の記録。移行時刻より前に作られたもの）は、移行元サーバー
+//   （useConnection.legacyServerId。無ければ最初に serverId が分かったサーバー）に採用して serverId を書き込む
+//   （ネイティブの D11 / adoptedScope と同じ考え方）。serverId を返さない旧サーバー（合成 id で登録）からの
+//   新規 DL はその合成 id で記録し、本物の serverId が分かったら付け替える（onServerIdRemap）。
+// - アクティブが一度も決まっていない間（起動直後・単一サーバーのテスト等）は全件を見せる。
+//   切断（アクティブ無し）では直前のサーバー（getDataOwnerId。再起動後も lastServerId から復元される）の
+//   分を見せる。登録から消えたサーバーならスコープを変えない。
+// - 一括 DL（downloadMany / アルバム / プレイリスト / pin 同期 / 再試行）は開始時のサーバーとスコープ世代を
+//   覚え、曲ごとに確かめて変わったら止める（前のサーバーの trackId を新しいサーバーから取らない）。
+// - サーバーを登録から削除したら、そのサーバーのダウンロードも消す（onServerRemoved）。他サーバーの分の
+//   件数・容量は otherServers に出し、clearOtherServers で消せる（見えないまま容量を使い続けない）。
 
 import { Directory, File, Paths } from "expo-file-system";
 import { create } from "zustand";
@@ -19,7 +38,15 @@ import type { ApiClient } from "../lib/api/client";
 import { describeApiError } from "../lib/api/errors";
 import { filterAlbumTracks } from "../lib/album";
 import type { DownloadedPlaylist, DownloadEntry, DownloadQuality, Track } from "../lib/types";
-import { useConnection } from "./connection";
+import { isSyntheticServerId } from "../lib/servers";
+import {
+  type ConnectionState,
+  getDataOwnerId,
+  getLegacyCutoff,
+  onServerIdRemap,
+  onServerRemoved,
+  useConnection,
+} from "./connection";
 import { useSettings } from "./settings";
 
 /** ダウンロード保存先ディレクトリ（document/downloads）。 */
@@ -30,6 +57,17 @@ function downloadsDir(): Directory {
 /** 保存先ディレクトリを保証する（無ければ作る）。 */
 function ensureDir(): Directory {
   const dir = downloadsDir();
+  try {
+    if (!dir.exists) dir.create();
+  } catch {
+    // 既存/権限などは無視（後続の fs 操作側で再度ハンドリング）。
+  }
+  return dir;
+}
+
+/** サーバーごとの保存先（document/downloads/<serverId>）を保証して返す。 */
+function ensureServerDir(serverId: string): Directory {
+  const dir = new Directory(downloadsDir(), serverId);
   try {
     if (!dir.exists) dir.create();
   } catch {
@@ -105,9 +143,23 @@ export interface DownloadFailure {
   track: Track | null;
 }
 
+/** 今見えていない（他サーバーの）ダウンロードの件数と容量。 */
+export interface OtherServersUsage {
+  count: number;
+  bytes: number;
+  /** 今見えていない保存済みプレイリストの数（曲が無くても消せるように数える）。 */
+  playlists: number;
+}
+
 export interface DownloadsState {
   /** trackId → ダウンロード済みエントリ。 */
   entries: Record<number, DownloadEntry>;
+  /** 今見えていない（他サーバー・削除済みサーバーの）ダウンロード。容量を見えなくしないため。 */
+  otherServers: OtherServersUsage;
+  /** 他サーバーの分（今見えていないダウンロードとプレイリスト）をファイルごと消す。 */
+  clearOtherServers: () => Promise<void>;
+  /** あるサーバーのダウンロードの合計 bytes（見えているか問わず。削除の確認表示用）。 */
+  serverBytes: (serverId: string) => number;
   /** trackId → ダウンロード進行中フラグ。 */
   downloading: Record<number, boolean>;
   /** trackId → 直近のダウンロード失敗（成功・削除・clearFailures で消える）。 */
@@ -177,6 +229,119 @@ export interface DownloadsState {
   count: () => number;
 }
 
+// ---------------------------------------------------------------------------
+// サーバースコープ
+// ---------------------------------------------------------------------------
+
+/**
+ * 今見せているスコープ。
+ * - all: アクティブ未確定（全件。trackId が重なったら先に読んだ方を見せ、残りは退避）。
+ * - server: そのサーバーの分。合成 id（serverId を返さない旧サーバー）はその合成 id の記録に加え、
+ *   serverId 無しの記録と、どの登録サーバーにも属さない serverId の記録を見せる（移行直後でまだ
+ *   serverId が分からない間もそのサーバーのダウンロードをオフラインで聴けるように）。
+ */
+type DownloadScope =
+  | { kind: "all" }
+  | { kind: "server"; id: string; synthetic: boolean; registered: Set<string> };
+
+let scope: DownloadScope = { kind: "all" };
+/** スコープ外（他サーバー）のエントリ / プレイリスト。永続化時に合算する。 */
+let hiddenEntries: DownloadEntry[] = [];
+let hiddenPlaylists: DownloadedPlaylist[] = [];
+/** スコープが変わるたびに増える世代（進行中の DL・同期の結果を古いスコープに混ぜない）。 */
+let scopeGen = 0;
+/**
+ * サーバー id ごとの削除回数。DL の開始時と終了時で違えば、その間に登録から削除された
+ * （削除後に同じ id がまた登録されていても）ので、終わった DL を記録せずファイルも消す。
+ */
+const removalEpochs = new Map<string, number>();
+
+/** 書き込み中の DL の保存先（uri → 件数）。古い DL の後始末で、まだ書いている新しい DL のファイルを消さない。 */
+const inflightDests = new Map<string, number>();
+
+function removalEpoch(serverId: string | undefined): number {
+  return serverId == null ? 0 : (removalEpochs.get(serverId) ?? 0);
+}
+
+function inScope(serverId: string | undefined, sc: DownloadScope): boolean {
+  if (sc.kind === "all") return true;
+  if (serverId === sc.id) return true;
+  if (!sc.synthetic) return false;
+  return serverId == null || !sc.registered.has(serverId);
+}
+
+/** 退避分（他サーバー）の件数・容量。 */
+function hiddenUsage(): OtherServersUsage {
+  return {
+    count: hiddenEntries.length,
+    bytes: hiddenEntries.reduce((sum, e) => sum + (e.bytes || 0), 0),
+    playlists: hiddenPlaylists.length,
+  };
+}
+
+/** 一括 DL の開始時に覚えるサーバーとスコープ世代。 */
+interface BatchGuard {
+  serverId: string | undefined;
+  gen: number;
+}
+
+function batchGuard(): BatchGuard {
+  return { serverId: currentServerId(), gen: scopeGen };
+}
+
+/** 一括 DL を続けてよいか（開始時からサーバーもスコープも変わっていない）。 */
+function batchAlive(g: BatchGuard): boolean {
+  return g.gen === scopeGen && g.serverId === currentServerId();
+}
+
+/** 全件を見せる分と退避する分に分ける（同じ番号が重なったら先勝ち）。 */
+function partition<T extends { serverId?: string }>(
+  all: T[],
+  keyOf: (x: T) => number,
+  sc: DownloadScope,
+): { visible: Record<number, T>; hidden: T[] } {
+  const visible: Record<number, T> = {};
+  const hidden: T[] = [];
+  for (const x of all) {
+    const k = keyOf(x);
+    if (inScope(x.serverId, sc) && visible[k] == null) visible[k] = x;
+    else hidden.push(x);
+  }
+  return { visible, hidden };
+}
+
+/**
+ * 接続ストアの状態から見せるべきスコープを決める。アクティブ無し（切断中）は直前のサーバー
+ * （データの持ち主。再起動後も lastServerId から復元される）。それも登録に無ければ null＝変えない。
+ */
+function scopeFromConnection(s: Pick<ConnectionState, "activeServerId" | "servers">): DownloadScope | null {
+  let id = s.activeServerId;
+  if (!id) {
+    const owner = getDataOwnerId();
+    id = owner && s.servers[owner] ? owner : null;
+  }
+  if (!id) return null;
+  // 合成 id のスコープで隠す「登録済みの別サーバー」（合成 id の別の旧サーバーも含む）。
+  const registered = new Set(Object.keys(s.servers));
+  return { kind: "server", id, synthetic: isSyntheticServerId(id), registered };
+}
+
+function sameScope(a: DownloadScope, b: DownloadScope): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "all" || b.kind === "all") return true;
+  if (a.id !== b.id) return false;
+  if (!a.synthetic) return true;
+  return a.registered.size === b.registered.size && [...a.registered].every((k) => b.registered.has(k));
+}
+
+/** テスト用: スコープと退避分を初期化する（全件表示に戻す）。 */
+export function resetDownloadsScope(): void {
+  scope = { kind: "all" };
+  hiddenEntries = [];
+  hiddenPlaylists = [];
+  scopeGen++;
+}
+
 /** index.json / playlists.json の書き出し成功後に呼ぶリスナー（アプリ側が登録）。 */
 let persistListener: (() => void) | null = null;
 
@@ -203,7 +368,7 @@ function persist(entries: Record<number, DownloadEntry>): void {
     ensureDir();
     const f = indexFile();
     if (!f.exists) f.create();
-    f.write(JSON.stringify(Object.values(entries)));
+    f.write(JSON.stringify([...Object.values(entries), ...hiddenEntries]));
   } catch {
     // 永続化失敗はメモリ上の状態で継続。
     return;
@@ -217,7 +382,7 @@ function persistPlaylists(playlists: Record<number, DownloadedPlaylist>): void {
     ensureDir();
     const f = playlistsFile();
     if (!f.exists) f.create();
-    f.write(JSON.stringify(Object.values(playlists)));
+    f.write(JSON.stringify([...Object.values(playlists), ...hiddenPlaylists]));
   } catch {
     // 永続化失敗はメモリ上の状態で継続。
     return;
@@ -225,25 +390,40 @@ function persistPlaylists(playlists: Record<number, DownloadedPlaylist>): void {
   notifyPersisted();
 }
 
-/** 接続中サーバーの serverId（不明なら undefined＝JSON にキーを出さない）。 */
+/**
+ * 新規ダウンロードを記録するサーバー id。health の serverId、無ければ登録 id（serverId を返さない
+ * 旧サーバーの合成 id）。どちらも無ければ undefined（JSON にキーを出さない）。
+ */
 function currentServerId(): string | undefined {
-  return useConnection.getState().serverId ?? undefined;
+  const s = useConnection.getState();
+  return s.serverId ?? s.activeServerId ?? undefined;
 }
 
 /**
  * 音源とアルバムアートを取得し、記録用のエントリを作る（state/永続化には触れない）。
  * downloadTrack と redownloadTrack の共通部分。失敗は例外。
+ * 保存先は「書き込み中」として数えたまま返す。呼び出し側は記録または破棄と同じ同期処理の中で
+ * release() する（アート取得〜記録の間に、古い DL の後始末が同じパスのファイルを消さないように）。
  */
 async function fetchTrackFiles(
   client: ApiClient,
   track: Track,
   quality: DownloadQuality,
-): Promise<DownloadEntry> {
+  serverId: string | undefined,
+): Promise<{ entry: DownloadEntry; release: () => void }> {
   ensureDir();
   const url = client.downloadUrl(track.trackId, quality);
   const ext = extFor(track, quality);
-  const dest = new File(downloadsDir(), `${track.trackId}.${ext}`);
-  const f = await File.downloadFileAsync(url, dest, { idempotent: true });
+  // serverId が分かるサーバーはサブディレクトリへ（別サーバーの同じ trackId と衝突させない）。
+  const dest = new File(serverId ? ensureServerDir(serverId) : downloadsDir(), `${track.trackId}.${ext}`);
+  const release = holdDest(dest.uri);
+  let f: File;
+  try {
+    f = await File.downloadFileAsync(url, dest, { idempotent: true });
+  } catch (e) {
+    release();
+    throw e;
+  }
 
   // アルバムアートをサムネとして保存（失敗しても音源DLは成功扱い）。
   let artworkUri: string | null = null;
@@ -274,9 +454,21 @@ async function fetchTrackFiles(
     createdAt: Date.now(),
     artworkUri,
   };
-  const serverId = currentServerId();
   if (serverId) entry.serverId = serverId;
-  return entry;
+  return { entry, release };
+}
+
+/** 保存先を「書き込み中」として数える。戻り値で外す（何度呼んでも 1 回だけ外す）。 */
+function holdDest(uri: string): () => void {
+  inflightDests.set(uri, (inflightDests.get(uri) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const n = (inflightDests.get(uri) ?? 1) - 1;
+    if (n > 0) inflightDests.set(uri, n);
+    else inflightDests.delete(uri);
+  };
 }
 
 /**
@@ -288,8 +480,22 @@ function referencedTrackIds(playlists: Record<number, DownloadedPlaylist>): Set<
   return new Set(Object.values(playlists).flatMap((p) => p.trackIds));
 }
 
+/**
+ * 曲を順にダウンロードする（既にあるものはスキップ）。開始時のサーバー・スコープから変わったら止める
+ * （切替後に前のサーバーの trackId を新しいサーバーから取らない）。
+ */
+async function downloadBatch(tracks: Track[], g: BatchGuard): Promise<void> {
+  for (const t of tracks) {
+    if (!batchAlive(g)) return;
+    if (useDownloads.getState().isDownloaded(t.trackId)) continue;
+    await useDownloads.getState().downloadTrack(t);
+  }
+}
+
 /** syncPinnedPlaylists の再入防止用 in-flight Promise（モジュールスコープ、zustand state ではない）。 */
 let syncInFlight: Promise<void> | null = null;
+/** syncInFlight を始めたときのスコープ世代（スコープが変わったら新しく同期し直す）。 */
+let syncInFlightGen = -1;
 
 /** 失敗を記録する set 用のパッチを作る。 */
 function failurePatch(
@@ -304,6 +510,7 @@ function failurePatch(
 
 export const useDownloads = create<DownloadsState>((set, get) => ({
   entries: {},
+  otherServers: { count: 0, bytes: 0, playlists: 0 },
   downloading: {},
   failed: {},
   lastFailure: null,
@@ -323,13 +530,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   },
 
   retryFailed: async () => {
+    const g = batchGuard();
     const tracks = Object.values(get().failed)
       .map((f) => f.track)
       .filter((t): t is Track => t != null);
-    for (const t of tracks) {
-      if (get().isDownloaded(t.trackId)) continue;
-      await get().downloadTrack(t);
-    }
+    await downloadBatch(tracks, g);
   },
 
   hydrate: async () => {
@@ -340,11 +545,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
         if (text) {
           const parsed = JSON.parse(text) as DownloadEntry[];
           if (Array.isArray(parsed)) {
-            const entries: Record<number, DownloadEntry> = {};
-            for (const e of parsed) {
-              if (e && typeof e.trackId === "number") entries[e.trackId] = e;
-            }
-            set({ entries });
+            const all = parsed.filter((e) => e && typeof e.trackId === "number");
+            // 全サーバー分が入っている。今のスコープの分だけ見せ、残りは退避する。
+            const { visible, hidden } = partition(all, (e) => e.trackId, scope);
+            hiddenEntries = hidden;
+            set({ entries: visible, otherServers: hiddenUsage() });
           }
         }
       }
@@ -358,16 +563,17 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
         const ptext = await pf.text();
         const pparsed = ptext ? (JSON.parse(ptext) as DownloadedPlaylist[]) : [];
         if (Array.isArray(pparsed)) {
-          const playlists: Record<number, DownloadedPlaylist> = {};
-          for (const p of pparsed) {
-            if (p && typeof p.playlistId === "number") playlists[p.playlistId] = p;
-          }
-          set({ playlists });
+          const all = pparsed.filter((p) => p && typeof p.playlistId === "number");
+          const { visible, hidden } = partition(all, (p) => p.playlistId, scope);
+          hiddenPlaylists = hidden;
+          set({ playlists: visible });
         }
       }
     } catch {
       // playlists.json 不在・破損は空のまま。
     }
+    // 接続ストアが先に復元済みならスコープ・旧データの採用を合わせる。
+    applyConnectionScope(useConnection.getState());
   },
 
   isDownloaded: (trackId) => get().entries[trackId] != null,
@@ -392,18 +598,31 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     }
     const quality = qualityOverride ?? useSettings.getState().downloadQuality;
 
+    // 開始時のサーバーで記録する（DL 中にサーバーが切り替わっても別サーバーの番号として混ぜない）。
+    const serverId = currentServerId();
+    const gen = scopeGen;
+    const epoch = removalEpoch(serverId);
     set((s) => {
       const failed = { ...s.failed };
       delete failed[track.trackId];
       return { downloading: { ...s.downloading, [track.trackId]: true }, failed };
     });
     try {
-      const entry = await fetchTrackFiles(client, track, quality);
+      const { entry, release } = await fetchTrackFiles(client, track, quality, serverId);
       set((s) => {
-        const entries = { ...s.entries, [track.trackId]: entry };
-        persist(entries);
+        // 記録・破棄と同じ同期処理の中で外す（この間に他の DL の後始末が割り込まない）。
+        release();
         const downloading = { ...s.downloading };
         delete downloading[track.trackId];
+        if (discardIfServerRemoved(entry, epoch, s.entries)) return { downloading };
+        if (gen !== scopeGen && !inScope(entry.serverId, scope)) {
+          // 切替後に終わった別サーバーの DL は退避側へ（記録は残す）。
+          hiddenEntries = [...hiddenEntries.filter((e) => !sameTrack(e, entry)), entry];
+          persist(s.entries);
+          return { downloading, otherServers: hiddenUsage() };
+        }
+        const entries = { ...s.entries, [track.trackId]: entry };
+        persist(entries);
         return { entries, downloading };
       });
     } catch (e) {
@@ -437,8 +656,22 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     if (!client) return false;
 
     set((s) => ({ downloading: { ...s.downloading, [trackId]: true } }));
+    const gen = scopeGen;
     try {
-      const entry = await fetchTrackFiles(client, old.track, quality);
+      // 取り直しは元の記録と同じサーバーから行う（serverId が無い旧データは接続中のサーバーで記録する）。
+      const serverId = old.serverId ?? currentServerId();
+      const epoch = removalEpoch(serverId);
+      if (old.serverId && old.serverId !== currentServerId()) throw new Error("server changed");
+      const { entry, release } = await fetchTrackFiles(client, old.track, quality, serverId);
+      // 以降の破棄・記録は await を挟まない同期処理なので、ここで外しても割り込まれない。
+      release();
+      if (discardIfServerRemoved(entry, epoch, get().entries)) throw new Error("server removed");
+      if (gen !== scopeGen) {
+        // 切替後も旧記録は退避側に残る。別のパスに書いた新ファイルはどこからも参照されないので消す
+        // （同じパスなら旧記録が指しているので残す）。
+        if (entry.localUri !== old.localUri) deleteUnreferenced(entry, get().entries);
+        throw new Error("server changed");
+      }
       // 新ファイルの保存に成功してから旧ファイルを消す（同じパスなら上書き済みなので残す）。
       if (old.localUri !== entry.localUri) {
         try {
@@ -467,14 +700,10 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     }
   },
 
-  downloadMany: async (tracks) => {
-    for (const t of tracks) {
-      if (get().isDownloaded(t.trackId)) continue;
-      await get().downloadTrack(t);
-    }
-  },
+  downloadMany: (tracks) => downloadBatch(tracks, batchGuard()),
 
   downloadAlbum: async (albumName, albumArtist) => {
+    const g = batchGuard();
     const client = useConnection.getState().client;
     const fail = (message: string) =>
       set((s) =>
@@ -496,10 +725,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       fail(describeApiError(e, { action: "アルバムの取得" }));
       return;
     }
-    await get().downloadMany(tracks);
+    await downloadBatch(tracks, g);
   },
 
   downloadPlaylist: async (playlistId, name, tracks, pinned = false) => {
+    const g = batchGuard();
     // 先にコレクションを記録（DL途中でも一覧に出るように）。
     set((s) => {
       const current = s.playlists[playlistId];
@@ -518,7 +748,7 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       persistPlaylists(playlists);
       return { playlists };
     });
-    await get().downloadMany(tracks);
+    await downloadBatch(tracks, g);
   },
 
   removeDownloadedPlaylist: async (playlistId) => {
@@ -547,8 +777,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     // 2 本目以降は新規に走らせず、進行中の Promise をそのまま返す。進行中の run が
     // 完了した時点で get().playlists は最新化されているため、後から来た呼び出し側も
     // その Promise を await すれば整合した状態を得られる。
-    if (syncInFlight) return syncInFlight;
+    // サーバーが切り替わった後の呼び出しは、前のサーバーの同期に相乗りさせない。
+    if (syncInFlight && syncInFlightGen === scopeGen) return syncInFlight;
 
+    const gen = scopeGen;
+    const g = batchGuard();
     const run = async () => {
       const pinned = Object.values(get().playlists).filter((p) => p.pinned === true);
       if (pinned.length === 0) return;
@@ -566,6 +799,8 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
         }),
       );
 
+      // 取得中にサーバーが切り替わったら、前のサーバーのメンバーを今のプレイリストに混ぜない。
+      if (gen !== scopeGen) return;
       const removedCandidates = new Set<number>();
       const nextPlaylists = { ...get().playlists };
       const successful: Track[][] = [];
@@ -586,7 +821,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       set({ playlists: nextPlaylists });
 
       // 新規メンバーだけ downloadTrack 内の既存判定を抜けて、記憶済みの設定音質で保存される。
-      for (const tracks of successful) await get().downloadMany(tracks);
+      for (const tracks of successful) {
+        if (!batchAlive(g)) return;
+        await downloadBatch(tracks, g);
+      }
+      if (!batchAlive(g)) return;
 
       const referenced = referencedTrackIds(get().playlists);
       for (const trackId of removedCandidates) {
@@ -594,10 +833,12 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       }
     };
 
-    syncInFlight = run().finally(() => {
-      syncInFlight = null;
+    const p = run().finally(() => {
+      if (syncInFlight === p) syncInFlight = null;
     });
-    return syncInFlight;
+    syncInFlight = p;
+    syncInFlightGen = gen;
+    return p;
   },
 
   removeDownload: async (trackId) => {
@@ -618,15 +859,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   },
 
   clearAll: async () => {
-    const { entries } = get();
-    for (const e of Object.values(entries)) {
-      try {
-        const f = new File(e.localUri);
-        if (f.exists) f.delete();
-      } catch {
-        // 個別失敗は無視して続行。
-      }
-    }
+    // 端末内の全削除（他サーバーの分も含む。アートは全サーバー共有のディレクトリごと消すため）。
+    const all = [...Object.values(get().entries), ...hiddenEntries];
+    hiddenEntries = [];
+    hiddenPlaylists = [];
+    deleteFiles(all);
     // art ディレクトリごと削除（アルバム共有のためまとめて消す）。
     try {
       const dir = artDir();
@@ -637,7 +874,26 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
     const empty: Record<number, DownloadEntry> = {};
     persist(empty);
     persistPlaylists({});
-    set({ entries: empty, playlists: {}, failed: {}, lastFailure: null });
+    set({ entries: empty, playlists: {}, failed: {}, lastFailure: null, otherServers: hiddenUsage() });
+  },
+
+  clearOtherServers: async () => {
+    const removed = hiddenEntries;
+    if (removed.length === 0 && hiddenPlaylists.length === 0) return;
+    hiddenEntries = [];
+    hiddenPlaylists = [];
+    deleteFiles(removed);
+    // アートはアルバム単位で全サーバー共有なので残す。
+    persist(get().entries);
+    persistPlaylists(get().playlists);
+    set({ otherServers: hiddenUsage() });
+  },
+
+  serverBytes: (serverId) => {
+    const legacyOwner = useConnection.getState().legacyServerId === serverId;
+    return [...Object.values(get().entries), ...hiddenEntries]
+      .filter((e) => ownedBy(e, serverId, legacyOwner))
+      .reduce((sum, e) => sum + (e.bytes || 0), 0);
   },
 
   totalBytes: () =>
@@ -652,3 +908,189 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   },
   count: () => Object.keys(get().entries).length,
 }));
+
+/**
+ * 取得し終えた記録のサーバーが、DL 中（開始時の削除回数 epoch から後）に登録から削除されていたら
+ * 新しいファイルを消して true（呼び出し側は記録しない）。downloadTrack / redownloadTrack 共通。
+ */
+function discardIfServerRemoved(
+  entry: DownloadEntry,
+  epoch: number,
+  entries: Record<number, DownloadEntry>,
+): boolean {
+  if (entry.serverId == null || removalEpoch(entry.serverId) === epoch) return false;
+  deleteUnreferenced(entry, entries);
+  return true;
+}
+
+/**
+ * 記録しない DL のファイルを消す。ただし同じパスを今の記録（見えている分・退避分）や書き込み中の DL が
+ * 指していれば消さない（削除→再登録後に同じ曲を DL し直した新しい記録のファイルを、古い DL が消さない）。
+ */
+function deleteUnreferenced(entry: DownloadEntry, entries: Record<number, DownloadEntry>): void {
+  const uri = entry.localUri;
+  if ((inflightDests.get(uri) ?? 0) > 0) return;
+  if (Object.values(entries).some((e) => e.localUri === uri)) return;
+  if (hiddenEntries.some((e) => e.localUri === uri)) return;
+  deleteFiles([entry]);
+}
+
+/** 音源ファイルを消す（個別の失敗は無視）。 */
+function deleteFiles(entries: readonly DownloadEntry[]): void {
+  for (const e of entries) {
+    try {
+      const f = new File(e.localUri);
+      if (f.exists) f.delete();
+    } catch {
+      // 個別失敗は無視して続行。
+    }
+  }
+}
+
+/**
+ * そのサーバーの記録か。serverId 無しの記録は、移行元サーバーなら #92 以前の旧データ
+ * （移行時刻より前のもの。採用と同じ判定）だけを持ち主とみなす。
+ */
+function ownedBy(
+  x: { serverId?: string; createdAt: number },
+  serverId: string,
+  legacyOwner: boolean,
+): boolean {
+  return x.serverId === serverId || (legacyOwner && isLegacyRecord(x, getLegacyCutoff()));
+}
+
+/** 同じ記録か（同じサーバーの同じ trackId）。 */
+function sameTrack(a: DownloadEntry, b: DownloadEntry): boolean {
+  return a.trackId === b.trackId && a.serverId === b.serverId;
+}
+
+/**
+ * serverId を持たない記録のうち、#92 以前の旧データか（移行時刻より前に作られたもの）。
+ * 移行時刻が分からない（記録前の登録情報）ときは従来どおり全部を旧データとみなす。
+ */
+function isLegacyRecord(x: { serverId?: string; createdAt: number }, cutoff: number | null): boolean {
+  return x.serverId == null && (cutoff == null || x.createdAt < cutoff);
+}
+
+/**
+ * serverId を持たない旧データを採用させてよいサーバーか。
+ * 移行元（legacyServerId）が分かっていればそこだけ、無ければ最初に serverId が分かったサーバー。
+ */
+function legacyAdopter(s: Pick<ConnectionState, "activeServerId" | "legacyServerId">): string | null {
+  const id = s.activeServerId;
+  if (!id || isSyntheticServerId(id)) return null;
+  if (s.legacyServerId != null && s.legacyServerId !== id) return null;
+  return id;
+}
+
+/**
+ * 接続ストアのアクティブサーバーに合わせてスコープを切り替え、旧データを採用する。
+ * hydrate の最後と、接続ストアの変化（アクティブの切替・合成 id の付け替え）で呼ぶ。
+ */
+function applyConnectionScope(s: Pick<ConnectionState, "activeServerId" | "servers" | "legacyServerId">): void {
+  const st = useDownloads.getState();
+  let entries = [...Object.values(st.entries), ...hiddenEntries];
+  let playlists = [...Object.values(st.playlists), ...hiddenPlaylists];
+
+  // 旧データ（serverId 無し）の採用。書き込んだ serverId は永続化され、以後は普通のスコープ判定になる。
+  const adopter = legacyAdopter(s);
+  let adopted = false;
+  if (adopter) {
+    const cutoff = getLegacyCutoff();
+    if (entries.some((e) => isLegacyRecord(e, cutoff))) {
+      entries = entries.map((e) => (isLegacyRecord(e, cutoff) ? { ...e, serverId: adopter } : e));
+      adopted = true;
+    }
+    if (playlists.some((p) => isLegacyRecord(p, cutoff))) {
+      playlists = playlists.map((p) => (isLegacyRecord(p, cutoff) ? { ...p, serverId: adopter } : p));
+      adopted = true;
+    }
+  }
+
+  const next = scopeFromConnection(s);
+  const changed = next != null && !sameScope(scope, next);
+  if (!changed && !adopted) return;
+  if (changed) {
+    scope = next;
+    scopeGen++;
+  }
+  repartition(entries, playlists, adopted, changed);
+}
+
+/**
+ * 全記録を今のスコープで見せる分と退避分に分け直す。save なら永続化する。
+ * resetProgress なら失敗記録・進行中表示も消す（trackId で持つので、別サーバーの番号を残さない）。
+ */
+function repartition(
+  entries: DownloadEntry[],
+  playlists: DownloadedPlaylist[],
+  save: boolean,
+  resetProgress: boolean,
+): void {
+  const e = partition(entries, (x) => x.trackId, scope);
+  const p = partition(playlists, (x) => x.playlistId, scope);
+  hiddenEntries = e.hidden;
+  hiddenPlaylists = p.hidden;
+  useDownloads.setState({
+    entries: e.visible,
+    playlists: p.visible,
+    otherServers: hiddenUsage(),
+    ...(resetProgress ? { failed: {}, lastFailure: null, downloading: {} } : {}),
+  });
+  if (save) {
+    persist(e.visible);
+    persistPlaylists(p.visible);
+  }
+}
+
+/** 全記録（見えている分と退避分）。 */
+function allRecords(): { entries: DownloadEntry[]; playlists: DownloadedPlaylist[] } {
+  const st = useDownloads.getState();
+  return {
+    entries: [...Object.values(st.entries), ...hiddenEntries],
+    playlists: [...Object.values(st.playlists), ...hiddenPlaylists],
+  };
+}
+
+// 合成 id → 本物の serverId の付け替え（同じサーバー）。合成 id で記録したダウンロードを追従させる。
+onServerIdRemap((from, to) => {
+  const { entries, playlists } = allRecords();
+  if (!entries.some((e) => e.serverId === from) && !playlists.some((p) => p.serverId === from)) return;
+  repartition(
+    entries.map((e) => (e.serverId === from ? { ...e, serverId: to } : e)),
+    playlists.map((p) => (p.serverId === from ? { ...p, serverId: to } : p)),
+    true,
+    false,
+  );
+});
+
+// サーバーを登録から削除したら、そのサーバーのダウンロードも消す（見えないまま容量を使い続けない）。
+onServerRemoved((id, legacyOwner) => {
+  // 進行中の DL・同期を止め、終わったものも記録させない。
+  removalEpochs.set(id, removalEpoch(id) + 1);
+  // 見せているサーバーなら、そのサーバーの一括 DL・同期も止める（他サーバーの削除では止めない）。
+  if (scope.kind === "server" && scope.id === id) scopeGen++;
+  const { entries, playlists } = allRecords();
+  const removed = entries.filter((e) => ownedBy(e, id, legacyOwner));
+  const removedPlaylists = playlists.filter((p) => ownedBy(p, id, legacyOwner));
+  if (removed.length === 0 && removedPlaylists.length === 0) return;
+  deleteFiles(removed);
+  repartition(
+    entries.filter((e) => !ownedBy(e, id, legacyOwner)),
+    playlists.filter((p) => !ownedBy(p, id, legacyOwner)),
+    true,
+    false,
+  );
+});
+
+// アクティブサーバーの切替（と合成 id → serverId の付け替え）に追従する。
+useConnection.subscribe((s, prev) => {
+  if (
+    s.activeServerId === prev.activeServerId &&
+    s.servers === prev.servers &&
+    s.legacyServerId === prev.legacyServerId
+  ) {
+    return;
+  }
+  applyConnectionScope(s);
+});

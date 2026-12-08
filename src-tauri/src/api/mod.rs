@@ -633,6 +633,23 @@ pub(crate) async fn pair_poll(
     }
 }
 
+/// 認証に失敗した LAN リクエストへの 401。どのサーバーが断ったかを `X-Crateforge-Server-Id` で返す
+/// (クライアントが「アドレスが別の Crateforge に変わった」= 別サーバーの 401 と、自分のトークンの失効を
+/// 区別するため。serverId は mDNS の TXT で LAN に既に出している値なので、新たに明かす情報ではない)。
+fn unauthorized_response(state: &ApiState) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut resp = axum::http::StatusCode::UNAUTHORIZED.into_response();
+    if let Some(id) = crate::server_identity::cached_server_id(state.app_data_dir()) {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&id) {
+            resp.headers_mut().insert(SERVER_ID_HEADER, v);
+        }
+    }
+    resp
+}
+
+/// 401 応答に載せる serverId のヘッダ名。
+pub(crate) const SERVER_ID_HEADER: &str = "x-crateforge-server-id";
+
 /// LAN からのリクエストを認証するミドルウェア。
 /// - ループバック (127.x, ::1) は無条件通過。
 /// - public パス (PWA 資産) はトークン不要で通過。
@@ -720,7 +737,7 @@ async fn auth_guard(
     let role = provided.as_deref().and_then(|t| state.tokens.role_for(t));
 
     if role.is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return unauthorized_response(&state);
     }
 
     // LAN からの書き込みは原則 /api/remote/* と GET のみ許可する。
@@ -1099,6 +1116,21 @@ pub fn read_server_port(app_data_dir: &std::path::Path) -> Option<u16> {
 }
 
 impl ServerControl {
+    /// 広告中なら、新しいサーバー名で mDNS 広告を張り直す (LAN 無効 / 広告なしなら何もしない)。
+    /// 古い広告を先に取り下げてから登録する。失敗は warn ログのみ (非致命)。
+    pub fn readvertise(&mut self, identity: &crate::mdns::AdvertIdentity) {
+        if self.mdns.take().is_none() {
+            return;
+        }
+        match crate::mdns::MdnsAdvertiser::start(self.addr.port(), identity) {
+            Ok(adv) => self.mdns = Some(adv),
+            Err(e) => crate::logging::write_line(
+                "warn",
+                &format!("mDNS re-advertise failed (non-fatal): {e}"),
+            ),
+        }
+    }
+
     /// グレースフル停止を要求し、serve タスクの終了を待ってから戻る。
     /// これにより `stop()` から戻った時点でリスナー (ポート) が解放済みになり、
     /// 直後の `start()` が "address in use" で race しなくなる。
@@ -1179,6 +1211,12 @@ pub fn start(
         ),
     }
 
+    // mDNS TXT 用の識別情報 (LAN 公開時のみ)。DB が読めなければ広告しない。
+    let advert_identity = if lan {
+        crate::mdns::AdvertIdentity::load(&app_data_dir)
+    } else {
+        None
+    };
     // 管理用シークレット (`/api/admin/*` と `crateforge pair` 用) が無ければ作る (#88)。
     // 失敗しても API サーバー自体は動かす (管理 API がすべて 401 になるだけ)。
     if let Err(e) = admin::ensure_admin_token(&app_data_dir) {
@@ -1215,12 +1253,21 @@ pub fn start(
     // サーバー稼働は止めない (warn ログのみ)。実 bind ポート (local.port()) を
     // 広告するので、フォールバックでポートがズレても正しい値が伝わる。
     let mdns = if lan {
-        match crate::mdns::MdnsAdvertiser::start(local.port()) {
-            Ok(adv) => Some(adv),
-            Err(e) => {
+        match advert_identity {
+            Some(identity) => match crate::mdns::MdnsAdvertiser::start(local.port(), &identity) {
+                Ok(adv) => Some(adv),
+                Err(e) => {
+                    crate::logging::write_line(
+                        "warn",
+                        &format!("mDNS advertise failed (non-fatal): {e}"),
+                    );
+                    None
+                }
+            },
+            None => {
                 crate::logging::write_line(
                     "warn",
-                    &format!("mDNS advertise failed (non-fatal): {e}"),
+                    "mDNS advertise skipped (server identity unavailable)",
                 );
                 None
             }
@@ -1565,7 +1612,8 @@ mod tests {
         let (dir, app) = setup();
         let (status, body) = req(app.clone(), "GET", "/api/health", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["name"], "crateforge");
+        // 未設定時の既定名はホスト名 (mDNS のインスタンス名と同じ)。
+        assert_eq!(body["name"], crate::server_identity::default_server_name());
         assert_eq!(body["trackCount"], 5);
         assert!(body["version"].is_string());
         let server_id = body["serverId"].as_str().unwrap();
@@ -1581,8 +1629,17 @@ mod tests {
             .unwrap()
             .set_state("server_name", "Studio Master")
             .unwrap();
-        let (_, named) = req(app, "GET", "/api/health", None).await;
+        let (_, named) = req(app.clone(), "GET", "/api/health", None).await;
         assert_eq!(named["name"], "Studio Master");
+
+        // 空文字にクリアすると既定名 (ホスト名) に戻る。
+        crate::server_identity::save_server_name(
+            &crate::db::Database::open(dir.path()).unwrap(),
+            "  ",
+        )
+        .unwrap();
+        let (_, cleared) = req(app, "GET", "/api/health", None).await;
+        assert_eq!(cleared["name"], crate::server_identity::default_server_name());
     }
 
     // ===== ケース 2: 全件 / limit / offset =====
@@ -4149,6 +4206,12 @@ mod tests {
         );
         let resp = app.clone().oneshot(bad).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        // 401 には断ったサーバーの serverId を載せる（health と同じ値）。
+        let expected_id = crate::server_identity::ensure_server_id(&db).unwrap();
+        assert_eq!(
+            resp.headers().get(SERVER_ID_HEADER).and_then(|v| v.to_str().ok()),
+            Some(expected_id.as_str())
+        );
 
         // 4. 読み取り専用 lookup POST は、有効トークン付き LAN から許可する。
         let lookup = with_lan(
