@@ -26,6 +26,11 @@ export async function downloadAndRunUpdate(url: string): Promise<string> {
   return invoke("download_and_run_update", { url });
 }
 
+/// アプリを完全に終了する (API サーバーを止めてから)。トレイ常駐でもプロセスを残さない。
+export async function quitApp(): Promise<void> {
+  return invoke("quit_app");
+}
+
 export async function updateSmtc(
   title: string,
   artist: string,

@@ -1,4 +1,7 @@
 //! サーバー常駐モード (`crateforge --server`) のヘッドレス実行 (#88 P1a)。
+//! 表示のある環境のデスクトップビルドでは `--server` はトレイ常駐 (`desktop_mode`) になり、
+//! ここは `--headless` か表示の無い環境 (とサーバー専用ビルド) でだけ使う。
+//! ポートの決め方・起動行・ペアリング要求の行・`server.lock` はトレイ常駐と共通。
 //!
 //! Tauri の App を一切作らない (GTK / WebView を初期化しない) ので、モニターの無い Linux
 //! (Orange Pi などのサーバー機) でも起動できる。動かすのは API サーバー・DB・解析ワーカー
@@ -20,6 +23,8 @@ pub const IDENTIFIER: &str = "com.tainakanchu.crateforge";
 const PRODUCT_NAME: &str = "Crateforge";
 
 /// 二重起動防止のロックファイル名 (`<app_data_dir>/server.lock`)。
+/// ヘッドレスのサーバーだけでなく、デスクトップ (通常起動・トレイ常駐) も起動時に取る
+/// (同じ DB への二重書き込みと API ポートの取り合いを防ぐ)。
 pub const LOCK_FILE: &str = "server.lock";
 
 /// 起動情報の行の接頭辞。e2e テストや運用スクリプトがこの行から実ポートを読むので形式を変えないこと。
@@ -104,7 +109,7 @@ fn resource_dir_for_exe(exe: &Path) -> Option<PathBuf> {
         .ok()
 }
 
-/// `<app_data_dir>/server.lock` を排他ロックする。ほかのヘッドレスサーバーが同じデータで
+/// `<app_data_dir>/server.lock` を排他ロックする。ほかのサーバー・デスクトップが同じデータで
 /// 動いていれば `Ok(None)`。ロックはファイルを閉じる (プロセスが終わる) まで続く。
 /// OS のロックなので、異常終了してもロックは残らない (ファイルだけ残っても次回は取れる)。
 pub fn acquire_lock(app_data_dir: &Path) -> std::io::Result<Option<std::fs::File>> {
@@ -130,28 +135,47 @@ pub fn acquire_lock(app_data_dir: &Path) -> std::io::Result<Option<std::fs::File
     }
 }
 
-/// `--server` を実行して終了コードを返す。
-pub fn run(args: ServerArgs) -> i32 {
-    // GTK を初期化してよいか (= Tauri の App を作れるか) を判定する。
-    // サーバー専用ビルド (`desktop` feature 無し) には Tauri が無いので、常に `--headless` 扱い。
-    let headless = crate::cli::should_run_headless(
-        args.headless || cfg!(not(feature = "desktop")),
-        crate::cli::USES_X11_OR_WAYLAND,
-        std::env::var_os("DISPLAY").as_deref(),
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-    );
-    if !headless {
-        // TODO(#88 P1b): 表示サーバーのある環境 (Windows / macOS / デスクトップの Linux) では、
-        // ウィンドウ無しの Tauri App + トレイで動かす (再生・Cast・SMTC も生きる、
-        // single-instance で 2 回目の起動はウィンドウを開く)。P1a では暫定でヘッドレス実行に回す。
-        crate::elog!(
-            "crateforge: note: tray mode is not implemented yet; running headless (no remote playback)"
-        );
-    }
-    run_headless(args)
+/// 待ち受けるポートと LAN 公開を決める。`--port` / `--lan` / `--no-lan` が設定の値より優先。
+/// 設定の「API サーバーを有効にする」は見ない (サーバー常駐なので OFF でも起動する)。
+/// ヘッドレスとトレイ常駐で共通。
+pub fn resolve_listen(
+    arg_port: Option<u16>,
+    arg_lan: Option<bool>,
+    cfg_port: u16,
+    cfg_lan: bool,
+) -> (u16, bool) {
+    (arg_port.unwrap_or(cfg_port), arg_lan.unwrap_or(cfg_lan))
 }
 
-fn run_headless(args: ServerArgs) -> i32 {
+/// 起動行 (形式は固定。[`LISTENING_PREFIX`] を参照)。
+pub fn listening_line(port: u16, app_data_dir: &Path) -> String {
+    format!(
+        "{LISTENING_PREFIX}{port} (mode=server, data={})",
+        app_data_dir.display()
+    )
+}
+
+/// `pairing-requested` イベントのペイロードから、標準出力とログに出す行を作る。
+/// 端末名はクライアントの申告なので Debug 表記で出す (制御文字をエスケープ)。
+pub fn pairing_request_line(data: &serde_json::Value) -> String {
+    let code = data["code"].as_str().unwrap_or("");
+    let device = data["deviceName"].as_str().unwrap_or("");
+    format!(
+        "pairing requested: code={code} device={device:?} — approve with: crateforge pair approve {code}"
+    )
+}
+
+/// `server.lock` が取れなかった (同じデータでほかのサーバーかデスクトップが動いている) ときの文言。
+pub fn lock_busy_message(app_data_dir: &Path) -> String {
+    format!(
+        "another Crateforge (a server or the desktop app) is already running with this data directory ({})",
+        app_data_dir.display()
+    )
+}
+
+/// `--server` をヘッドレスで実行して終了コードを返す。
+/// トレイ常駐にするかどうかは `cli::server_launch` で先に決めている。
+pub fn run(args: ServerArgs) -> i32 {
     let dirs = match resolve_dirs(args.data_dir.as_deref()) {
         Ok(d) => d,
         Err(e) => {
@@ -161,15 +185,12 @@ fn run_headless(args: ServerArgs) -> i32 {
     };
 
     // 二重起動の防止。同じデータで 2 つのサーバーが動くと、ポート・解析ワーカー・
-    // ペアリングのセッション (プロセスのメモリ上) が分かれてしまう。
-    // TODO(#88 P1b): デスクトップ起動との同時起動 (single-instance で一本化する) は P1b で扱う。
+    // ペアリングのセッション (プロセスのメモリ上) が分かれてしまう。デスクトップ (通常起動・
+    // トレイ常駐) も同じロックを取るので、デスクトップが動いているあいだも起動しない。
     let _lock = match acquire_lock(&dirs.data) {
         Ok(Some(f)) => f,
         Ok(None) => {
-            crate::elog!(
-                "crateforge: a server is already running with this data directory ({})",
-                dirs.data.display()
-            );
+            crate::elog!("crateforge: {}", lock_busy_message(&dirs.data));
             return 1;
         }
         Err(e) => {
@@ -223,8 +244,7 @@ fn run_headless(args: ServerArgs) -> i32 {
             }
         }
     };
-    let port = args.port.unwrap_or(cfg_port);
-    let lan = args.lan.unwrap_or(cfg_lan);
+    let (port, lan) = resolve_listen(args.port, args.lan, cfg_port, cfg_lan);
     // LAN 公開でトークンが未生成なら作る (デスクトップの自動起動と同じ手順)。
     if let Err(e) = crate::db::Database::open(&dirs.data)
         .map_err(|e| e.to_string())
@@ -261,10 +281,7 @@ fn run_headless(args: ServerArgs) -> i32 {
     let bound = ctrl.addr.port();
 
     // 6. 起動情報 (形式は固定。LISTENING_PREFIX を参照)。
-    let line = format!(
-        "{LISTENING_PREFIX}{bound} (mode=server, data={})",
-        dirs.data.display()
-    );
+    let line = listening_line(bound, &dirs.data);
     crate::logging::write_line("info", &line);
     say(&line);
     if lan {
@@ -279,12 +296,7 @@ fn run_headless(args: ServerArgs) -> i32 {
         loop {
             match events.recv().await {
                 Ok(ev) if ev.event == "pairing-requested" => {
-                    let code = ev.data["code"].as_str().unwrap_or("").to_string();
-                    // 端末名はクライアントの申告なので Debug 表記で出す (制御文字をエスケープ)。
-                    let device = ev.data["deviceName"].as_str().unwrap_or("");
-                    let msg = format!(
-                        "pairing requested: code={code} device={device:?} — approve with: crateforge pair approve {code}"
-                    );
+                    let msg = pairing_request_line(&ev.data);
                     crate::logging::write_line("info", &msg);
                     say(&msg);
                 }
@@ -309,7 +321,7 @@ fn run_headless(args: ServerArgs) -> i32 {
 /// (`| head -n1` で読み手が先に終わった・journald が再起動した) と EPIPE で panic し、
 /// ペアリング要求を知らせるタスクや停止の処理が途中で止まってしまうため。
 /// 同じ内容はログ (`logging::write_line`) にも先に書いておくこと。
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     write_line_to(&mut std::io::stdout(), line);
 }
 
@@ -439,6 +451,27 @@ mod tests {
     }
 
     #[test]
+    fn listen_overrides_take_precedence() {
+        assert_eq!(resolve_listen(None, None, 8787, false), (8787, false));
+        assert_eq!(resolve_listen(Some(0), None, 8787, true), (0, true));
+        assert_eq!(resolve_listen(None, Some(true), 9000, false), (9000, true));
+        assert_eq!(resolve_listen(Some(9001), Some(false), 9000, true), (9001, false));
+    }
+
+    #[test]
+    fn fixed_lines() {
+        assert_eq!(
+            listening_line(8787, Path::new("/srv/cf")),
+            "crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/srv/cf)"
+        );
+        let data = serde_json::json!({ "code": "AB12CD", "deviceName": "iPad\n" });
+        assert_eq!(
+            pairing_request_line(&data),
+            "pairing requested: code=AB12CD device=\"iPad\\n\" — approve with: crateforge pair approve AB12CD"
+        );
+    }
+
+    #[test]
     fn lock_is_exclusive_and_released_on_drop() {
         let dir = tempfile::tempdir().unwrap();
         let first = acquire_lock(dir.path()).unwrap();
@@ -446,6 +479,14 @@ mod tests {
         // 同じデータでもう 1 つは取れない (同一プロセス内の別ハンドルでも排他になる)。
         assert!(acquire_lock(dir.path()).unwrap().is_none());
         drop(first);
-        assert!(acquire_lock(dir.path()).unwrap().is_some());
+        // 並行するほかのテストが子プロセスを fork した瞬間は、exec までロックの fd を
+        // 子が持っているので、解放直後の取り直しは少し待つ。
+        let reacquired = (0..50).any(|_| {
+            acquire_lock(dir.path()).unwrap().is_some() || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+        });
+        assert!(reacquired);
     }
 }

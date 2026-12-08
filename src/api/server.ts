@@ -2,7 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface ApiServerStatus {
+  /** 実際に使う有効フラグ。サーバーとして起動中 (serverMode) は設定に関係なく true。 */
   enabled: boolean;
+  /** 保存されている設定の「有効」。設定を保存し直すときはこちらを送る (serverMode の true を保存しない)。 */
+  configuredEnabled: boolean;
   running: boolean;
   /** 稼働中は実際に待ち受けているポート (フォールバック後)、停止中は設定値。 */
   port: number;
@@ -12,6 +15,8 @@ export interface ApiServerStatus {
   lanEnabled: boolean;
   token: string | null;
   lanUrls: string[];
+  /** サーバーとして起動中 (`crateforge --server`、トレイ常駐)。API サーバーは設定に関係なく常に動く。 */
+  serverMode: boolean;
 }
 
 /// API サーバーの現在の状態を取得。
@@ -36,6 +41,16 @@ export async function setApiLanEnabled(enabled: boolean): Promise<ApiServerStatu
 /// アクセストークンを再生成する。既存の URL のトークンは無効になる。
 export async function regenerateApiToken(): Promise<ApiServerStatus> {
   return invoke("regenerate_api_token");
+}
+
+/// ログイン時にサーバーとして起動する (`crateforge --server`) よう登録されているか。
+export async function getAutostart(): Promise<boolean> {
+  return invoke("get_autostart");
+}
+
+/// ログイン時の自動起動を登録 / 解除し、反映後の状態を返す。
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  return invoke("set_autostart", { enabled });
 }
 
 export interface ServerNameInfo {

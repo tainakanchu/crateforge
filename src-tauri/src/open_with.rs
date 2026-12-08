@@ -238,6 +238,12 @@ impl PendingOpen {
     pub fn take_for_frontend(&self) -> Vec<PathBuf> {
         self.lock().take_for_frontend(Instant::now())
     }
+
+    /// メインウィンドウが破棄された (トレイ常駐で閉じた)。以降に届いたファイルは、次に開く
+    /// ウィンドウのフロントがマウント時に取り出すまで溜めておく。
+    pub fn frontend_gone(&self) {
+        self.lock().frontend_ready = false;
+    }
 }
 
 /// OS から受け取ったファイルを溜め、まとめ終わったらフロントへ渡す。
@@ -270,14 +276,8 @@ pub fn receive(app: &AppHandle, paths: Vec<PathBuf>) {
     });
 }
 
-/// 2 回目以降の起動 (single-instance) で既存のメインウィンドウを前面に出す。
-pub fn focus_main_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-}
+// 2 回目以降の起動 (single-instance) でメインウィンドウを出す処理 (無ければ作る) は
+// `desktop_mode::show_main_window`。
 
 #[cfg(test)]
 mod tests {
@@ -402,6 +402,26 @@ mod tests {
         assert_eq!(p.poll(settled), FlushAction::Idle);
         // 次のまとまりでは再びワーカーを起動する。
         assert!(p.push(vec![PathBuf::from("/b.mp3")], settled));
+    }
+
+    /// トレイ常駐でウィンドウを閉じたあとに届いたファイルは、イベント (受け手がいない) ではなく
+    /// 溜めておき、次に開いたウィンドウのフロントがマウント時に取り出す (#88)。
+    #[test]
+    fn pending_after_window_closed_waits_for_next_frontend() {
+        let t0 = Instant::now();
+        let p = PendingOpen::default();
+        // 1 つ目のウィンドウのフロントが取り出し済み (以降はイベントで渡す状態)。
+        assert!(p.lock().take_for_frontend(t0).is_empty());
+        // ウィンドウを閉じた。
+        p.frontend_gone();
+        assert!(p.lock().push(vec![PathBuf::from("/a.mp3")], t0));
+        let settled = t0 + COALESCE_WINDOW;
+        assert_eq!(p.lock().poll(settled), FlushAction::Idle);
+        // 新しいウィンドウのフロントがマウント時に取り出す。
+        assert_eq!(
+            p.lock().take_for_frontend(settled),
+            vec![PathBuf::from("/a.mp3")]
+        );
     }
 
     #[test]

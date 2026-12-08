@@ -766,6 +766,14 @@ export default function App() {
         } catch (e) {
           console.error("update on close failed:", e);
         }
+        // ウィンドウを閉じるだけでなくプロセスごと終える。トレイ常駐ではウィンドウを閉じても
+        // プロセスが残り、インストーラが実行ファイルを置き換えられないため。
+        try {
+          await systemApi.quitApp();
+          return;
+        } catch (e) {
+          console.error("quit after update failed:", e);
+        }
       }
       await win.destroy();
     });

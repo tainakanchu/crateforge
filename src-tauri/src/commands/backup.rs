@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rusqlite::Connection;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::db::backup::check_integrity_at;
 use crate::commands::library::open_db;
@@ -22,10 +22,7 @@ const DEFAULT_KEEP: usize = 5;
 const AUTO_BACKUP_MIN_INTERVAL_SECS: u64 = 30 * 60;
 
 fn backups_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data dir: {}", e))?;
+    let app_dir = crate::app_ctx::AppCtx::of(app)?.app_data_dir.clone();
     Ok(app_dir.join("backups"))
 }
 
@@ -117,10 +114,7 @@ pub fn restore_library(app: AppHandle, src: String) -> Result<bool, String> {
     if !src_path.is_file() {
         return Err("バックアップファイルが見つかりません".to_string());
     }
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data dir: {}", e))?;
+    let app_dir = crate::app_ctx::AppCtx::of(&app)?.app_data_dir.clone();
     restore_library_file(&app_dir, &src_path)?;
     Ok(true)
 }

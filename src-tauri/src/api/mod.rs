@@ -1101,7 +1101,7 @@ pub struct ServerControl {
 /// `crateforge pair` (CLI) が接続先を知るために読む。設定のポートが使用中でフォールバックしたときや、
 /// `--port` で設定を上書きして起動したときは、DB の設定値と実ポートが食い違うため。
 ///
-/// ヘッドレスのサーバーだけが書く。デスクトップ版は終了時に `stop` を通らないことがあり
+/// `--server` (ヘッドレス・トレイ常駐 = `RunMode::Server`) のときだけ書く。`--server` なしのデスクトップ版は終了時に `stop` を通らないことがあり
 /// (古い値が残る)、同じデータフォルダでヘッドレスと同時に動くとヘッドレスの値を上書きしてしまうため。
 /// プロセスが強制終了されて古い値が残ったときは、CLI が設定のポートへ繋ぎ直す (`cli::pair_ports`)。
 pub const SERVER_PORT_FILE: &str = "server-port";
@@ -1136,6 +1136,12 @@ impl ServerControl {
     /// 直後の `start()` が "address in use" で race しなくなる。
     /// 最大 3 秒待ち、終わらなければ abort して即座に解放する。
     pub fn stop(self) {
+        self.stop_within(Duration::from_secs(3));
+    }
+
+    /// [`stop`](Self::stop) の待ち時間を指定する版。アプリの終了時のように、すぐプロセスが
+    /// 終わるのでポートの解放を長く待たなくてよいときに短くする。
+    pub fn stop_within(self, timeout: Duration) {
         // 実ポートのファイルは、自分が書いた値のままのときだけ消す (後から起動した別の
         // サーバーが書き換えていたら残す)。
         if let Some(path) = &self.port_file {
@@ -1152,11 +1158,8 @@ impl ServerControl {
         // タイムアウト時 (Err) にも handle 本体が残るので abort を呼べる。
         let mut handle = self.handle;
         crate::rt::block_on(async move {
-            if tokio::time::timeout(Duration::from_secs(3), &mut handle)
-                .await
-                .is_err()
-            {
-                // 3 秒で終わらなければ abort してポートを即解放する。
+            if tokio::time::timeout(timeout, &mut handle).await.is_err() {
+                // 時間内に終わらなければ abort してポートを即解放する。
                 handle.abort();
             }
         });

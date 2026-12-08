@@ -1326,7 +1326,7 @@ impl Journal {
             Ok(r) => r,
             Err(e) => {
                 let msg = format!("activity: failed to record: {e}");
-                eprintln!("{msg}");
+                crate::elog!("{msg}");
                 crate::logging::write_line("error", &msg);
                 Some(fallback)
             }
@@ -2137,7 +2137,7 @@ fn move_file_back(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
     std::fs::copy(from, to)?;
     if let Err(e) = std::fs::remove_file(from) {
         // コピーは済んでいる。元が消せなくても戻した側を正とする。
-        eprintln!("activity: failed to remove {} after copy: {e}", from.display());
+        crate::elog!("activity: failed to remove {} after copy: {e}", from.display());
     }
     Ok(())
 }
@@ -2158,7 +2158,7 @@ fn undo_moved_files(moved: &[(String, String)]) {
     for (to, from) in moved.iter().rev() {
         if let Err(e) = move_file_back(std::path::Path::new(from), std::path::Path::new(to)) {
             let msg = format!("activity undo: failed to restore {from} -> {to} after rollback: {e}");
-            eprintln!("{msg}");
+            crate::elog!("{msg}");
             crate::logging::write_line("error", &msg);
         }
     }

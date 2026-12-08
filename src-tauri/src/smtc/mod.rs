@@ -77,6 +77,23 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 初期化済みか (Windows でウィンドウ無しで起動したときは、ウィンドウを作るまで未初期化)。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn is_initialized(app: &AppHandle) -> bool {
+    app.try_state::<Mutex<SmtcState>>()
+        .is_some_and(|s| s.lock().map(|g| g.controls.is_some()).unwrap_or(false))
+}
+
+/// 破棄する (Windows: 結び付けたメインウィンドウが破棄されたとき。次にウィンドウを作るときに初期化し直す)。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn shutdown(app: &AppHandle) {
+    if let Some(s) = app.try_state::<Mutex<SmtcState>>() {
+        if let Ok(mut g) = s.lock() {
+            g.controls = None;
+        }
+    }
+}
+
 pub fn update(
     state: &mut SmtcState,
     title: &str,

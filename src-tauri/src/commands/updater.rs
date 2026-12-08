@@ -19,3 +19,11 @@ pub async fn download_and_run_update(app: AppHandle, url: String) -> Result<Stri
     }
     Ok(out)
 }
+
+/// アプリを完全に終了する (API サーバーを止めてから)。「閉じるときに更新」でインストーラを
+/// 起動したあとに呼ぶ。トレイ常駐ではウィンドウを閉じてもプロセスが残り、インストーラが
+/// 実行ファイルを置き換えられないため。
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    crate::desktop_mode::quit(&app);
+}

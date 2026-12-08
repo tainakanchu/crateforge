@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 pub const CJK_FONT_URL: &str = "https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/Variable/OTF/NotoSansCJKjp-VF.otf";
 pub const CJK_FONT_FILE: &str = "NotoSansCJKjp-VF.otf";
@@ -32,9 +32,9 @@ pub fn list_families() -> Vec<String> {
 
 /// CJK フォントのキャッシュパス `<app_local_data>/fonts/NotoSansCJKjp-VF.otf`。
 pub fn cache_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_local_data_dir()
+    crate::app_ctx::AppCtx::of(app)
         .ok()?
+        .app_local_data_dir
         .join("fonts")
         .join(CJK_FONT_FILE)
         .into()

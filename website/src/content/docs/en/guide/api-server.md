@@ -33,35 +33,64 @@ If another Crateforge is already listening on the same port, it does not double-
 Write operations are assumed to come **only from the local machine (the same PC)**. Browsing when exposed on LAN is read-centric.
 :::
 
-## Running as a server (headless)
+## Running as a server (tray / headless)
 
-You can also run just the API server, without opening a window. This is meant for a Linux machine without a monitor (a NAS, an Orange Pi, and so on) that holds the library and is used from phones / TVs / AI agents.
+You can also keep the API server running without opening a window. This is meant for leaving it in the background on the PC you use every day, or for a Linux machine without a monitor (a NAS, an Orange Pi, and so on) that holds the library and is used from phones / TVs / AI agents.
 
 ```bash
 crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
 ```
 
-- **`--headless`**: does not initialize the GUI (GTK). On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, it runs headless automatically even without the flag. With a display it currently runs the same headless way (a `--server` that stays in the tray is planned).
+How it runs depends on whether there is a display.
+
+- **With a display (Windows / macOS / desktop Linux): it stays in the tray.** No window opens; an icon appears in the tray (notification area / menu bar). Remote playback and casting keep working.
+  - Open the window from the tray menu ("ウィンドウを開く" / Open window; on Windows / macOS clicking the icon also works) or by **starting the app again** (a shortcut or the executable). The second start does not create a new process; it opens the window of the running server.
+  - Closing the window keeps the server running (the window's memory is released). Quit from the tray menu ("終了" / Quit).
+  - While there is no window, the OS media controls (the Windows media overlay, "Now Playing" on macOS, MPRIS on Linux) are not updated and the media keys do not work (playback itself continues). They come back when you open the window.
+  - When a pairing request arrives, the approval dialog appears if the window is open. Without a window you are told through an OS notification and standard output (approve via "Open window" → Settings → "モバイル・API", or with `crateforge pair approve` below).
+  - On desktop Linux the tray needs AppIndicator (`libayatana-appindicator3` or similar). If the icon cannot be shown, the server keeps running (it is logged).
+- **Without a display, or with `--headless`: headless.** The GUI (GTK) is not initialized. On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, it runs headless automatically even without the flag.
+
+Options:
+
+- **`--headless`**: run headless even when there is a display (no tray, no remote playback).
 - **`--port N`** / **`--lan`** / **`--no-lan`**: override the listen port and LAN exposure from the settings (the saved settings are used when omitted).
 - **`--data-dir PATH`**: puts the library database, cache, and logs under `PATH`. When omitted it uses the same location as the desktop app, so you can use the same library as is.
 - It starts even when the API server is turned OFF in the settings.
 - A second instance cannot start on the same data folder (prevented by `server.lock`).
+- **While a headless server is running, the desktop app cannot be opened on the same library** (it shows "a server (crateforge --server) is running on the same library" and exits). This keeps two processes from writing to the same database and fighting over the API port. Conversely, a headless server does not start while the desktop app (including the tray mode) is running. The tray mode has no such limit, because the window and the server are one process.
 
-On startup it prints this line to standard output:
+On startup (in both tray and headless mode) it prints this line to standard output:
 
 ```text
 crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
 ```
 
-When LAN exposure is enabled, a line saying so follows. The port actually in use is also written to `server-port` in the data folder (removed when you stop it with Ctrl+C / SIGTERM; it stays if the process is killed, but `crateforge pair` then falls back to the port in the settings when it cannot connect). Stop it with **Ctrl+C** or **SIGTERM**.
+When LAN exposure is enabled, a line saying so follows. The port actually in use is also written to `server-port` in the data folder (removed when the server stops; it stays if the process is killed, but `crateforge pair` then falls back to the port in the settings when it cannot connect). Stop it with **Ctrl+C** or **SIGTERM**.
 
-On Windows, when started from Command Prompt / PowerShell, the server shares the console with the shell, so it ignores Ctrl+C to avoid being stopped by a Ctrl+C meant for the shell. Stop it with **Ctrl+Break**, by closing that console, or with `taskkill`.
+On Windows, when started from Command Prompt / PowerShell, the server shares the console with the shell, so it ignores Ctrl+C to avoid being stopped by a Ctrl+C meant for the shell. Stop it with **Quit** in the tray menu (tray mode), or, when headless, with **Ctrl+Break**, by closing that console, or with `taskkill`.
+
+In tray mode, `GET /api/health` reports `mode` = `server` and `capabilities.remotePlayback` = `true`.
 
 Headless mode differs from the desktop app as follows:
 
 - Remote playback (`/api/remote/*`) returns `503` because there is no playback engine.
 - Analysis runs only when you queue it with `POST /api/tracks/analyze` (it never runs automatically).
 - In `GET /api/health`, `mode` is `server` and `capabilities.remotePlayback` is `false`.
+
+### Starting automatically at login
+
+Turn on **ログイン時にサーバーとして起動する** (start as a server at login) under Settings → "モバイル・API" to run `crateforge --server` when you log in to the OS (tray mode; off by default). You can also switch it from a terminal:
+
+```bash
+crateforge autostart enable     # start crateforge --server at login
+crateforge autostart disable    # stop doing so
+crateforge autostart status     # prints enabled / disabled
+```
+
+- It is registered in the current user's startup entries on Windows (the registry `Run` key), as a LaunchAgent on macOS (`~/Library/LaunchAgents`), and as an XDG autostart entry on Linux (`~/.config/autostart`). The path of the app running at that moment is registered (if you move the app, turn it on again).
+- Exit codes: 0 = success, 1 = failure, 64 = usage error.
+- XDG autostart on Linux runs when you log in to a desktop session. It has no effect on a server without a monitor; use systemd below instead. The Linux server build (without GTK) has no `autostart` (it exits with 64).
 
 ### Pairing without a screen
 
@@ -82,7 +111,7 @@ There is no screen to show an approval dialog, so you approve from a terminal (o
    crateforge pair approve K7QM4D --role sync
    ```
 
-`crateforge pair` works on a running instance: a headless server or the desktop app with its screen. You can choose the port with `--port`. Without it, `pair` tries the port in the `server-port` file written by a headless server, and if that does not connect (or there is no file), the port in the settings. The desktop app does not write `server-port`, so if its port moved because the configured one was in use, pass `--port`. If you started the server with a different data folder, pass the same `--data-dir` to `pair`.
+`crateforge pair` works on a running instance: a headless server or the desktop app with its screen. You can choose the port with `--port`. Without it, `pair` tries the port in the `server-port` file written by `--server` (tray or headless), and if that does not connect (or there is no file), the port in the settings. The desktop app started without `--server` does not write `server-port`, so if its port moved because the configured one was in use, pass `--port`. If you started the server with a different data folder, pass the same `--data-dir` to `pair`.
 
 Exit codes:
 
@@ -157,8 +186,7 @@ To use it from outside, listen with `--lan` (LAN exposure) and connect **directl
 ### Limitations
 
 - The current binary links against the GTK / WebKitGTK shared libraries. It can start without a display, but the libraries themselves must be installed. A lightweight build that does not need GTK (for aarch64 servers such as the Orange Pi) is planned.
-- Remote playback is not available (see above).
-- A `--server` that stays in the tray on machines with a display, and an autostart setting, are planned.
+- Remote playback is not available in headless mode (see above; it is available in tray mode).
 
 ## AI integration (read/write API)
 

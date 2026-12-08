@@ -32,35 +32,64 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 寫入類的操作前提為 **僅限本機（同一台 PC）**。LAN 公開時的瀏覽以讀取為主。
 :::
 
-## 以伺服器常駐（無頭啟動）
+## 以伺服器常駐（系統匣常駐・無頭啟動）
 
-也可以不開視窗，只讓 API 伺服器常駐。適合把音樂庫放在沒有螢幕的 Linux 機器（NAS、Orange Pi 等）上，再從手機 / TV / AI 代理使用的情境。
+也可以不開視窗，讓 API 伺服器常駐。適合在平常使用的電腦上於背景執行，或把音樂庫放在沒有螢幕的 Linux 機器（NAS、Orange Pi 等）上，再從手機 / TV / AI 代理使用的情境。
 
 ```bash
 crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
 ```
 
-- **`--headless`**：不初始化 GUI（GTK）。在 Linux 上，若 `DISPLAY` 與 `WAYLAND_DISPLAY` 都沒有設定，即使不加此選項也會自動以無頭方式執行。有顯示環境時目前也以相同的無頭方式執行（常駐系統匣的 `--server` 預計日後提供）。
+執行方式依有無顯示環境而不同。
+
+- **有顯示環境（Windows / macOS / 桌面 Linux）：常駐系統匣**。不開視窗，在系統匣（通知區域・選單列）顯示圖示。遠端播放與投放都能使用。
+  - 從系統匣選單的「ウィンドウを開く」（開啟視窗；Windows / macOS 點擊圖示也可以），或**再啟動一次 App**（捷徑或執行檔）即可開啟視窗。第二次啟動不會建立新的程序，而是開啟正在執行的伺服器的視窗。
+  - 關閉視窗後伺服器仍會繼續執行（會釋放視窗佔用的記憶體）。要停止請使用系統匣選單的「終了」（結束）。
+  - 沒有視窗時，OS 的媒體控制（Windows 的媒體覆疊、macOS 的「正在播放」、Linux 的 MPRIS）不會更新曲目資訊，媒體鍵也無法使用（播放本身會繼續）。開啟視窗後即恢復。
+  - 收到配對要求時，若視窗已開啟會顯示核准對話框。沒有視窗時會以 OS 通知與標準輸出告知（以「開啟視窗」→ 設定的「モバイル・API」核准，或使用下方的 `crateforge pair approve`）。
+  - 在桌面 Linux 上，系統匣需要 AppIndicator（`libayatana-appindicator3` 等）。無法顯示圖示時伺服器仍會繼續執行（會記錄在記錄檔）。
+- **沒有顯示環境，或加上 `--headless` 時：無頭執行**。不初始化 GUI（GTK）。在 Linux 上，若 `DISPLAY` 與 `WAYLAND_DISPLAY` 都沒有設定，即使不加此選項也會自動以無頭方式執行。
+
+選項：
+
+- **`--headless`**：即使有顯示環境也以無頭方式執行（沒有系統匣與遠端播放）。
 - **`--port N`** / **`--lan`** / **`--no-lan`**：取代設定中的值，指定監聽連接埠與 LAN 公開（不指定則使用設定的值）。
 - **`--data-dir PATH`**：將音樂庫資料庫、快取、記錄檔放在 `PATH` 下。不指定時使用與桌面版相同的位置，因此可直接使用同一個音樂庫。
 - 即使設定中的「啟用 API 伺服器」為 OFF 也會啟動。
 - 同一個資料資料夾無法啟動第二個（以 `server.lock` 防止）。
+- **無頭伺服器執行期間，無法以同一個音樂庫開啟桌面版**（會顯示「伺服器（crateforge --server）正以同一個音樂庫執行」後結束）。這是為了避免兩個程序寫入同一個資料庫，以及搶用 API 連接埠。反之，桌面版（包含系統匣常駐）執行期間，無頭伺服器也不會啟動。系統匣常駐的視窗與伺服器是同一個程序，因此沒有這個限制。
 
-啟動後，標準輸出會顯示下面這一行。
+啟動後（系統匣常駐與無頭啟動皆同），標準輸出會顯示下面這一行。
 
 ```text
 crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
 ```
 
-啟用 LAN 公開時，會接著顯示相關說明的一行。實際使用的連接埠也會寫入資料資料夾的 `server-port`（以 Ctrl+C / SIGTERM 停止時會刪除；強制結束時會留下，但 `crateforge pair` 連不上該連接埠時會改用設定中的連接埠）。以 **Ctrl+C** 或 **SIGTERM** 停止。
+啟用 LAN 公開時，會接著顯示相關說明的一行。實際使用的連接埠也會寫入資料資料夾的 `server-port`（伺服器停止時會刪除；強制結束時會留下，但 `crateforge pair` 連不上該連接埠時會改用設定中的連接埠）。以 **Ctrl+C** 或 **SIGTERM** 停止。
 
-在 Windows 上從命令提示字元 / PowerShell 啟動時，伺服器與殼層共用同一個主控台，為了不讓在殼層按下的 Ctrl+C 停止伺服器，會忽略 Ctrl+C。要停止時請按 **Ctrl+Break**、關閉該主控台，或使用 `taskkill`。
+在 Windows 上從命令提示字元 / PowerShell 啟動時，伺服器與殼層共用同一個主控台，為了不讓在殼層按下的 Ctrl+C 停止伺服器，會忽略 Ctrl+C。要停止時，常駐系統匣請使用系統匣選單的「終了」（結束），無頭模式請按 **Ctrl+Break**、關閉該主控台，或使用 `taskkill`。
+
+系統匣常駐時，`GET /api/health` 的 `mode` 為 `server`，`capabilities` 的 `remotePlayback` 為 `true`。
 
 無頭啟動與桌面版有以下不同。
 
 - 遠端播放（`/api/remote/*`）因為沒有播放引擎，會回傳 `503`。
 - 解析只在以 `POST /api/tracks/analyze` 加入佇列時才會執行（不會自動執行）。
 - `GET /api/health` 的 `mode` 為 `server`，`capabilities` 的 `remotePlayback` 為 `false`。
+
+### 登入時自動啟動
+
+在設定的「モバイル・API」開啟 **ログイン時にサーバーとして起動する**（登入時以伺服器啟動），登入 OS 時就會啟動 `crateforge --server`（系統匣常駐；預設為 OFF）。也可以從終端機切換。
+
+```bash
+crateforge autostart enable     # 登入時啟動 crateforge --server
+crateforge autostart disable    # 取消
+crateforge autostart status     # 顯示 enabled / disabled
+```
+
+- 登錄位置：Windows 為目前使用者的啟動項目（登錄檔的 `Run`），macOS 為 LaunchAgent（`~/Library/LaunchAgents`），Linux 為 XDG autostart（`~/.config/autostart`）。登錄的是當時正在執行的 App 路徑（移動 App 的位置後，請再開啟一次）。
+- 結束代碼：成功 0、失敗 1、用法錯誤 64。
+- Linux 的 XDG autostart 是在登入桌面環境時執行，在沒有螢幕的伺服器上不會生效，請改用下方的 systemd。Linux 伺服器版（不需 GTK 的建置）沒有 `autostart`（指定時以結束代碼 64 結束）。
 
 ### 無螢幕進行配對
 
@@ -81,7 +110,7 @@ crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/yo
    crateforge pair approve K7QM4D --role sync
    ```
 
-`crateforge pair` 對執行中的實例運作，無頭伺服器與有畫面的桌面版都可使用。可用 `--port` 指定連接埠。未指定時，會先嘗試無頭伺服器寫入的 `server-port` 中的連接埠，連不上（或沒有該檔案）時改連設定中的連接埠。桌面版不會寫入 `server-port`，若因設定的連接埠被占用而改用其他連接埠，請加上 `--port`。若啟動時變更了資料資料夾，請對 `pair` 也加上相同的 `--data-dir`。
+`crateforge pair` 對執行中的實例運作，無頭伺服器與有畫面的桌面版都可使用。可用 `--port` 指定連接埠。未指定時，會先嘗試 `--server`（常駐系統匣、無頭）寫入的 `server-port` 中的連接埠，連不上（或沒有該檔案）時改連設定中的連接埠。未加 `--server` 啟動的桌面版不會寫入 `server-port`，若因設定的連接埠被占用而改用其他連接埠，請加上 `--port`。若啟動時變更了資料資料夾，請對 `pair` 也加上相同的 `--data-dir`。
 
 結束代碼如下。
 
@@ -156,8 +185,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 ### 限制
 
 - 目前的執行檔會連結 GTK / WebKitGTK 的共用函式庫。沒有顯示器也能啟動，但函式庫本身必須已安裝。不需要 GTK 的輕量建置（供 Orange Pi 等 aarch64 伺服器使用）預計日後提供。
-- 無法使用遠端播放（如上所述）。
-- 在有顯示環境下常駐系統匣的 `--server`，以及自動啟動的設定，預計日後提供。
+- 無頭啟動時無法使用遠端播放（如上所述；系統匣常駐時可以使用）。
 
 ## AI 整合（讀寫 API）
 

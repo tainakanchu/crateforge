@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::usb_export::wire::{self, Envelope, ErrorLine, VersionInfo};
@@ -302,8 +302,9 @@ pub async fn probe(exe: &Path) -> Result<VersionInfo, String> {
 
 /// 自動DLの保存先 `<app_local_data>/bin/rbx-cli/<version>/rbx-cli[.exe]`。
 pub fn cache_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_local_data_dir().ok().map(|d| {
-        d.join("bin")
+    crate::app_ctx::AppCtx::of(app).ok().map(|ctx| {
+        ctx.app_local_data_dir
+            .join("bin")
             .join("rbx-cli")
             .join(RBX_CLI_VERSION)
             .join(EXE)

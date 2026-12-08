@@ -10,6 +10,8 @@ pub mod api;
 #[cfg(feature = "desktop")]
 pub mod artwork;
 #[cfg(feature = "desktop")]
+pub mod autostart;
+#[cfg(feature = "desktop")]
 pub mod backup;
 #[cfg(feature = "desktop")]
 pub mod cast;

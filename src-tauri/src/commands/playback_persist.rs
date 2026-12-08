@@ -41,6 +41,10 @@ pub struct PlaybackPersister {
     /// 起動時に DB から再生状態を復元したか。フロントはこれが true なら
     /// shuffle / repeat / volume をストアから押し込まず、バックエンドから取り込む。
     restored: std::sync::atomic::AtomicBool,
+    /// このプロセスでフロントがマウント時の同期をもう済ませたか。トレイ常駐では、あとから開いた
+    /// ウィンドウの localStorage (古い値) でバックエンドの音量などを上書きしないよう、2 回目以降の
+    /// マウントは常にバックエンドから取り込ませる。
+    ui_synced: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -106,6 +110,17 @@ fn apply_pending(
 impl PlaybackPersister {
     pub fn restored(&self) -> bool {
         self.restored.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// フロントのマウント時の同期で、バックエンドの値 (音量・シャッフル・リピート) を取り込むべきか。
+    /// 起動時に復元した、またはこのプロセスで既にフロントが同期した (ウィンドウを開き直した・
+    /// トレイ常駐であとからウィンドウを開いた) なら true。false はプロセスを起動して最初の
+    /// マウントで、何も復元していないときだけ (そのときはストアの永続値を押し込む)。
+    pub fn should_pull_ui_state(&self) -> bool {
+        let synced_before = self
+            .ui_synced
+            .swap(true, std::sync::atomic::Ordering::SeqCst);
+        self.restored() || synced_before
     }
 }
 
@@ -336,16 +351,31 @@ fn restore_into(
     })
 }
 
-/// 起動時に DB から再生状態を復元したか (フロントのマウント時同期の向きを決める)。
+/// フロントのマウント時同期の向き: true ならバックエンドから取り込む ([`PlaybackPersister::should_pull_ui_state`])。
+/// 起動時に DB から再生状態を復元したか、このプロセスで既にフロントが同期したなら true。
 #[tauri::command]
 pub fn get_playback_restored(persister: tauri::State<'_, PlaybackPersister>) -> bool {
-    persister.restored()
+    persister.should_pull_ui_state()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::audio::RepeatMode;
+
+    /// 何も復元していないプロセスでは、最初のマウントだけストアの値を押し込み、あとから開いた
+    /// ウィンドウ (トレイ常駐) はバックエンドの値を取り込む。
+    #[test]
+    fn only_first_mount_pushes_store_values() {
+        let p = PlaybackPersister::default();
+        assert!(!p.should_pull_ui_state());
+        assert!(p.should_pull_ui_state());
+        assert!(p.should_pull_ui_state());
+        // 復元したプロセスは最初から取り込む。
+        let p = PlaybackPersister::default();
+        p.restored.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(p.should_pull_ui_state());
+    }
 
     fn snap() -> PlayerSnapshot {
         PlayerSnapshot {

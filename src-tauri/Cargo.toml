@@ -15,7 +15,8 @@ path = "src/main.rs"
 [dependencies]
 # GUI (Tauri / WebView) と再生に要る依存は `desktop` feature (既定で有効) に入れる (#88)。
 # `--no-default-features` で Tauri / GTK / WebKitGTK / ALSA をリンクしないサーバー専用ビルドになる。
-tauri = { version = "2", features = [], optional = true }
+# tray-icon: `--server` のトレイ常駐 (#88)。
+tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-fs = { version = "2", optional = true }
 tauri-plugin-shell = { version = "2", optional = true }
@@ -116,6 +117,11 @@ trash = "5"
 zip = { version = "9", default-features = false, features = ["deflate", "deflate64"] }
 # UTF-8 フラグの無い zip のエントリ名 (Windows 製の CP932 / Shift_JIS) を読む。
 encoding_rs = "0.8"
+# ログイン時の自動起動 (#88)。Tauri を起動しない CLI (`crateforge autostart`) からも使うので、
+# tauri-plugin-autostart (AppHandle が要る) ではなく、その中身の auto-launch を直接使う。
+auto-launch = { version = "0.6.1", optional = true }
+# トレイ常駐 (ウィンドウ無し) のときのペアリング要求の OS 通知 (#88)。
+tauri-plugin-notification = { version = "2", optional = true }
 
 # === Unix-only: MusicBrainz disc id via libdiscid (C lib comes from Nix/Brew/apt). ===
 # Skipped on Windows because libdiscid isn't trivially available via the standard
@@ -164,6 +170,8 @@ desktop = [
     "dep:tauri-plugin-clipboard-manager",
     "dep:tauri-plugin-window-state",
     "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-notification",
+    "dep:auto-launch",
     "dep:rodio",
     "dep:souvlaki",
     "dep:fontdb",

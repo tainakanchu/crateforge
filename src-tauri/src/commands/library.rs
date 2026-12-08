@@ -19,12 +19,10 @@ use crate::models::{
 };
 
 /// アプリのデータディレクトリにある DB を開く。Tauri コマンドはすべてこれを使う
-/// (開けなかったときの文言を 1 か所にするため)。
+/// (開けなかったときの文言を 1 か所にするため)。データディレクトリは `AppCtx` から取る
+/// (`--data-dir` で起動したときはその下。#88)。
 pub(crate) fn open_db(app: &AppHandle) -> Result<Database, String> {
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data dir: {}", e))?;
+    let app_dir = crate::app_ctx::AppCtx::of(app)?.app_data_dir.clone();
     Database::open(&app_dir).map_err(|e| format!("Failed to open database: {}", e))
 }
 

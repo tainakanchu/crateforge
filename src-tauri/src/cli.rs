@@ -1,14 +1,16 @@
-//! 起動引数の解析と、デスクトップ以外の起動 (サーバー常駐・`pair` CLI) への振り分け (#88 P1a)。
+//! 起動引数の解析と、デスクトップ以外の起動 (サーバー常駐・`pair` / `autostart` CLI) への振り分け (#88)。
 //!
-//! Tauri の Builder を作る前 (`lib.rs` の `run()` の冒頭) で呼ぶ。デスクトップ起動のときは
-//! 何もせず `None` を返し、従来どおりの起動に進む。
+//! Tauri の Builder を作る前 (`lib.rs` の `run()` の冒頭) で呼ぶ。Tauri を起動する場合
+//! (通常のデスクトップ起動と、表示のある環境の `--server` = トレイ常駐) は [`Dispatch::Desktop`] を返し、
+//! それ以外はその場で処理して終了コードを返す。
 //!
 //! 依存を増やさないため手書きにしている (オプションは数個で、clap を入れるとバイナリと
 //! ビルド時間が増えるわりに得るものが少ない)。
 //!
 //! デスクトップ起動を壊さないことを最優先にする:
-//! - `--server` / `--headless` も無く、先頭が `pair` / `--help` / `--version` でもなければ
-//!   すべてデスクトップ起動。未知のフラグ (OS や起動ツールが付けるもの) があってもエラーにしない。
+//! - `--server` / `--headless` も無く、先頭が `pair` / `autostart` / `--help` / `--version` でもなければ
+//!   すべてデスクトップ起動。未知のフラグ (OS や起動ツールが付けるもの) があってもエラーにしない
+//!   (`--data-dir` だけは解釈する)。
 //! - 「このアプリで開く」のファイルパスは従来どおり `open_with::paths_from_args` が拾う
 //!   (`-` で始まる引数はそちらでパス扱いしない)。
 
@@ -21,15 +23,19 @@ use crate::devices::DeviceRole;
 #[cfg(feature = "desktop")]
 pub const USAGE: &str = "\
 Usage:
-  crateforge [FILE...]                 Start the desktop app (optionally open audio files)
-  crateforge --server [OPTIONS]        Run the API server without the desktop window
+  crateforge [--data-dir <PATH>] [FILE...]
+                                       Start the desktop app (optionally open audio files)
+  crateforge --server [OPTIONS]        Run the API server without opening a window
+                                       (stays in the system tray when a display is available)
   crateforge pair list [OPTIONS]       List pending pairing requests of the running instance
   crateforge pair approve <CODE> [--role remote|sync] [OPTIONS]
                                        Approve a pairing request of the running instance
+  crateforge autostart enable|disable|status
+                                       Start `crateforge --server` at login (or stop doing so)
   crateforge --help | --version
 
 Server options:
-  --headless           Never initialize the GUI toolkit (for machines without a display)
+  --headless           Never initialize the GUI toolkit, even with a display (no tray, no remote playback)
   --port <N>           Listen port (default: the port saved in the settings, 8787)
   --lan | --no-lan     Expose to the LAN or not (default: the saved setting)
   --data-dir <PATH>    Use PATH for the library database, cache and logs
@@ -39,6 +45,7 @@ Pair options:
   --data-dir <PATH>    Data directory of the running instance
 
 Exit codes (pair): 0 = ok, 2 = code not found, 3 = cannot connect to the server, 1 = other errors
+Exit codes (autostart): 0 = ok, 1 = error
 ";
 
 /// 使い方 (`--help`)、サーバー専用ビルド版 (引数なしの行はデスクトップ起動なので出さない)。
@@ -73,6 +80,11 @@ pub const EXIT_USAGE: i32 = 64;
 pub const SERVER_ONLY_MESSAGE: &str =
     "このビルドはサーバー専用です。`--server` で起動してください (This build is server-only. Run it with `--server`.)";
 
+/// サーバー専用ビルドで `autostart` が指定されたときの案内。
+#[cfg(not(feature = "desktop"))]
+pub const SERVER_AUTOSTART_MESSAGE: &str =
+    "サーバービルドでは autostart は使えません。systemd などを使ってください (Use systemd or similar to start the server-only build at boot.)";
+
 /// `--server` のオプション。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerArgs {
@@ -93,11 +105,20 @@ pub struct PairArgs {
     pub data_dir: Option<PathBuf>,
 }
 
+/// `autostart` サブコマンド。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartAction {
+    Enable,
+    Disable,
+    Status,
+}
+
 /// 解析結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// 従来どおりのデスクトップ起動 (ファイルパスは `open_with` が別途拾う)。
-    Desktop,
+    /// `--data-dir` があればデータの置き場所をすべてその下にする。
+    Desktop { data_dir: Option<PathBuf> },
     Help,
     Version,
     Server(ServerArgs),
@@ -107,6 +128,7 @@ pub enum Command {
         role: DeviceRole,
         args: PairArgs,
     },
+    Autostart(AutostartAction),
 }
 
 /// `--name value` / `--name=value` の値を取り出す。`it` は `--name` の次の位置を指す。
@@ -134,6 +156,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--help") | Some("-h") | Some("help") => return Ok(Command::Help),
         Some("--version") | Some("-V") => return Ok(Command::Version),
         Some("pair") => return parse_pair(&rest[1..]),
+        Some("autostart") => return parse_autostart(&rest[1..]),
         _ => {}
     }
     // `--server` (または `--server` 専用の `--headless`) があるときだけサーバー起動として厳密に解析する。
@@ -141,7 +164,44 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if rest.iter().any(|a| a == "--server" || a == "--headless") {
         return parse_server(rest).map(Command::Server);
     }
-    Ok(Command::Desktop)
+    Ok(Command::Desktop {
+        data_dir: parse_desktop_data_dir(rest)?,
+    })
+}
+
+/// デスクトップ起動の `--data-dir` だけを拾う。ほかの引数 (ファイルパス・OS が付けるフラグ) は
+/// 見ないので、未知のフラグでも起動を止めない。
+fn parse_desktop_data_dir(rest: &[String]) -> Result<Option<PathBuf>, String> {
+    let mut out = None;
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        if name == "--data-dir" {
+            out = Some(PathBuf::from(take_value(name, inline, &mut it)?));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_autostart(rest: &[String]) -> Result<Command, String> {
+    let action = match rest.first().map(String::as_str) {
+        Some("enable") => AutostartAction::Enable,
+        Some("disable") => AutostartAction::Disable,
+        Some("status") => AutostartAction::Status,
+        Some(other) => {
+            return Err(format!(
+                "unknown autostart subcommand: {other} (enable | disable | status)"
+            ))
+        }
+        None => return Err("autostart requires a subcommand: enable | disable | status".into()),
+    };
+    if let Some(extra) = rest.get(1) {
+        return Err(format!("unexpected argument: {extra}"));
+    }
+    Ok(Command::Autostart(action))
 }
 
 fn parse_server(rest: &[String]) -> Result<ServerArgs, String> {
@@ -231,6 +291,34 @@ pub fn should_run_headless(
     explicit_headless || (uses_x11_or_wayland && !has_display(display, wayland_display))
 }
 
+/// `--server` をどう動かすか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerLaunch {
+    /// Tauri の App を作らない (GTK を初期化しない)。`server_mode::run`。
+    Headless,
+    /// ウィンドウ無しの Tauri App + トレイ常駐。再生・Cast・OS メディアコントロールも生きる。
+    Tray,
+}
+
+/// `--server` の動かし方を決める。トレイ常駐にするのは、デスクトップビルドで、`--headless` が無く、
+/// 表示がある (Windows / macOS、または `DISPLAY` か `WAYLAND_DISPLAY` のある Linux / BSD) とき。
+/// サーバー専用ビルド (`desktop_build = false`) は Tauri を含まないので常にヘッドレス。
+pub fn server_launch(
+    explicit_headless: bool,
+    desktop_build: bool,
+    uses_x11_or_wayland: bool,
+    display: Option<&OsStr>,
+    wayland_display: Option<&OsStr>,
+) -> ServerLaunch {
+    if !desktop_build
+        || should_run_headless(explicit_headless, uses_x11_or_wayland, display, wayland_display)
+    {
+        ServerLaunch::Headless
+    } else {
+        ServerLaunch::Tray
+    }
+}
+
 /// この OS の GUI が X11 / Wayland (= 表示サーバーの有無を env で判定できる) か。
 pub const USES_X11_OR_WAYLAND: bool = cfg!(any(
     target_os = "linux",
@@ -300,32 +388,86 @@ fn ignore_console_ctrl_c() {
 #[cfg(not(windows))]
 fn ignore_console_ctrl_c() {}
 
-/// 起動引数を見て、デスクトップ以外の起動ならその処理を行って終了コードを返す。
-/// デスクトップ起動なら `None` (呼び出し側が従来どおり Tauri を起動する)。
-pub fn dispatch() -> Option<i32> {
+/// Tauri (デスクトップ) を起動するときの指定。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopLaunch {
+    /// `Some` ならトレイ常駐モード (`--server` を表示のある環境で起動した)。
+    pub server: Option<ServerArgs>,
+    /// `--data-dir`。
+    pub data_dir: Option<PathBuf>,
+}
+
+/// [`dispatch`] の結果。
+#[derive(Debug)]
+pub enum Dispatch {
+    /// その場で処理した。この終了コードで終わる。
+    Exit(i32),
+    /// Tauri を起動する (通常のデスクトップ起動か、トレイ常駐)。サーバー専用ビルドでは返さない。
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    Desktop(DesktopLaunch),
+}
+
+/// 起動引数を見て、Tauri を起動しない起動ならその処理を行って終了コードを返す。
+/// Tauri を起動するなら [`Dispatch::Desktop`] (呼び出し側が Tauri を起動する)。
+pub fn dispatch() -> Dispatch {
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let cmd = match parse(&args) {
         #[cfg(feature = "desktop")]
-        Ok(Command::Desktop) => return None,
+        Ok(Command::Desktop { data_dir }) => {
+            return Dispatch::Desktop(DesktopLaunch {
+                server: None,
+                data_dir,
+            })
+        }
         // サーバー専用ビルドには WebView が無いので、引数なし (やファイルを開く) の起動は使い方の誤り。
         #[cfg(not(feature = "desktop"))]
-        Ok(Command::Desktop) => {
+        Ok(Command::Desktop { .. }) => {
             attach_parent_console();
             crate::elog!("crateforge: {SERVER_ONLY_MESSAGE}\n\n{USAGE}");
-            return Some(EXIT_USAGE);
+            return Dispatch::Exit(EXIT_USAGE);
         }
         Ok(cmd) => cmd,
         Err(e) => {
             attach_parent_console();
             crate::elog!("crateforge: {e}\n\n{USAGE}");
-            return Some(EXIT_USAGE);
+            return Dispatch::Exit(EXIT_USAGE);
         }
     };
     let attached = attach_parent_console();
-    Some(match cmd {
-        Command::Desktop => unreachable!("handled above"),
+    Dispatch::Exit(match cmd {
+        Command::Desktop { .. } => unreachable!("handled above"),
+        Command::Server(args) => {
+            // 起動元のコンソールをシェルと共有しているときは、シェルで押した Ctrl+C で
+            // サーバーが止まらないようにする (ヘッドレスもトレイ常駐も)。
+            if attached {
+                ignore_console_ctrl_c();
+            }
+            let launch = server_launch(
+                args.headless,
+                cfg!(feature = "desktop"),
+                USES_X11_OR_WAYLAND,
+                std::env::var_os("DISPLAY").as_deref(),
+                std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+            );
+            match launch {
+                ServerLaunch::Headless => crate::server_mode::run(args),
+                ServerLaunch::Tray => {
+                    return Dispatch::Desktop(DesktopLaunch {
+                        data_dir: args.data_dir.clone(),
+                        server: Some(args),
+                    })
+                }
+            }
+        }
+        #[cfg(feature = "desktop")]
+        Command::Autostart(action) => crate::autostart::run_cli(action),
+        #[cfg(not(feature = "desktop"))]
+        Command::Autostart(_) => {
+            crate::elog!("crateforge: {SERVER_AUTOSTART_MESSAGE}");
+            EXIT_USAGE
+        }
         Command::Help => {
             print!("{USAGE}");
             0
@@ -333,12 +475,6 @@ pub fn dispatch() -> Option<i32> {
         Command::Version => {
             println!("crateforge {}", env!("CARGO_PKG_VERSION"));
             0
-        }
-        Command::Server(args) => {
-            if attached {
-                ignore_console_ctrl_c();
-            }
-            crate::server_mode::run(args)
         }
         Command::PairList(args) => pair_list(&args),
         Command::PairApprove { code, role, args } => pair_approve(&code, role, &args),
@@ -648,11 +784,68 @@ mod tests {
             .collect()
     }
 
+    const DESKTOP: Command = Command::Desktop { data_dir: None };
+
     #[test]
     fn no_args_is_desktop() {
-        assert_eq!(parse(&argv(&[])), Ok(Command::Desktop));
+        assert_eq!(parse(&argv(&[])), Ok(DESKTOP));
         // args[0] すら無い (まず無いが) ときもデスクトップ。
-        assert_eq!(parse(&[]), Ok(Command::Desktop));
+        assert_eq!(parse(&[]), Ok(DESKTOP));
+    }
+
+    #[test]
+    fn desktop_data_dir() {
+        assert_eq!(
+            parse(&argv(&["--data-dir", "/tmp/cf", "/a.flac"])),
+            Ok(Command::Desktop {
+                data_dir: Some(PathBuf::from("/tmp/cf"))
+            })
+        );
+        assert_eq!(
+            parse(&argv(&["--unknown", "--data-dir=/tmp/cf"])),
+            Ok(Command::Desktop {
+                data_dir: Some(PathBuf::from("/tmp/cf"))
+            })
+        );
+        assert!(parse(&argv(&["--data-dir"])).is_err());
+    }
+
+    #[test]
+    fn autostart_commands() {
+        assert_eq!(
+            parse(&argv(&["autostart", "enable"])),
+            Ok(Command::Autostart(AutostartAction::Enable))
+        );
+        assert_eq!(
+            parse(&argv(&["autostart", "disable"])),
+            Ok(Command::Autostart(AutostartAction::Disable))
+        );
+        assert_eq!(
+            parse(&argv(&["autostart", "status"])),
+            Ok(Command::Autostart(AutostartAction::Status))
+        );
+        assert!(parse(&argv(&["autostart"])).is_err());
+        assert!(parse(&argv(&["autostart", "on"])).is_err());
+        assert!(parse(&argv(&["autostart", "enable", "x"])).is_err());
+    }
+
+    #[test]
+    fn server_launch_mode() {
+        let some = |s: &'static str| Some(OsStr::new(s));
+        use ServerLaunch::*;
+        // 表示のある環境のデスクトップビルドはトレイ常駐。
+        assert_eq!(server_launch(false, true, true, some(":0"), None), Tray);
+        assert_eq!(server_launch(false, true, true, None, some("wayland-0")), Tray);
+        assert_eq!(server_launch(false, true, false, None, None), Tray); // Windows / macOS
+        // --headless は表示があってもヘッドレス。
+        assert_eq!(server_launch(true, true, true, some(":0"), None), Headless);
+        assert_eq!(server_launch(true, true, false, None, None), Headless);
+        // Linux で表示が無ければヘッドレス。
+        assert_eq!(server_launch(false, true, true, None, None), Headless);
+        assert_eq!(server_launch(false, true, true, some(""), some("")), Headless);
+        // サーバー専用ビルドは常にヘッドレス。
+        assert_eq!(server_launch(false, false, false, None, None), Headless);
+        assert_eq!(server_launch(false, false, true, some(":0"), None), Headless);
     }
 
     #[test]
@@ -660,14 +853,14 @@ mod tests {
         // 「このアプリで開く」のパスや、OS / 起動ツールが付けるフラグで起動を止めない。
         assert_eq!(
             parse(&argv(&["/music/a.flac", "song.mp3"])),
-            Ok(Command::Desktop)
+            Ok(DESKTOP)
         );
         assert_eq!(
             parse(&argv(&["-psn_0_12345", "--some-unknown-flag", "/a.wav"])),
-            Ok(Command::Desktop)
+            Ok(DESKTOP)
         );
         // ファイル名が `pair` でも先頭以外ならパス扱い。
-        assert_eq!(parse(&argv(&["/a.wav", "pair"])), Ok(Command::Desktop));
+        assert_eq!(parse(&argv(&["/a.wav", "pair"])), Ok(DESKTOP));
         // `--` で始まる引数は open_with でもパスとして扱わない (open_with はデスクトップだけ)。
         #[cfg(feature = "desktop")]
         {
