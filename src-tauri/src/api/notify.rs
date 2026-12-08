@@ -74,6 +74,8 @@ pub(crate) struct Coalescer {
 }
 
 impl Coalescer {
+    // 本体は managed state の `Default` で作る (#88)。テストだけが使う。
+    #[cfg(test)]
     pub(crate) const fn new() -> Self {
         Coalescer {
             last_emit: None,
@@ -158,32 +160,41 @@ pub(crate) async fn notify_option(
     SUPPRESS_NOTIFY.scope(suppress, next.run(req)).await
 }
 
-/// アプリ全体で 1 つ (API サーバーを止めて立て直しても間引きの状態は引き継ぐ)。
-static COALESCER: Mutex<Coalescer> = Mutex::new(Coalescer::new());
+/// 間引きの状態。アプリ全体で 1 つ (API サーバーを止めて立て直しても間引きの状態は引き継ぐ)。
+/// 以前はプロセス全体の static だったが、送り先 (`EventSink`) と組にして持ち回るため
+/// managed state に置いて `ApiState` へ渡す (#88)。static のままだと、テストのように
+/// 送り先の違う ApiState が並んだとき、まとめた通知が別の送り先へ届いてしまう。
+pub(crate) type SharedCoalescer = Arc<Mutex<Coalescer>>;
 
-fn emit(app: &tauri::AppHandle, change: LibraryChange) {
-    use tauri::Emitter; // v2 では emit は Emitter トレイト経由。
-    let _ = app.emit("library-changed", change.payload());
+fn emit(events: &crate::app_ctx::EventSink, change: LibraryChange) {
+    events.emit("library-changed", change.payload());
 }
 
 /// `library-changed` を間引いて送る。emit 失敗は無視する。
-pub(crate) fn notify(app: &tauri::AppHandle, change: LibraryChange) {
-    let action = COALESCER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Instant::now(), change, COALESCE_WINDOW);
+/// 送り先は `EventSink` (デスクトップでは WebView と SSE の購読者の両方、#88)。
+pub(crate) fn notify(
+    events: &crate::app_ctx::EventSink,
+    coalescer: &SharedCoalescer,
+    change: LibraryChange,
+) {
+    let action = coalescer.lock().unwrap_or_else(|e| e.into_inner()).push(
+        Instant::now(),
+        change,
+        COALESCE_WINDOW,
+    );
     match action {
-        PushAction::EmitNow(c) => emit(app, c),
+        PushAction::EmitNow(c) => emit(events, c),
         PushAction::ArmTimer(at) => {
-            let app = app.clone();
+            let events = events.clone();
+            let coalescer = Arc::clone(coalescer);
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-                let pending = COALESCER
+                let pending = coalescer
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .fire(Instant::now());
                 if let Some(c) = pending {
-                    emit(&app, c);
+                    emit(&events, c);
                 }
             });
         }

@@ -9,6 +9,7 @@ Crateforge keeps changes to tracks and playlists in an **activity history**. A m
 
 After an operation that can be undone, a toast "{summary} **[Undo]**" appears for 8 seconds. Click it to revert the change. Operations that cannot be undone show only the summary.
 Changes made in one go, such as saving in Get Info, are grouped into one entry.
+Up to 3 of these toasts are shown at once; repeating the same kind of operation (such as changing ratings one after another) replaces a single toast. Earlier operations can still be undone from the history.
 
 **Undo** in the command palette, or `Ctrl+Z` (`Cmd+Z` on macOS), also reverts the latest operation that can be undone. Press it again to go back one more.
 While you are editing text in a field, `Ctrl+Z` still undoes the typing.

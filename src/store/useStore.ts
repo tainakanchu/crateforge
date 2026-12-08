@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { patchAnalysisMap } from "../lib/analysisMap";
 import { LOCAL_CAST_STATUS, type CastDevice, type CastStatus } from "../api/cast";
 import type { SnapshotSyncMode } from "../api/library";
 import { persist, createJSONStorage } from "zustand/middleware";
@@ -18,7 +19,7 @@ import type {
   SortField,
   SortOrder,
   RepeatMode,
-  TrackAnalysis,
+  AnalysisSummary,
   EncodeFormat,
   OriginalAction,
   RipStage,
@@ -104,6 +105,10 @@ export interface Toast {
   key?: string;
   // メッセージの横に出すボタン。押すと onClick してトーストを閉じる。
   action?: ToastAction;
+  // 同時に出す数の上限・同じ種類の置き換えの単位 (toastQueue の upsertToastList)。
+  group?: string;
+  groupKind?: string;
+  groupMax?: number;
 }
 export interface ToastAction {
   label: string;
@@ -114,6 +119,11 @@ export interface ToastOptions {
   durationMs?: number;
   key?: string;
   action?: ToastAction;
+  /** 上限と置き換えの単位。group の直前のトーストと groupKind が同じなら置き換える。 */
+  group?: string;
+  groupKind?: string;
+  /** group のトーストを同時に出す上限 (超えたら古いものから消す)。 */
+  groupMax?: number;
 }
 
 // Similar (dig) タブの絞り込み条件。セッションをまたいで保持する (#151)。
@@ -309,7 +319,7 @@ interface AppState extends PersistedSettings {
   crateSections: CrateSection[];
 
   // 音声解析 (BPM/key/energy) のキャッシュと進捗 — セッション内のみ、永続化しない
-  analysisByTrack: Map<number, TrackAnalysis>;
+  analysisByTrack: Map<number, AnalysisSummary>;
   analysisActive: { done: number; total: number } | null;
   // Similar タブの基準トラック。null なら再生中の曲を基準にする。
   similarBaseTrackId: number | null;
@@ -425,7 +435,9 @@ interface AppState extends PersistedSettings {
   setLastSyncDestRoot: (dir: string | null) => void;
 
   // Analysis
-  setAnalyses: (list: TrackAnalysis[]) => void;
+  setAnalyses: (list: AnalysisSummary[]) => void;
+  /** `trackIds` の曲だけ解析結果を差し替える (`fresh` に無い曲はマップから外す)。#294 */
+  patchAnalyses: (trackIds: number[], fresh: AnalysisSummary[]) => void;
   setAnalysisActive: (v: { done: number; total: number } | null) => void;
   // USB export
   setUsbExportSettings: (patch: Partial<UsbExportSettings>) => void;
@@ -1065,6 +1077,10 @@ export const useStore = create<AppState>()(
 
       setAnalyses: (list) =>
         set({ analysisByTrack: new Map(list.map((a) => [a.trackId, a])) }),
+      patchAnalyses: (trackIds, fresh) =>
+        set((state) => ({
+          analysisByTrack: patchAnalysisMap(state.analysisByTrack, trackIds, fresh),
+        })),
       setAnalysisActive: (v) => set({ analysisActive: v }),
       setRipStatus: (s) => set({ ripStatus: s }),
       appendRipLog: (line) =>
@@ -1119,6 +1135,9 @@ export const useStore = create<AppState>()(
           durationMs: options.durationMs ?? 3200,
           key: options.key,
           action: options.action,
+          group: options.group,
+          groupKind: options.groupKind,
+          groupMax: options.groupMax,
         };
         set((state) => ({ toasts: upsertToastList(state.toasts, toast) }));
         return id;

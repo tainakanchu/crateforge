@@ -18,7 +18,10 @@ import {
   formatActivityTime,
   formatActivityTimestamp,
   formatItemCount,
+  listNewestActivity,
+  markActivityUndone,
   moreChangesLabel,
+  staleActivityIds,
   nextBeforeId,
   previewChanges,
   undoResultMessage,
@@ -58,22 +61,35 @@ export function ActivityDialog() {
   const [now, setNow] = useState(() => Date.now());
 
   // 読み直しで表示中の件数を保つ (「さらに表示」で読んだぶんを畳まない)。
+  const itemsRef = useRef<ActivitySummary[]>([]);
+  itemsRef.current = items;
   const countRef = useRef(0);
   countRef.current = items.length;
   const reloadSeq = useRef(0);
 
   const reload = useCallback(async () => {
     const seq = ++reloadSeq.current;
-    const limit = Math.max(ACTIVITY_PAGE_SIZE, countRef.current);
     try {
-      const list = await activityApi.listActivity(limit);
+      // 1 回 200 件までなので、200 件を超えて読んでいたら続けて読む (表示中の件数を減らさない)。
+      const { list, hasMore: more } = await listNewestActivity(
+        countRef.current,
+        activityApi.listActivity,
+      );
       if (seq !== reloadSeq.current) return;
+      // 記録が変わった行 (合流で変更が増えた・取り消し済みになった) だけ詳細を取り直す。
+      // 変わっていない行の詳細は残す (展開中の行を「読み込み中…」でちらつかせない)。
+      const stale = staleActivityIds(itemsRef.current, list);
       setItems(list);
-      setHasMore(list.length >= limit);
+      setHasMore(more);
       setLoadError(null);
       setNow(Date.now());
-      // 一覧が変わったら詳細は取り直す (取り消し済みになった、など)。
-      setDetails({});
+      if (stale.size > 0) {
+        setDetails((d) => {
+          const next = { ...d };
+          for (const id of stale) delete next[id];
+          return next;
+        });
+      }
     } catch (err) {
       if (seq !== reloadSeq.current) return;
       setLoadError(`${err}`);
@@ -180,7 +196,13 @@ export function ActivityDialog() {
         delete next[id];
         return next;
       });
-      setItems((cur) => cur.map((a) => (a.id === id ? result.activity : a)));
+      // 元の行は取り消し済みにしてその場に残し (展開を保つ)、取り消しの記録を先頭に足す。
+      setItems((cur) => markActivityUndone(cur, id, result.activity));
+      setDetails((d) => {
+        const next = { ...d };
+        delete next[id];
+        return next;
+      });
       scheduleReload();
     },
     [expand, pushToast, scheduleReload],

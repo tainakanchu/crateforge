@@ -13,8 +13,14 @@ import { ratingToStars, starsText } from "./rating";
 
 /** 一覧を 1 回に読む件数 (「さらに表示」1 回ぶん)。 */
 export const ACTIVITY_PAGE_SIZE = 50;
+/** `list_activity` が 1 回に返す最大件数 (バックエンドの上限と同じ)。 */
+export const ACTIVITY_LIST_MAX = 200;
 /** 「元に戻す」付きトーストの表示時間 (通常の 3.2 秒より長め)。 */
 export const ACTIVITY_TOAST_MS = 8000;
+/** 操作の記録のトーストを同時に出す上限。超えたら古いものから消す。 */
+export const ACTIVITY_TOAST_MAX = 3;
+/** 操作の記録のトーストの group (上限・同じ種類の置き換えの単位)。 */
+export const ACTIVITY_TOAST_GROUP = "activity";
 /** 展開した行で最初に見せる変更の件数。残りは「他 N 件」。 */
 export const ACTIVITY_CHANGES_PREVIEW = 20;
 
@@ -36,19 +42,36 @@ export function shouldToastActivity(event: Pick<ActivityRecordedEvent, "source">
  * 記録に失敗したとき (id 0) は要約だけの成功トースト。group 合流で戻せなくなったら同じトーストを置き換える。
  */
 export function activityToastView(
-  event: Pick<ActivityRecordedEvent, "id" | "undoable">,
-): { kind: "info" | "success"; withUndo: boolean; key: string | undefined } {
+  event: Pick<ActivityRecordedEvent, "id" | "undoable" | "kind">,
+): {
+  kind: "info" | "success";
+  withUndo: boolean;
+  key: string | undefined;
+  /** 同じ group の直前のトーストが同じ種類なら置き換える (評価を続けて変えても 1 枚)。 */
+  groupKind: string;
+} {
   const withUndo = event.undoable && event.id > 0;
   return {
     kind: withUndo ? "info" : "success",
     withUndo,
     key: event.id > 0 ? activityToastKey(event.id) : undefined,
+    groupKind: event.kind,
   };
 }
 
-/** 取り消しの記録か (Key の上書きなど、解析結果マップに合成している値を読み直すため)。 */
+/** 取り消しの記録か (取り消した側が結果を知らせるので、記録のトーストは出さない)。 */
 export function isUndoRecord(event: Pick<ActivityRecordedEvent, "kind">): boolean {
   return event.kind === "undo";
+}
+
+/**
+ * 解析結果マップを引き直す曲。取り消しで Key の上書きが戻った曲だけ (それ以外は空 = 引き直さない)。
+ */
+export function analysisRefreshIds(
+  event: Pick<ActivityRecordedEvent, "kind" | "analysisTrackIds">,
+): number[] {
+  if (!isUndoRecord(event)) return [];
+  return event.analysisTrackIds ?? [];
 }
 
 const FIELD_LABELS: Record<string, string> = {
@@ -360,4 +383,67 @@ export function appendActivityPage(
 /** 次のページの beforeId (一覧の最後の id)。空なら undefined。 */
 export function nextBeforeId(list: readonly Pick<ActivitySummary, "id">[]): number | undefined {
   return list.length > 0 ? list[list.length - 1].id : undefined;
+}
+
+/**
+ * 新しい順に `count` 件 (最低 1 ページ) を読み直す。`list_activity` は 1 回 200 件までなので、
+ * 「さらに表示」で 200 件を超えて読んでいても 200 件ずつ続けて読み、表示中の件数を減らさない。
+ * `hasMore` は続きがあるか (最後のページが満杯だった)。
+ */
+export async function listNewestActivity(
+  count: number,
+  fetchPage: (limit: number, beforeId?: number) => Promise<ActivitySummary[]>,
+): Promise<{ list: ActivitySummary[]; hasMore: boolean }> {
+  const want = Math.max(ACTIVITY_PAGE_SIZE, count);
+  let list: ActivitySummary[] = [];
+  let beforeId: number | undefined;
+  while (list.length < want) {
+    const limit = Math.min(ACTIVITY_LIST_MAX, want - list.length);
+    const page = await fetchPage(limit, beforeId);
+    list = appendActivityPage(list, page);
+    if (page.length < limit) return { list, hasMore: false };
+    beforeId = nextBeforeId(list);
+  }
+  return { list, hasMore: true };
+}
+
+/**
+ * 読み直しで中身が変わった記録の id (合流で更新された・取り消し状態が変わった)。
+ * 前の一覧に無かった記録は含めない (詳細をまだ読んでいない)。
+ */
+export function staleActivityIds(
+  before: readonly ActivitySummary[],
+  after: readonly ActivitySummary[],
+): Set<number> {
+  const prev = new Map(before.map((a) => [a.id, a]));
+  const stale = new Set<number>();
+  for (const a of after) {
+    const p = prev.get(a.id);
+    if (p && (p.updatedAt !== a.updatedAt || p.undoState !== a.undoState)) stale.add(a.id);
+  }
+  return stale;
+}
+
+/**
+ * 一覧の記録 `id` を取り消したあとの一覧: 元の行は取り消し済みにしてその場に残し
+ * (展開状態を保つ)、取り消しの記録を先頭に足す (読み直しで来る形と同じ)。
+ */
+export function markActivityUndone(
+  items: readonly ActivitySummary[],
+  id: number,
+  undoRecord: ActivitySummary,
+): ActivitySummary[] {
+  const marked = items
+    .filter((a) => a.id !== undoRecord.id)
+    .map((a) =>
+      a.id === id
+        ? {
+            ...a,
+            undoState: "undone" as const,
+            undoneAt: undoRecord.createdAt,
+            undoActivityId: undoRecord.id,
+          }
+        : a,
+    );
+  return [undoRecord, ...marked];
 }

@@ -36,6 +36,7 @@ fn undo_ok(db: &Database, id: i64) -> (ActivitySummary, usize, usize) {
             activity,
             reverted,
             skipped,
+            ..
         } => (activity, reverted, skipped),
         other => panic!("expected undone: {other:?}"),
     }
@@ -123,6 +124,45 @@ fn metadata_edit_is_recorded_and_undone() {
         undo(&db, 9999, false, Source::Desktop),
         Err(UndoError::NotFound)
     ));
+}
+
+#[test]
+fn undo_reports_tracks_whose_key_override_changed() {
+    let db = db_with_tracks(2);
+    // Key の上書きを含む編集: 取り消すと解析結果マップを引き直す曲として返す。
+    let mut j = desktop();
+    j.apply_track_edit(&db, 1, &edit(|e| e.key_camelot_user = Some(Some("8a".into()))))
+        .unwrap()
+        .unwrap();
+    j.apply_track_edit(&db, 2, &edit(|e| e.name = Some("N".into())))
+        .unwrap()
+        .unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert!(rec.analysis_track_ids.is_empty(), "記録の通知には入れない");
+    match undo(&db, rec.id, false, Source::Desktop).unwrap() {
+        UndoOutcome::Undone {
+            activity,
+            analysis_track_ids,
+            ..
+        } => {
+            assert_eq!(analysis_track_ids, vec![1]);
+            assert_eq!(recorded_of(&activity, &analysis_track_ids).analysis_track_ids, vec![1]);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Key に触れない編集の取り消しは空 (画面は解析結果を引き直さない)。
+    let mut j = desktop();
+    j.apply_track_edit(&db, 1, &edit(|e| e.year = Some(Some(1990))))
+        .unwrap()
+        .unwrap();
+    let rec = j.commit(&db).unwrap();
+    match undo(&db, rec.id, false, Source::Desktop).unwrap() {
+        UndoOutcome::Undone {
+            analysis_track_ids, ..
+        } => assert!(analysis_track_ids.is_empty()),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -370,11 +410,15 @@ fn playlist_delete_restores_same_persistent_id() {
 fn folder_delete_and_artwork_are_not_undoable() {
     let db = db_with_tracks(2);
     let folder = db.create_playlist("F", None, true).unwrap();
+    db.create_playlist("child", folder.persistent_id.as_deref(), false)
+        .unwrap();
     let mut j = desktop();
     j.delete_playlist(&db, folder.playlist_id, true).unwrap();
     let rec = j.commit(&db).unwrap();
     assert!(!rec.undoable);
     assert_eq!(rec.kind, "playlist_folder_delete");
+    // 中身も消したかは要約で分かる (成功のトーストは記録の要約だけ)。
+    assert_eq!(rec.summary, "フォルダ「F」を中身 (1 件) ごと削除");
     let r = row(&db, rec.id);
     assert_eq!(r.undo_state, "unavailable");
     assert_eq!(r.undo_reason.as_deref(), Some(REASON_FOLDER));
@@ -382,6 +426,12 @@ fn folder_delete_and_artwork_are_not_undoable() {
         undo(&db, rec.id, false, Source::Desktop),
         Err(UndoError::NotUndoable(_))
     ));
+
+    let folder = db.create_playlist("G", None, true).unwrap();
+    let mut j = desktop();
+    j.delete_playlist(&db, folder.playlist_id, false).unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.summary, "フォルダ「G」を削除（中身は残しています）");
 
     let mut j = desktop();
     j.artwork_changed(&db, &[1, 2], false);

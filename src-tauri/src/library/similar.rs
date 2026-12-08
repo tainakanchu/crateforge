@@ -1,8 +1,10 @@
 //! 類似曲の検索 (GUI の `get_similar` と `GET /api/tracks/:id/similar` の共通手順)。
 
+use std::collections::HashMap;
+
 use crate::analyzer::similarity::{rank_similar, SimilarOpts};
 use crate::db::Database;
-use crate::models::SimilarHit;
+use crate::models::{SimilarHit, Track};
 
 /// `limit` を指定しなかったときの件数 (GUI / API 共通)。
 pub const DEFAULT_SIMILAR_LIMIT: usize = 25;
@@ -14,6 +16,10 @@ pub const DEFAULT_SIMILAR_LIMIT: usize = 25;
 ///   `limit` より少なく返ることがある (順位付けの後で飛ばすため。従来どおり)。
 ///
 /// 返す `Track.bpm` は DB の値そのまま。実効 BPM (タグ ?? 解析値) への補完は HTTP アダプタが行う。
+///
+/// 母集合はキャッシュ版 ([`Database::get_all_analysis_cached`]。内容・行順は毎回読み直すのと同じ)。
+/// ヒット曲は 1 回の問い合わせ ([`Database::get_tracks_by_ids`]) でまとめて引き、順位の順に並べ直す
+/// (結果・順序は 1 件ずつ引いていた頃と同じ)。
 pub fn similar_hits(
     db: &Database,
     track_id: i64,
@@ -24,16 +30,36 @@ pub fn similar_hits(
         Some(b) if !b.vector.is_empty() => b,
         _ => return Ok(Vec::new()),
     };
-    let all = db.get_all_analysis()?;
+    let all = db.get_all_analysis_cached()?;
     let ranked = rank_similar(&base, &all, opts, limit);
 
-    let mut hits = Vec::with_capacity(ranked.len());
-    for (tid, distance) in ranked {
-        if let Ok(Some(track)) = db.get_track_by_track_id(tid) {
-            hits.push(SimilarHit { track, distance });
+    let ids: Vec<i64> = ranked.iter().map(|(tid, _)| *tid).collect();
+    match db.get_tracks_by_ids(&ids) {
+        Ok(tracks) => {
+            // get_tracks_by_ids は入力順で、無い ID は飛ばす (重複 ID はその回数ぶん返す)。
+            // 対応を取りやすいよう track_id で引けるようにしてから、順位の順に並べる。
+            let by_id: HashMap<i64, Track> =
+                tracks.into_iter().map(|t| (t.track_id, t)).collect();
+            Ok(ranked
+                .into_iter()
+                .filter_map(|(tid, distance)| {
+                    by_id.get(&tid).map(|track| SimilarHit {
+                        track: track.clone(),
+                        distance,
+                    })
+                })
+                .collect())
         }
+        // 以前は 1 件ずつ引き、引けなかった曲 (エラーを含む) は黙って飛ばしていた。
+        // まとめて引くのに失敗したときはその挙動に戻す。
+        Err(_) => Ok(ranked
+            .into_iter()
+            .filter_map(|(tid, distance)| match db.get_track_by_track_id(tid) {
+                Ok(Some(track)) => Some(SimilarHit { track, distance }),
+                _ => None,
+            })
+            .collect()),
     }
-    Ok(hits)
 }
 
 #[cfg(test)]
