@@ -4,8 +4,13 @@
 // 2. "ペアリング開始" → POST /api/pair/start → コードを大きく表示
 // 3. ユーザーがデスクトップ側「設定 → モバイル / API → 端末を承認」にコードを入力
 // 4. GET /api/pair/poll をポーリングして approved になったら接続完了
+//
+// サーバー追加モード（/connect?add=1。サーバー一覧の「追加」「近くのサーバー」から。#92）:
+// 承認後は core の addServer で、今の接続を保ったまま確認して登録・切替する（失敗しても今の接続は
+// そのまま）。成功したら前の画面へ。新しいサーバーに切り替わるとキューが消えるので、キューがあれば先に確認する。
+// address=… でアドレスを入れた状態で開き、pair=1 ならそのままペアリングを始める。
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   View,
   Text,
@@ -16,33 +21,34 @@ import {
   ScrollView,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Device from "expo-device";
-import {
-  isAvailable as mdnsIsAvailable,
-  startDiscovery,
-  stopDiscovery,
-  addServiceFoundListener,
-  type DiscoveredService,
-} from "expo-crateforge-mdns";
+import type { DiscoveredService } from "expo-crateforge-mdns";
 
 import {
   ApiClient,
   DESKTOP_PAIR_APPROVE_PATH,
   PAIRING_EXPIRED_MESSAGE,
   type PairingSession,
-  dedupeDiscovered,
   describeApiError,
+  discoveredBaseUrl,
   discoveredKey,
+  matchDiscovered,
   startPairingSession,
+  toDiscoveredCandidate,
   useConnection,
 } from "@crateforge/core";
 import { PALETTE, TV_FONT, FOCUS_RING } from "@/theme/palette";
+import { discoveryAvailable, useDiscovery } from "@/lib/mdnsDiscovery";
+import { confirmQueueLoss } from "@/lib/confirm";
 
 type Phase = "input" | "polling" | "error";
 
 // ネイティブ mDNS モジュールが使えるか（Expo Go / web / 旧 dev build では false）。
 // false のときは探索 UI を出さず、従来どおり IP:port の手入力のみで動かす。
-const DISCOVERY_AVAILABLE = mdnsIsAvailable();
+const DISCOVERY_AVAILABLE = discoveryAvailable();
+
+const NO_SERVERS = {};
 
 // Android TV の Gboard は全角固定になりがちで、IP:port が全角で入力されると接続に失敗する。
 // 入力時に全角英数字/記号（U+FF01..U+FF5E）と全角スペース（U+3000）を半角へ正規化する。
@@ -53,14 +59,19 @@ function toHalfWidth(s: string): string {
 }
 
 export default function ConnectScreen() {
-  const [address, setAddress] = useState("");
+  const router = useRouter();
+  const params = useLocalSearchParams<{ add?: string; address?: string; pair?: string }>();
+  const addMode = params.add === "1";
+  const servers = useConnection((s) => s.servers) ?? NO_SERVERS;
+  const hasServers = Object.keys(servers).length > 0;
+  const [address, setAddress] = useState(params.address ?? "");
   const [phase, setPhase] = useState<Phase>("input");
   const [code, setCode] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [addressFocused, setAddressFocused] = useState(false);
   const [btnFocused, setBtnFocused] = useState(false);
-  const [discovered, setDiscovered] = useState<DiscoveredService[]>([]);
   const [discoveredFocusKey, setDiscoveredFocusKey] = useState<string | null>(null);
+  const [savedFocused, setSavedFocused] = useState(false);
   // 進行中のペアリング（core の状態機械）。cancel でポーリングごと止まる。
   const pairingRef = useRef<PairingSession | null>(null);
 
@@ -73,20 +84,15 @@ export default function ConnectScreen() {
     return () => stopPolling();
   }, [stopPolling]);
 
-  // mDNS 探索: フォームが出ている間（polling 以外）だけ走らせる。
-  // ネイティブが無ければ何もしない（startDiscovery 等は no-op）。
-  // polling に入ると cleanup で stopDiscovery され、戻ると再開する。
-  useEffect(() => {
-    if (!DISCOVERY_AVAILABLE || phase === "polling") return;
-    startDiscovery();
-    const sub = addServiceFoundListener((svc) => {
-      setDiscovered((prev) => dedupeDiscovered(prev, svc));
-    });
-    return () => {
-      sub.remove();
-      stopDiscovery();
-    };
-  }, [phase]);
+  // mDNS 探索: フォームが出ている間（polling 以外）だけ走らせる（結果は接続ストアにも渡る）。
+  // ネイティブが無ければ何もしない。
+  const found = useDiscovery(DISCOVERY_AVAILABLE && phase !== "polling");
+  // 登録済みのサーバーは出さない（切替はサーバー一覧から。ペアリングし直さない）。
+  const discovered = useMemo(() => {
+    const candidates = found.map(toDiscoveredCandidate).filter((c) => c != null);
+    const unknown = new Set(matchDiscovered(servers, candidates).unknown.map((c) => c.baseUrl));
+    return found.filter((svc) => unknown.has(discoveredBaseUrl(svc)));
+  }, [found, servers]);
 
   // pairStart → コード表示 → 承認確認のポーリング（core の pairingSession）。
   const startPairing = useCallback(
@@ -123,6 +129,18 @@ export default function ConnectScreen() {
           if (ev.type === "code") {
             setCode(ev.code);
           } else if (ev.type === "approved") {
+            if (addMode) {
+              void (async () => {
+                const res = await useConnection.getState().addServer(trimmed, ev.token);
+                if (res.ok) {
+                  if (router.canGoBack()) router.back();
+                  else router.replace("/");
+                  return;
+                }
+                fail(res.error);
+              })();
+              return;
+            }
             // Gate が / へリダイレクトする
             void useConnection.getState().connect(trimmed, ev.token);
           } else if (ev.type === "expired") {
@@ -134,37 +152,52 @@ export default function ConnectScreen() {
         },
       });
     },
-    [stopPolling],
+    [stopPolling, addMode, router],
+  );
+
+  /** 追加モードでキューがあれば確認してから始める。 */
+  const startWithConfirm = useCallback(
+    async (addr: string) => {
+      if (addMode && !(await confirmQueueLoss())) return;
+      startPairing(addr);
+    },
+    [addMode, startPairing],
   );
 
   const handleStart = useCallback(() => {
-    startPairing(address);
-  }, [address, startPairing]);
+    void startWithConfirm(address);
+  }, [address, startWithConfirm]);
 
-  // 探索結果を選んだら探索を止め、その IP:port でペアリングを開始する。
+  // 探索結果を選んだら、その IP:port でペアリングを開始する（ポーリング中は探索が止まる）。
   const handlePickDiscovered = useCallback(
     (svc: DiscoveredService) => {
       const addr = discoveredKey(svc);
-      stopDiscovery();
       setAddress(addr);
-      startPairing(addr);
+      void startWithConfirm(addr);
     },
-    [startPairing],
+    [startWithConfirm],
   );
+
+  // サーバー一覧の「近くのサーバー」から来たら、そのアドレスでペアリングを始める（1 回だけ）。
+  const autoPairStarted = useRef(false);
+  useEffect(() => {
+    if (autoPairStarted.current || params.pair !== "1" || !params.address) return;
+    autoPairStarted.current = true;
+    void startWithConfirm(params.address);
+  }, [params.pair, params.address, startWithConfirm]);
 
   const handleRetry = useCallback(() => {
     stopPolling();
     setPhase("input");
     setCode(null);
     setErrorMsg(null);
-    setDiscovered([]);
   }, [stopPolling]);
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Crateforge TV</Text>
-        <Text style={styles.subtitle}>デスクトップとペアリング</Text>
+        <Text style={styles.subtitle}>{addMode ? "サーバーを追加" : "デスクトップとペアリング"}</Text>
 
         {phase !== "polling" && (
           <>
@@ -218,6 +251,18 @@ export default function ConnectScreen() {
                 )}
               </View>
             )}
+
+            {hasServers && !addMode ? (
+              <Pressable
+                style={[styles.button, styles.secondaryButton, savedFocused && styles.buttonFocused]}
+                onPress={() => router.push("/servers")}
+                onFocus={() => setSavedFocused(true)}
+                onBlur={() => setSavedFocused(false)}
+                accessibilityLabel="保存済みのサーバー"
+              >
+                <Text style={styles.buttonText}>保存済みのサーバー</Text>
+              </Pressable>
+            ) : null}
           </>
         )}
 
