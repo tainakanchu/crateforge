@@ -43,7 +43,8 @@ export function TriagePanel({
   const setRightRailVisible = useStore((s) => s.setRightRailVisible);
   const setRailTab = useStore((s) => s.setRailTab);
   const pushToast = useStore((s) => s.pushToast);
-  const playback = useStore((s) => s.playback);
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
+  const isPlaying = useStore((s) => s.playback.isPlaying);
   const setTracks = useStore((s) => s.setTracks);
 
   const panelRef = useRef<HTMLDivElement>(null);
@@ -255,8 +256,8 @@ export function TriagePanel({
 
   const isPlayingThis =
     track != null &&
-    playback.currentTrackId === track.trackId &&
-    playback.isPlaying;
+    currentTrackId === track.trackId &&
+    isPlaying;
 
   if (tracks.length === 0) {
     return (
