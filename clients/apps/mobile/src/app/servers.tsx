@@ -25,6 +25,7 @@ import {
   type ApiErrorKind,
   type ServerEntry,
   pairingCandidates,
+  serverUrls,
   selectIsOffline,
   serverLabel,
   serverNeedsPairing,
@@ -156,6 +157,13 @@ export default function ServersScreen() {
       subtitle: entry.baseUrl,
       actions: [
         { label: "名前を変更", onPress: () => setRenaming(entry) },
+        // 他に覚えているアドレス（VPN・前の IP 等）。使わなくなったものだけ利用者が忘れさせる。
+        ...serverUrls(entry)
+          .slice(1)
+          .map((u) => ({
+            label: `${hostOf(u)} を忘れる`,
+            onPress: () => void useConnection.getState().forgetServerUrl(entry.id, u),
+          })),
         { label: "削除", destructive: true, onPress: () => confirmRemove(entry) },
       ],
     });

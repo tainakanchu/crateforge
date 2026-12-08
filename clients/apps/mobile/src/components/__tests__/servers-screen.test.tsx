@@ -49,7 +49,12 @@ let alertSpy: jest.SpyInstance;
 // コピーされて復元されないため）。各テストの前に元へ戻す。
 const original = (() => {
   const s = useConnection.getState();
-  return { switchServer: s.switchServer, removeServer: s.removeServer, renameServer: s.renameServer };
+  return {
+    switchServer: s.switchServer,
+    removeServer: s.removeServer,
+    renameServer: s.renameServer,
+    forgetServerUrl: s.forgetServerUrl,
+  };
 })();
 function stub<K extends keyof typeof original>(name: K, impl: jest.Mock): jest.Mock {
   useConnection.setState({ [name]: impl } as never);
@@ -159,6 +164,26 @@ it("削除は確認してから", async () => {
   expect(rm).not.toHaveBeenCalled();
   await act(async () => pressAlertButton("削除"));
   expect(rm).toHaveBeenCalledWith(B);
+});
+
+it("他に覚えているアドレスはメニューから忘れさせられる（最後につながったアドレスは出さない）", async () => {
+  const forget = stub("forgetServerUrl", jest.fn().mockResolvedValue(undefined));
+  useConnection.setState((st) => ({
+    servers: {
+      ...st.servers,
+      [A]: { ...st.servers[A], urls: ["http://10.0.0.1:8787", "http://vpn.example:8787"] },
+    },
+  }));
+  await render(<ServersScreen />);
+  await act(async () => {
+    await fireEvent.press(screen.getByLabelText("母艦 のメニュー"));
+  });
+  const sheet = useActionSheet.getState().current;
+  expect(sheet?.subtitle).toBe("http://10.0.0.1:8787");
+  const actions = sheet?.actions ?? [];
+  expect(actions.map((a) => a.label)).toEqual(["名前を変更", "vpn.example:8787 を忘れる", "削除"]);
+  await act(async () => actions.find((a) => a.label === "vpn.example:8787 を忘れる")?.onPress?.());
+  expect(forget).toHaveBeenCalledWith(A, "http://vpn.example:8787");
 });
 
 it("長押しでもメニューを開ける", async () => {

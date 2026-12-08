@@ -28,7 +28,9 @@ import {
   isValidServerId,
   matchDiscovered,
   pickPreferredServer,
+  serverUrls,
   syntheticServerId,
+  withFrontUrl,
   toDiscoveredCandidate,
 } from "../lib/servers";
 import type { DiscoveredService, Health, ServerEntry } from "../lib/types";
@@ -152,6 +154,11 @@ export interface ConnectionState {
   /** 端末側の表示名を付ける（null/空文字で解除）。 */
   renameServer: (id: string, alias: string | null) => Promise<void>;
   /**
+   * そのサーバーの既知のアドレスから 1 つ忘れる（利用者の操作だけで消す。最後の 1 つは消さない）。
+   * 今つないでいるセッションはそのまま。
+   */
+  forgetServerUrl: (id: string, url: string) => Promise<void>;
+  /**
    * 切断する（自動再接続しない＝アクティブを外す）。既定はサーバーを一覧からもトークンごと消す（TV など従来どおり）。
    * keepUrl でサーバーを一覧に残し、keepToken でトークンも残す（lastBaseUrl / lastToken として接続画面に初期表示）。
    */
@@ -238,12 +245,6 @@ async function probe(baseUrl: string, token: string | null, signal?: AbortSignal
  * （登録 URL を不用意に書き換えない）。
  */
 const PRIMARY_GRACE_MS = 300;
-
-/**
- * 代替 URL でつないだときに、登録 URL がまだ生きているかを確かめる時間（ms）。生きていれば登録 URL を残し
- * （遅いだけの VPN 等）、答えなければ登録を実際につないだ URL に直す（DHCP で IP が変わった等）。
- */
-const REGISTERED_CHECK_MS = 2000;
 
 /** 応答した serverId が登録エントリのサーバーと見なせるか。 */
 function sameServer(entryId: string, probedId: string | null): boolean {
@@ -337,7 +338,8 @@ async function writeRegistry(
       id: e.id,
       name: e.name,
       alias: e.alias,
-      baseUrl: e.baseUrl,
+      baseUrl: serverUrls(e)[0],
+      urls: serverUrls(e),
       hasToken: e.hasToken,
       lastConnectedAt: e.lastConnectedAt,
       addedAt: e.addedAt,
@@ -355,11 +357,15 @@ function parseEntry(raw: unknown): ServerEntry | null {
   const r = raw as Partial<ServerEntry> | null;
   if (!r || typeof r.id !== "string" || typeof r.baseUrl !== "string" || r.baseUrl === "") return null;
   if (!isValidServerId(r.id)) return null;
+  // 既知のアドレス（旧データは baseUrl だけ）。baseUrl を先頭にそろえる。
+  const saved = Array.isArray(r.urls) ? r.urls.filter((u): u is string => typeof u === "string" && u !== "") : [];
+  const urls = withFrontUrl(saved.length > 0 && saved[0] !== r.baseUrl ? [r.baseUrl, ...saved] : saved, r.baseUrl);
   return {
     id: r.id,
     name: typeof r.name === "string" ? r.name : null,
     alias: typeof r.alias === "string" ? r.alias : null,
     baseUrl: r.baseUrl,
+    urls,
     hasToken: r.hasToken === true,
     lastConnectedAt: typeof r.lastConnectedAt === "number" ? r.lastConnectedAt : null,
     addedAt: typeof r.addedAt === "number" ? r.addedAt : 0,
@@ -661,32 +667,16 @@ function withRegistryLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** resetConnection の世代（テストで前のテストの後始末が次のテストの状態を書き換えないように）。 */
-let connectionEpoch = 0;
-
 /** 登録の削除の通し番号と、id ごとの削除時点。始まった後に対象が削除された commit を捨てるのに使う。 */
 let removalSeq = 0;
 const removedAtSeq = new Map<string, number>();
 
 function markRemoved(id: string): void {
   removedAtSeq.set(id, ++removalSeq);
-  sessionAltUrls.delete(id);
 }
 
 function removedSince(id: string | null, since: number): boolean {
   return id != null && (removedAtSeq.get(id) ?? -1) > since;
-}
-
-/**
- * このセッションで分かった、サーバーごとの代替 URL（登録 URL の代わりにつないだ URL）。
- * connect / recheck がこの URL で入り直しても、登録 URL を代替 URL で上書きしないのに使う。
- */
-const sessionAltUrls = new Map<string, Set<string>>();
-
-function rememberAltUrl(id: string, url: string): void {
-  let set = sessionAltUrls.get(id);
-  if (!set) sessionAltUrls.set(id, (set = new Set()));
-  set.add(url);
 }
 
 /** connect の世代（後から始まった connect・他の操作が状態を書き換えたかの判定用）。 */
@@ -710,13 +700,8 @@ type ProbeOutcome =
   | {
       id: string;
       ok: true;
-      /** 今回つなぐ URL。 */
+      /** 今回つなぐ URL（commit がそのサーバーの既知のアドレスの先頭へ動かす）。 */
       url: string;
-      /**
-       * 登録に保存する URL。登録 URL が外れたと確かめられたときだけ代替 URL に変える
-       * （遅いだけの登録 URL（VPN 等）を LAN の代替 URL で上書きしない）。
-       */
-      entryUrl: string;
       token: string | null;
       health: Health;
     }
@@ -732,10 +717,8 @@ export function resetConnection(): void {
   recheckInFlight = null;
   failoverInFlight = null;
   registryQueue = Promise.resolve();
-  connectionEpoch++;
   removalSeq = 0;
   removedAtSeq.clear();
-  sessionAltUrls.clear();
   opGen++;
   useConnection.setState({
     baseUrl: null,
@@ -793,7 +776,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
   const persist = (servers: Record<string, ServerEntry>, legacyServerId = get().legacyServerId) =>
     writeRegistry(servers, meta, legacyServerId);
 
-  /** mDNS で見つかった、このサーバーの代替 URL 候補（登録 URL を除く）。 */
+  /** mDNS で見つかった、このサーバーのアドレス候補（既知のアドレスを除く）。 */
   const altUrlsFor = (entry: ServerEntry): string[] => {
     const { servers, discovered } = get();
     if (discovered.length === 0) return [];
@@ -801,86 +784,37 @@ export const useConnection = create<ConnectionState>((set, get) => {
     // TXT の serverId が登録 id と一致した候補だけを代替 URL にする。serverId を出さない候補は
     // 誰か分からないので叩かない（health はトークン必須で、未確認の相手＝LAN 上の偽装広告に
     // このサーバーのトークンを送ることになるため。新しいサーバーは TXT に serverId を出す）。
-    const urls = (match.known[entry.id] ?? []).filter((u) => u !== entry.baseUrl);
+    const known = serverUrls(entry);
+    const urls = (match.known[entry.id] ?? []).filter((u) => !known.includes(u));
     return urls.slice(0, MAX_ALT_URLS);
   };
 
   /**
-   * 登録 URL が外れていると分かったら、登録をつないだ代替 URL に直す（ロックの中で、まだ同じ登録 URL のまま・
-   * その後に削除されていないときだけ）。
-   */
-  const repairRegisteredUrl = (id: string, deadUrl: string, altUrl: string, since: number): Promise<void> => {
-    const epoch = connectionEpoch;
-    return withRegistryLock(async () => {
-      if (epoch !== connectionEpoch || removedSince(id, since)) return;
-      const cur = get();
-      const e = cur.servers[id];
-      if (!e || e.baseUrl !== deadUrl) return;
-      const servers = { ...cur.servers, [id]: { ...e, baseUrl: altUrl } };
-      set({ servers });
-      await persist(servers);
-    }).catch((err: unknown) => {
-      console.warn("[connection] repairing registered URL failed:", err);
-    });
-  };
-
-  /** 登録 URL が（短い時間で）このサーバーとして答えるか。 */
-  const registeredAlive = async (entry: ServerEntry, token: string | null): Promise<boolean> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REGISTERED_CHECK_MS);
-    try {
-      const h = await probe(entry.baseUrl, token, controller.signal);
-      return sameServer(entry.id, serverIdOf(h));
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  /** そのサーバーの代替 URL として分かっている URL か（このセッションでつないだ代替 URL・mDNS の候補）。 */
-  const isKnownAltUrl = (entry: ServerEntry, url: string): boolean => {
-    if (sessionAltUrls.get(entry.id)?.has(url)) return true;
-    const { servers, discovered } = get();
-    return discovered.length > 0 && (matchDiscovered(servers, discovered).known[entry.id] ?? []).includes(url);
-  };
-
-  /**
-   * 1 サーバーを登録 URL（＋ mDNS の代替 URL）で並行して疎通確認する。このサーバーだと確かめられた
-   * 最初の応答で決め、残りは打ち切る（届かない URL のタイムアウトを待たない）。
-   * 代替 URL が先に応答しても、登録 URL が PRIMARY_GRACE_MS 以内に応答すれば登録 URL を優先する。
-   * 猶予切れで代替 URL を使うときも、登録 URL はまだ外れていないので登録には残す（entryUrl）。
+   * 1 サーバーを既知のアドレス全部（最後につながった順）＋ mDNS の候補で並行して疎通確認する。このサーバーだと
+   * 確かめられた最初の応答で決め、残りは打ち切る（届かない URL のタイムアウトを待たない）。
+   * 先頭（最後につながった URL）以外が先に応答しても、先頭が PRIMARY_GRACE_MS 以内に応答すれば先頭を使う。
+   * どの URL で決めても登録からは何も消さない（commit がつながった URL を先頭へ動かすだけ）。
    */
   const probeServer = async (entry: ServerEntry, withAlts: boolean): Promise<ProbeOutcome> => {
     const token = await readToken(entry.id);
-    const since = removalSeq;
-    const urls = [entry.baseUrl, ...(withAlts ? altUrlsFor(entry) : [])];
-    const primaryController = new AbortController();
-    const altController = new AbortController();
+    const urls = [...serverUrls(entry), ...(withAlts ? altUrlsFor(entry) : [])];
+    const controller = new AbortController();
     return new Promise<ProbeOutcome>((resolve) => {
       let done = false;
       let pending = urls.length;
       let primary: { health: Health | null; error: unknown } | null = null;
+      let firstError: unknown = null;
+      let otherServerAnswered = false;
       let altWin: { url: string; health: Health } | null = null;
       let grace: ReturnType<typeof setTimeout> | null = null;
-      /** 猶予切れで代替 URL に決めた（登録 URL の応答は裏で待ち続ける）。 */
-      let graceWin: { url: string } | null = null;
-      const finish = (o: ProbeOutcome, keepPrimary = false) => {
+      const finish = (o: ProbeOutcome) => {
         if (done) return;
         done = true;
         if (grace) clearTimeout(grace);
-        altController.abort();
-        if (!keepPrimary) primaryController.abort();
+        controller.abort();
         resolve(o);
       };
-      const ok = (url: string, health: Health, entryUrl = url): ProbeOutcome => ({
-        id: entry.id,
-        ok: true,
-        url,
-        entryUrl,
-        token,
-        health,
-      });
+      const ok = (url: string, health: Health): ProbeOutcome => ({ id: entry.id, ok: true, url, token, health });
       const settleAll = () => {
         if (altWin) {
           finish(ok(altWin.url, altWin.health));
@@ -889,49 +823,42 @@ export const useConnection = create<ConnectionState>((set, get) => {
         finish({
           id: entry.id,
           ok: false,
-          error: primary?.error ?? null,
-          mismatch: primary?.health != null,
+          error: primary?.error ?? firstError,
+          // どこかで別のサーバーが答えた（IP の再割当て等）。届いてはいるがこのサーバーではない。
+          mismatch: otherServerAnswered,
         });
       };
       urls.forEach((url, i) => {
-        probe(url, token, i === 0 ? primaryController.signal : altController.signal)
+        probe(url, token, controller.signal)
           .then(
             (health) => ({ health: health as Health | null, error: null as unknown }),
             (error: unknown) => ({ health: null as Health | null, error }),
           )
           .then((r) => {
+            if (done) return;
             const matched = r.health != null && sameServer(entry.id, serverIdOf(r.health));
-            if (done) {
-              // 猶予切れで代替 URL に決めた後に、登録 URL が外れた（タイムアウト・別サーバー等）と分かった:
-              // 登録を代替 URL に直す（遅いだけで答えたなら登録 URL のまま）。
-              if (i === 0 && graceWin && !matched) void repairRegisteredUrl(entry.id, entry.baseUrl, graceWin.url, since);
-              return;
-            }
+            if (r.health != null && !matched) otherServerAnswered = true;
+            if (r.error != null && firstError == null) firstError = r.error;
             if (i === 0) {
               primary = r;
               if (matched && r.health) {
                 finish(ok(url, r.health));
                 return;
               }
-              // 登録 URL が外れた。先に応答していた代替 URL があればそれで決める。
+              // 先頭が外れた。先に応答していた他の URL があればそれで決める。
               if (altWin) {
                 finish(ok(altWin.url, altWin.health));
                 return;
               }
             } else if (matched && r.health && !altWin) {
-              // 登録 URL が既に外れていれば待たない。
+              // 先頭が既に外れていれば待たない。
               if (primary) {
                 finish(ok(url, r.health));
                 return;
               }
               altWin = { url, health: r.health };
               const win = altWin;
-              // 猶予切れ: 今回は代替 URL でつなぐ。登録 URL はまだ外れたと分からないので書き換えず、
-              // 裏で応答を待ち続けて外れたと分かったら直す（repairRegisteredUrl）。
-              grace = setTimeout(() => {
-                graceWin = { url: win.url };
-                finish(ok(win.url, win.health, entry.baseUrl), true);
-              }, PRIMARY_GRACE_MS);
+              grace = setTimeout(() => finish(ok(win.url, win.health)), PRIMARY_GRACE_MS);
             }
             pending -= 1;
             if (pending === 0) settleAll();
@@ -945,37 +872,24 @@ export const useConnection = create<ConnectionState>((set, get) => {
    * - health の serverId で既存エントリと突き合わせる（同じ serverId なら URL が変わっても同じサーバー）。
    * - fromId が合成 id で serverId が分かったら付け替える（同じ URL の合成 id エントリも吸収する）。
    * - トークンは対象サーバーの分だけ書く（他サーバーのトークンは触らない）。
-   * - entryUrl は登録に保存する URL。今回つなぐ URL（baseUrl）と分けられる。省略時は baseUrl だが、
-   *   既に登録済みのサーバーに、その代替 URL（このセッションで代わりにつないだ URL・mDNS で見つかった URL）で
-   *   つないだだけなら、登録 URL がまだ答えるときだけ登録 URL を残す（connect の再試行・再認証や recheck で、
-   *   遅いだけの登録 URL を代替 URL で上書きしない。外れた登録 URL は直す）。
+   * - つながった URL（baseUrl）を、ロックの中で読み直した最新のエントリの既知のアドレスに足して先頭へ動かす
+   *   （他のアドレスは消さない。遅いだけの VPN の URL も、今のネットワークから届かない URL も残る）。
    * - 登録のロックを取ってから最新の一覧で組み立てる。ロック待ちの間に呼び出し元の操作が古くなった（isStale）、
    *   または操作の開始（since）より後に対象のサーバーが削除されたら何も書かずに false を返す。
    * 書き込み順は「トークン → アクティブ → servers JSON → 吸収した旧 id のトークン削除」。
    */
-  const commit = async (args: {
+  const commit = (args: {
     baseUrl: string;
     token: string | null;
     health: Health;
     fromId: string | null;
-    entryUrl?: string;
     /** 呼び出し元の操作が始まった時点の removalSeq（省略時は commit の呼び出し時点）。 */
     since?: number;
     /** ロックを取った後に呼ぶ。true なら呼び出し元の操作は追い越されている。 */
     isStale?: () => boolean;
   }): Promise<boolean> => {
     const since = args.since ?? removalSeq;
-    // entryUrl の指定が無く、登録済みのサーバーにその代替 URL でつないだだけなら、登録 URL が生きているか
-    // 確かめる（ロックの外で）。生きていれば登録 URL を残し、答えなければ実際につないだ URL で登録を直す。
-    let entryUrl = args.entryUrl;
-    if (entryUrl === undefined) {
-      const realId = serverIdOf(args.health);
-      const existing = realId ? get().servers[realId] : undefined;
-      if (existing && existing.baseUrl !== args.baseUrl && isKnownAltUrl(existing, args.baseUrl)) {
-        entryUrl = (await registeredAlive(existing, args.token)) ? existing.baseUrl : args.baseUrl;
-      }
-    }
-    return withRegistryLock(() => commitLocked({ ...args, entryUrl }, since));
+    return withRegistryLock(() => commitLocked(args, since));
   };
 
   const commitLocked = async (
@@ -987,13 +901,11 @@ export const useConnection = create<ConnectionState>((set, get) => {
     const targetId = realId ?? fromId ?? syntheticServerId(baseUrl);
     if (args.isStale?.() || removedSince(fromId, since) || removedSince(targetId, since)) return false;
     const cur = get();
-    const entryUrl = args.entryUrl ?? baseUrl;
-    if (entryUrl !== baseUrl) rememberAltUrl(targetId, baseUrl);
     const absorbed = new Set<string>();
     if (fromId && fromId !== targetId) absorbed.add(fromId);
     if (realId) {
       for (const e of Object.values(cur.servers)) {
-        if (e.id !== targetId && isSyntheticServerId(e.id) && (e.baseUrl === baseUrl || e.baseUrl === entryUrl)) {
+        if (e.id !== targetId && isSyntheticServerId(e.id) && serverUrls(e).includes(baseUrl)) {
           absorbed.add(e.id);
         }
       }
@@ -1001,11 +913,18 @@ export const useConnection = create<ConnectionState>((set, get) => {
     const absorbedEntries = [...absorbed].map((id) => cur.servers[id]).filter((e): e is ServerEntry => !!e);
     const base = cur.servers[targetId] ?? absorbedEntries[0] ?? null;
     const now = Date.now();
+    // 既知のアドレスは足すだけ（吸収した合成 id のアドレスも引き継ぐ）。つながった URL を先頭へ。
+    const knownUrls: string[] = [];
+    for (const e of [base, ...absorbedEntries]) {
+      if (e) for (const u of serverUrls(e)) if (!knownUrls.includes(u)) knownUrls.push(u);
+    }
+    const urls = withFrontUrl(knownUrls, baseUrl);
     const entry: ServerEntry = {
       id: targetId,
       name: healthName(health) ?? base?.name ?? null,
       alias: base?.alias ?? absorbedEntries.find((e) => e.alias)?.alias ?? null,
-      baseUrl: entryUrl,
+      baseUrl,
+      urls,
       hasToken: !!token,
       lastConnectedAt: now,
       addedAt: Math.min(base?.addedAt ?? now, ...absorbedEntries.map((e) => e.addedAt)),
@@ -1075,7 +994,6 @@ export const useConnection = create<ConnectionState>((set, get) => {
     if (res?.ok) {
       await commit({
         baseUrl: res.url,
-        entryUrl: res.entryUrl,
         token: res.token,
         health: res.health,
         fromId: active.id,
@@ -1207,7 +1125,6 @@ export const useConnection = create<ConnectionState>((set, get) => {
         if (res.ok) {
           const ok = await commit({
             baseUrl: res.url,
-            entryUrl: res.entryUrl,
             token: res.token,
             health: res.health,
             fromId: active.id,
@@ -1232,7 +1149,6 @@ export const useConnection = create<ConnectionState>((set, get) => {
         if (best && !holdsQueue()) {
           const ok = await commit({
             baseUrl: best.url,
-            entryUrl: best.entryUrl,
             token: best.token,
             health: best.health,
             fromId: best.id,
@@ -1374,7 +1290,6 @@ export const useConnection = create<ConnectionState>((set, get) => {
       try {
         const ok = await commit({
           baseUrl: res.url,
-          entryUrl: res.entryUrl,
           token: res.token,
           health: res.health,
           fromId: id,
@@ -1412,6 +1327,17 @@ export const useConnection = create<ConnectionState>((set, get) => {
         const next = trimmed !== "" && trimmed !== cur.name ? trimmed : null;
         if (next === cur.alias) return;
         const servers = { ...get().servers, [id]: { ...cur, alias: next } };
+        set({ servers });
+        await persist(servers);
+      }),
+
+    forgetServerUrl: (id, url) =>
+      withRegistryLock(async () => {
+        const cur = get().servers[id];
+        if (!cur) return;
+        const urls = serverUrls(cur).filter((u) => u !== url);
+        if (urls.length === 0 || urls.length === serverUrls(cur).length) return;
+        const servers = { ...get().servers, [id]: { ...cur, baseUrl: urls[0], urls } };
         set({ servers });
         await persist(servers);
       }),
@@ -1511,7 +1437,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
           }
           // 未登録（接続画面での connect が失敗 → オフライン再試行で復帰。round-2 M5）・復帰直後・
           // 名前/id が変わったときだけ保存する（定期的な死活監視では書き直さない）。
-          // 今の URL が代替 URL（mDNS）でも登録 URL は書き換えない（登録 URL が外れたと確かめたのは probeServer だけ）。
+          // 今の URL は既知のアドレスに足して先頭へ動かすだけ（他のアドレスは消さない）。
           const needsCommit =
             !entry ||
             cur.status !== "connected" ||
@@ -1521,9 +1447,6 @@ export const useConnection = create<ConnectionState>((set, get) => {
             try {
               const ok = await commit({
                 baseUrl,
-                // 未登録扱い（connect の失敗後の復帰等）でも、届いたサーバーが登録済みで今の URL が
-                // その代替 URL なら commit が登録 URL を残す。
-                entryUrl: entry?.baseUrl,
                 token,
                 health,
                 fromId: activeServerId,
@@ -1586,7 +1509,6 @@ export const useConnection = create<ConnectionState>((set, get) => {
         if (!target || !target.ok) return false;
         return commit({
           baseUrl: target.url,
-          entryUrl: target.entryUrl,
           token: target.token,
           health: target.health,
           fromId: target.id,

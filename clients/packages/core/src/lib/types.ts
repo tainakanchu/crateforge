@@ -328,7 +328,13 @@ export interface ServerEntry {
   name: string | null;
   /** 端末側で付けた表示名（リネーム）。未設定は null。 */
   alias: string | null;
+  /** 優先して使う URL（最後につながった URL）。`urls` があれば常にその先頭と同じ。 */
   baseUrl: string;
+  /**
+   * このサーバーとして分かっているアドレス（最後につながった順、先頭 = baseUrl）。つながった URL を足して
+   * 先頭へ動かし、自動では消さない（利用者が忘れさせたときだけ消す）。無ければ [baseUrl]（旧データ）。
+   */
+  urls?: string[];
   /** トークンを保存しているか（トークン自体は持たない）。 */
   hasToken: boolean;
   /** 最後に疎通確認が通ってアクティブになった時刻（epoch ms）。自動選択の優先度に使う。 */

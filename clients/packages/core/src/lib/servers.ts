@@ -118,12 +118,25 @@ export function matchDiscovered(
   return { known, unknown };
 }
 
+/** 1 サーバーで覚えておくアドレスの上限（古いものから外す）。 */
+export const MAX_SERVER_URLS = 5;
+
+/** サーバーの既知のアドレス（最後につながった順。旧データは [baseUrl]）。 */
+export function serverUrls(entry: Pick<ServerEntry, "baseUrl" | "urls">): string[] {
+  return entry.urls && entry.urls.length > 0 ? entry.urls : [entry.baseUrl];
+}
+
+/** アドレス一覧に front を足して先頭へ動かす（重複は除き、上限を超えた古いものを外す）。 */
+export function withFrontUrl(urls: readonly string[], front: string): string[] {
+  return [front, ...urls.filter((u) => u !== front)].slice(0, MAX_SERVER_URLS);
+}
+
 /** 発見候補が結び付く登録済みサーバーの id（未登録なら null）。規則は matchDiscovered と同じ。 */
 export function registeredIdFor(
   servers: Record<string, ServerEntry>,
   c: Pick<DiscoveredCandidate, "serverId" | "baseUrl">,
 ): string | null {
-  const sameUrl = Object.values(servers).find((e) => e.baseUrl === c.baseUrl);
+  const sameUrl = Object.values(servers).find((e) => serverUrls(e).includes(c.baseUrl));
   if (c.serverId != null) {
     if (servers[c.serverId]) return c.serverId;
     return sameUrl && isSyntheticServerId(sameUrl.id) ? sameUrl.id : null;
