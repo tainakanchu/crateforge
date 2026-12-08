@@ -1,4 +1,10 @@
 use super::*;
+
+thread_local! {
+    /// `same_file` の差し替え (大文字小文字を区別しないファイルシステムを Linux で真似る)。
+    pub(super) static SAME_FILE: std::cell::Cell<Option<fn(&std::path::Path, &std::path::Path) -> bool>> =
+        const { std::cell::Cell::new(None) };
+}
 use crate::models::{SmartOp, SmartRule};
 
 fn db_with_tracks(n: i64) -> Database {
@@ -833,16 +839,134 @@ fn organized_move_undo_refuses_when_the_original_path_is_occupied() {
         conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
         vec![("location".to_string(), "occupied")]
     );
-    // 曲単位でまとめて判定するので、partial でもこの曲は何も戻さない。
-    assert!(matches!(
-        undo(&db, rec.id, true, Source::Desktop).unwrap(),
-        UndoOutcome::Conflict { revertable: 0, .. }
-    ));
+    assert_eq!(row(&db, rec.id).undo_state, "available");
+    // partial: ファイルは動かさず、メタデータ (DB) だけ戻す。
+    match undo(&db, rec.id, true, Source::Desktop).unwrap() {
+        UndoOutcome::Undone { reverted, skipped, .. } => assert_eq!((reverted, skipped), (3, 1)),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(location(&db), moved);
     assert!(std::path::Path::new(&moved).exists());
     assert_eq!(std::fs::read(&src).unwrap(), b"someone else");
-    assert_eq!(track(&db, 1).name.as_deref(), Some("Song"));
-    assert_eq!(row(&db, rec.id).undo_state, "available");
+    assert_eq!(track(&db, 1).name.as_deref(), Some("Track 01"));
+    assert_eq!(row(&db, rec.id).undo_state, "undone");
+}
+
+/// 整理の記録の後、同じ曲を (アプリで) 編集してタグを書き戻しても、取り消しは「変更済み」にならない。
+fn audio_library() -> (tempfile::TempDir, Database, std::path::PathBuf) {
+    let (dir, db, src) = organized_library();
+    std::fs::write(&src, include_bytes!("../analyzer/testdata/tone.mp3")).unwrap();
+    (dir, db, src)
+}
+
+fn file_title(path: &str) -> Option<String> {
+    use lofty::file::TaggedFileExt;
+    use lofty::tag::Accessor;
+    let tagged = lofty::probe::Probe::open(path).unwrap().read().unwrap();
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+    tag.and_then(|t| t.title().map(|g| g.to_string()))
+}
+
+#[test]
+fn organized_move_undo_after_a_later_edit_of_the_same_file() {
+    let (_dir, db, src) = audio_library();
+    let original = src.to_string_lossy().to_string();
+    let first = edit_and_commit(&db, &moving_edit("Song"));
+    let moved = location(&db);
+    assert_ne!(moved, original);
+    // 後の編集 (整理で動かない項目) がタグを書き戻し、ファイルのサイズ・更新時刻が変わる。
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let later = edit_and_commit(&db, &edit(|e| e.comments = Some("later".into())));
+    assert_ne!(later.id, first.id);
+    assert_eq!(location(&db), moved, "整理で動かない編集");
+
+    // 後の編集から順に戻す。どちらもアプリ自身の書き込みなので「変更済み」にならない。
+    undo_ok(&db, later.id);
+    let (_, reverted, skipped) = undo_ok(&db, first.id);
+    assert!(reverted >= 2);
+    assert_eq!(skipped, 0);
+    assert!(src.exists());
+    assert!(!std::path::Path::new(&moved).exists());
+    assert_eq!(location(&db), original);
+    assert_eq!(track(&db, 1).name.as_deref(), Some("Track 01"));
+    assert_eq!(file_title(&original).as_deref(), Some("Track 01"), "タグも元の場所のファイルに戻る");
+}
+
+#[test]
+fn organized_move_undo_with_a_genre_edit_in_the_same_group() {
+    let (_dir, db, src) = audio_library();
+    let original = src.to_string_lossy().to_string();
+    // Get Info の保存: 整理で動く編集とジャンルの変更が 1 件にまとまる。
+    let mut j = Journal::new(Source::Desktop, Some("save".into()));
+    j.apply_track_edit(&db, 1, &moving_edit("Song")).unwrap().unwrap();
+    let first = j.commit(&db).unwrap();
+    let moved = location(&db);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut j = Journal::new(Source::Desktop, Some("save".into()));
+    j.edit_genre_tags(&db, &[1], &["Techno"], &[]).unwrap();
+    let merged = j.commit(&db).unwrap();
+    assert_eq!(merged.id, first.id);
+    assert!(merged.undoable);
+
+    let (_, _, skipped) = undo_ok(&db, merged.id);
+    assert_eq!(skipped, 0);
+    assert!(src.exists());
+    assert!(!std::path::Path::new(&moved).exists());
+    assert_eq!(location(&db), original);
+    let t = track(&db, 1);
+    assert_eq!(t.name.as_deref(), Some("Track 01"));
+    assert_eq!(t.genre.filter(|g| !g.is_empty()), None);
+}
+
+#[test]
+fn organized_move_undo_still_refuses_a_file_changed_outside_the_app() {
+    let (_dir, db, _src) = audio_library();
+    let rec = edit_and_commit(&db, &moving_edit("Song"));
+    let moved = location(&db);
+    // アプリが書いた後に、外のアプリが書き換えた。
+    edit_and_commit(&db, &edit(|e| e.comments = Some("later".into())));
+    let f = std::fs::OpenOptions::new().append(true).open(&moved).unwrap();
+    use std::io::Write;
+    (&f).write_all(b"x").unwrap();
+    drop(f);
+    let reasons = conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap());
+    assert!(reasons.contains(&("location".to_string(), "modified")), "{reasons:?}");
+}
+
+/// 元の場所に「別のファイル」があるように見えても、同じファイル (大文字小文字だけの違い・ハードリンク) なら戻せる。
+#[test]
+fn organized_move_undo_when_the_original_path_is_the_same_file() {
+    // ハードリンク: 実際に同じファイルを指す 2 つのパス。
+    let (_dir, db, src) = organized_library();
+    let rec = edit_and_commit(&db, &moving_edit("Song"));
+    let moved = location(&db);
+    std::fs::hard_link(&moved, &src).unwrap();
+    undo_ok(&db, rec.id);
+    assert_eq!(location(&db), src.to_string_lossy());
+    assert!(src.exists());
+    assert!(!std::path::Path::new(&moved).exists());
+    assert_eq!(std::fs::read(&src).unwrap(), b"dummy audio");
+    assert_eq!(std::fs::read_dir(src.parent().unwrap()).unwrap().count(), 1, "一時的な名前は残らない");
+
+    // 大文字小文字を区別しないファイルシステムでの、大文字小文字だけの改名 (判定を差し替えて真似る)。
+    let (_dir2, db2, src2) = organized_library();
+    let rec2 = edit_and_commit(&db2, &moving_edit("Song"));
+    let moved2 = location(&db2);
+    std::fs::write(&src2, b"dummy audio").unwrap();
+    SAME_FILE.with(|c| c.set(Some(|_, _| true)));
+    let out = undo(&db2, rec2.id, false, Source::Desktop);
+    SAME_FILE.with(|c| c.set(None));
+    assert!(matches!(out.unwrap(), UndoOutcome::Undone { .. }));
+    assert_eq!(location(&db2), src2.to_string_lossy());
+    assert!(src2.exists());
+    assert!(!std::path::Path::new(&moved2).exists());
+    // 一時的な名前のファイルは残らない。
+    let leftovers: Vec<_> = std::fs::read_dir(src2.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains("crateforge-undo"))
+        .collect();
+    assert!(leftovers.is_empty());
 }
 
 #[test]
@@ -881,7 +1005,7 @@ fn organized_move_undo_refuses_after_a_later_move() {
     edit_and_commit(&db, &moving_edit("Other Song"));
     assert_ne!(location(&db), after_first);
 
-    let reasons = conflict_reasons(undo(&db, first.id, true, Source::Desktop).unwrap());
+    let reasons = conflict_reasons(undo(&db, first.id, false, Source::Desktop).unwrap());
     assert!(reasons.contains(&("location".to_string(), "changed")), "{reasons:?}");
     assert!(reasons.contains(&("name".to_string(), "changed")), "{reasons:?}");
     // 2 回目の記録はそのまま戻せる (1 回目の後の場所へ)。
@@ -1076,6 +1200,47 @@ fn deleting_with_files_records_files_deleted() {
     let rec = j.commit(&db).unwrap();
     assert_eq!(rec.summary, "1 曲をファイルごと削除");
     assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_FILES_DELETED));
+}
+
+/// 5000 曲を超える削除は曲の行を読まず、件数だけ記録する。
+#[test]
+fn deleting_more_than_the_limit_records_only_the_count() {
+    let n = MAX_UNDO_ITEMS as i64 + 1;
+    let db = db_with_tracks(n);
+    let ids: Vec<i64> = (1..=n).collect();
+    let mut j = desktop();
+    let removed = j.remove_tracks(&db, &ids, false).unwrap();
+    assert_eq!(removed.track_ids.len() as i64, n);
+    assert!(j.changes.is_empty(), "曲ごとの記録を作らない");
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.kind, "track_delete");
+    assert_eq!(rec.item_count, n);
+    assert_eq!(rec.summary, format!("{n} 曲をライブラリから削除"));
+    assert!(!rec.undoable);
+    assert_eq!(row(&db, rec.id).payload, "[]");
+}
+
+/// 「元に戻す」(コマンド) が戻す記録: desktop の戻せる最新。API の記録が 1 ページぶん以上続いても見つかる。
+#[test]
+fn latest_undoable_skips_other_sources_and_unavailable_records() {
+    let db = db_with_tracks(1);
+    assert!(latest_undoable(&db, Source::Desktop).unwrap().is_none());
+    let mut j = desktop();
+    j.set_rating(&db, &[1], 20).unwrap();
+    let target = j.commit(&db).unwrap();
+    let mut j = desktop();
+    j.set_rating(&db, &[1], 40).unwrap();
+    let undone = j.commit(&db).unwrap();
+    undo_ok(&db, undone.id);
+    for i in 0..60 {
+        let mut j = Journal::new(Source::Api, None);
+        j.set_rating(&db, &[1], 60 + (i % 2) * 20).unwrap();
+        j.commit(&db).unwrap();
+    }
+    let latest = latest_undoable(&db, Source::Desktop).unwrap().unwrap();
+    assert_eq!(latest.id, target.id);
+    assert_eq!(latest.source, "desktop");
+    assert_eq!(latest_undoable(&db, Source::Api).unwrap().unwrap().source, "api");
 }
 
 #[test]

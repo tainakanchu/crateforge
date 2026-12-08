@@ -1889,6 +1889,10 @@ impl Database {
             "UPDATE tracks SET file_size_bytes = ?1 WHERE track_id = ?2 AND location_path = ?3",
             params![len, track_id, path],
         )?;
+        if n > 0 {
+            // 整理で動いたファイルの取り消し (#126) が、アプリ自身の書き込みを「変更済み」と見ないように。
+            self.note_app_file_write(track_id, path)?;
+        }
         Ok(n > 0)
     }
 

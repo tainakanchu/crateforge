@@ -38,6 +38,13 @@ pub fn list_activity(
     activity::list(&db, limit.unwrap_or(50), before_id).map_err(|e| e.to_string())
 }
 
+/// このアプリ (desktop) の戻せる最新の記録。無ければ null。
+#[tauri::command(async)]
+pub fn latest_undoable_activity(app: AppHandle) -> Result<Option<ActivitySummary>, String> {
+    let db = open_db(&app)?;
+    activity::latest_undoable(&db, Source::Desktop).map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 pub fn get_activity(app: AppHandle, id: i64) -> Result<Option<ActivityDetail>, String> {
     let db = open_db(&app)?;

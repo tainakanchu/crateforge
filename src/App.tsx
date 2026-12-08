@@ -1081,7 +1081,7 @@ export default function App() {
         openActivity: () => st.openActivity(),
         undoLatest: () =>
           undoLatestActivity({
-            listActivity: (limit) => activityApi.listActivity(limit),
+            latestUndoable: () => activityApi.latestUndoableActivity(),
             undoActivity: (id) => activityApi.undoActivity(id),
             notify: (kind, message) => useStore.getState().pushToast(kind, message),
             openActivity: (id, conflict) => useStore.getState().openActivity(id, conflict),
@@ -1309,9 +1309,11 @@ export default function App() {
 
       // Ctrl/Cmd+Z: 直前の操作を元に戻す (#126)。入力欄の中では文字の取り消しに任せる (上で return 済み)。
       // ダイアログを開いている間は効かせない (ダイアログの外の操作を裏で戻さない)。
+      // 押しっぱなしの自動リピートでは戻さない (1 回押すごとに 1 件)。取り消し中の連打は undoLatestActivity が無視する。
       if (cmd && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
         if (document.querySelector(".modal-overlay") !== null) return;
         e.preventDefault();
+        if (e.repeat) return;
         run("undo");
         return;
       }

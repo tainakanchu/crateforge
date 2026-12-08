@@ -76,15 +76,10 @@ export function DeleteTracksDialog({ trackIds: rawIds, onClose, onDeleted }: Del
     if (busy) return;
     setBusy(true);
     try {
-      const count = await libraryApi.deleteTracks(ids, deleteFiles && canDeleteFiles);
+      await libraryApi.deleteTracks(ids, deleteFiles && canDeleteFiles);
       // クレート (フロント側の一時リスト) に残っていると再生できない曲が並ぶので外す。
       for (const id of ids) removeFromCrate(id);
-      pushToast(
-        "success",
-        deleteFiles
-          ? `${count} 曲をライブラリとファイルごと削除しました`
-          : `${count} 曲をライブラリから削除しました`,
-      );
+      // 成功は操作履歴の記録のトーストで知らせる (#126)。
       onDeleted();
       onClose();
     } catch (err) {

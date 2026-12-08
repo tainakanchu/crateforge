@@ -106,8 +106,8 @@ async function pickAndRelocate(track: Track): Promise<void> {
       filters: [{ name: "Audio files", extensions: [...AUDIO_EXTENSIONS] }],
     });
     if (typeof picked !== "string") return;
-    const t = await libraryApi.relocateTrackFile(track.trackId, picked);
-    pushToast("success", `「${t.name || "(unknown)"}」のファイルの場所を更新しました`);
+    // 成功は操作履歴の記録のトーストで知らせる (#126)。
+    await libraryApi.relocateTrackFile(track.trackId, picked);
   } catch (err) {
     pushToast("error", `ファイルの場所を更新できませんでした: ${err}`);
   }

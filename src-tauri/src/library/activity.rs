@@ -660,6 +660,15 @@ pub fn list(db: &Database, limit: i64, before_id: Option<i64>) -> rusqlite::Resu
         .collect())
 }
 
+/// `source` の戻せる最新の記録 (コマンドパレット / Ctrl+Z の「元に戻す」が戻すもの)。
+/// 一覧の 1 ページに限らず探す (API・同期の記録が続いても見つかる)。
+pub fn latest_undoable(db: &Database, source: Source) -> rusqlite::Result<Option<ActivitySummary>> {
+    Ok(db
+        .latest_undoable_activity(source.as_str())?
+        .as_ref()
+        .map(ActivitySummary::from))
+}
+
 /// 詳細。
 pub fn detail(db: &Database, id: i64) -> rusqlite::Result<Option<ActivityDetail>> {
     let Some(row) = db.get_activity(id)? else {
@@ -1156,7 +1165,13 @@ impl Journal {
         track_ids: &[i64],
         delete_files: bool,
     ) -> Result<crate::library::delete::RemovedTracks, crate::library::delete::DeleteError> {
-        let before = db.get_tracks_by_ids(track_ids).unwrap_or_default();
+        // 5000 曲を超える削除は曲の行を読まない (件数だけ記録する。他の大きな操作と同じ)。
+        let oversize = unique_ids(track_ids).len() > MAX_UNDO_ITEMS;
+        let before = if oversize {
+            Vec::new()
+        } else {
+            db.get_tracks_by_ids(track_ids).unwrap_or_default()
+        };
         let removed = crate::library::delete::remove_tracks(db, track_ids, delete_files)?;
         let gone: HashSet<i64> = removed.track_ids.iter().copied().collect();
         let (event, reason) = if delete_files {
@@ -1164,8 +1179,12 @@ impl Journal {
         } else {
             ("removed", REASON_ROWS_REMOVED)
         };
-        self.record_events(before.iter().filter(|t| gone.contains(&t.track_id)), event);
         let n = gone.len();
+        if oversize {
+            self.mark_oversize(n);
+        } else {
+            self.record_events(before.iter().filter(|t| gone.contains(&t.track_id)), event);
+        }
         let hint = if delete_files {
             format!("{n} 曲をファイルごと削除")
         } else {
@@ -1571,20 +1590,7 @@ fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
     into.retain(|c| !matches!(c, Change::TrackLocation { from, to, .. } if from.as_deref() == Some(to.as_str())));
 }
 
-/// ファイルの指紋 (サイズ, 更新時刻の UNIX ミリ秒)。読めなければ None。
-fn file_fingerprint(path: &std::path::Path) -> Option<(u64, i64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mtime = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_millis() as i64;
-    Some((meta.len(), mtime))
-}
+use crate::db::activity::file_fingerprint;
 
 /// 容量の表示 (1.2 GB / 340 MB)。
 fn format_bytes(bytes: u64) -> String {
@@ -2034,19 +2040,26 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                     t.location_path.map(Value::from).unwrap_or(Value::Null),
                     "changed",
                 ),
-                Some(_) => {
+                Some(t) => {
                     let from_path = from.as_deref().map(std::path::Path::new);
                     let from_value = from.clone().map(Value::from).unwrap_or(Value::Null);
                     if *moved {
-                        match file_fingerprint(std::path::Path::new(to)) {
+                        let to_path = std::path::Path::new(to);
+                        match file_fingerprint(to_path) {
                             None => conflict(&track.name, "location", expected, Value::Null, "missing"),
-                            Some(fp) if (Some(fp.0), Some(fp.1)) != (*size, *mtime) => {
+                            // 記録時から変わっていても、最後に書いたのがアプリ自身 (後の編集のタグの
+                            // 書き戻し・同じ記録のジャンル変更・取り消しの書き戻し) なら変更扱いにしない。
+                            Some(fp)
+                                if (Some(fp.0), Some(fp.1)) != (*size, *mtime)
+                                    && db.app_file_write(t.track_id, to)? != Some(fp) =>
+                            {
                                 conflict(&track.name, "location", expected.clone(), expected, "modified")
                             }
                             Some(_) => match from_path {
                                 None => conflict(&track.name, "location", expected, Value::Null, "missing"),
-                                // 元の場所が使われている (別のファイルが置かれた)。
-                                Some(p) if p.exists() => {
+                                // 元の場所が使われている (別のファイルが置かれた)。大文字小文字だけの
+                                // 違いで同じファイルを指す (大文字小文字を区別しないファイルシステム) なら空いている。
+                                Some(p) if p.exists() && !same_file(p, to_path) => {
                                     conflict(&track.name, "location", from_value.clone(), from_value, "occupied")
                                 }
                                 Some(_) => None,
@@ -2072,14 +2085,38 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
     })
 }
 
-/// 移動したファイルを元のパスへ戻す。`to` が既にあれば何もせず Err。
+/// `a` と `b` が同じファイルを指すか (大文字小文字だけ違うパス on 大文字小文字を区別しない
+/// ファイルシステム、ハードリンク)。どちらかが読めなければ false。
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(test)]
+    if let Some(f) = tests::SAME_FILE.with(|c| c.get()) {
+        return f(a, b);
+    }
+    same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+/// 移動したファイルを元のパスへ戻す。`to` が既に (別のファイルとして) あれば何もせず Err。
+/// `to` が `from` と同じファイル (大文字小文字だけの違い) なら、一時的な名前を経由して付け直す。
 /// rename できない (別ボリューム) ときはコピーしてから元を消す。
 fn move_file_back(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     if to.exists() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!("{} already exists", to.display()),
-        ));
+        if !same_file(from, to) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} already exists", to.display()),
+            ));
+        }
+        let tmp = temp_sibling(from);
+        std::fs::rename(from, &tmp)?;
+        if let Err(e) = std::fs::rename(&tmp, to) {
+            let _ = std::fs::rename(&tmp, from);
+            return Err(e);
+        }
+        // ハードリンク同士の rename は何もしないので、一時的な名前が残っていたら消す (同じファイルの別名)。
+        if tmp.exists() && same_file(&tmp, to) {
+            std::fs::remove_file(&tmp)?;
+        }
+        return Ok(());
     }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
@@ -2093,6 +2130,16 @@ fn move_file_back(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
         eprintln!("activity: failed to remove {} after copy: {e}", from.display());
     }
     Ok(())
+}
+
+/// `path` と同じフォルダの、使われていない一時的な名前。
+fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    (0u32..)
+        .map(|i| dir.join(format!(".{name}.crateforge-undo-{}-{i}", std::process::id())))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dir.join(format!(".{name}.crateforge-undo")))
 }
 
 /// DB の取り消しに合わせて、[`revert`] が元のパスへ戻したファイルを移動先へ戻す (逆順)。
@@ -2382,9 +2429,9 @@ pub(crate) fn undo_at(
         }
         checked.push((c, check(db, c, &changes)?));
     }
-    // ファイルの場所を変えた曲は、その曲のメタデータと場所をまとめて戻す (どれかが衝突したら
-    // その曲は何も戻さない)。場所だけ戻ってメタデータが残る、またはその逆で、整理の規則と
-    // ファイルの位置が食い違うのを避ける。
+    // ファイルの場所を変えた曲は、その曲の変更がどれか衝突したらファイルを動かさない (メタデータが
+    // 一部残ったまま元の場所へ戻って、整理の規則とファイルの位置が食い違うのを避ける)。
+    // 衝突しないメタデータは「衝突しない分だけ戻す」で戻す (DB とタグだけ。ファイルは今の場所のまま)。
     let located: HashSet<i64> = changes
         .iter()
         .filter_map(|c| match c {
@@ -2403,7 +2450,7 @@ pub(crate) fn undo_at(
     for (c, conflict) in checked {
         match conflict {
             Some(conflict) => conflicts.push(conflict),
-            None if c.track_ref().is_some_and(|t| blocked.contains(&t.id)) => {}
+            None if matches!(c, Change::TrackLocation { track, .. } if blocked.contains(&track.id)) => {}
             None => ok.push(c),
         }
     }

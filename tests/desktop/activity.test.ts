@@ -23,7 +23,6 @@ import {
   formatActivityValue,
   formatConflict,
   formatItemCount,
-  latestUndoableActivity,
   isUndoRecord,
   moreChangesLabel,
   NOTHING_TO_UNDO,
@@ -444,29 +443,14 @@ test("新しい衝突理由の表示: 元の場所が使用中・ファイルが
   );
 });
 
-test("latestUndoableActivity: desktop の戻せる最新だけ (API・同期・取り消し済み・戻せないものは飛ばす)", () => {
-  const list = [
-    summary(9, { source: "api" }),
-    summary(8, { source: "sync" }),
-    summary(7, { kind: "undo", undoState: "unavailable" }),
-    summary(6, { undoState: "undone" }),
-    summary(5, { kind: "track_delete", undoState: "unavailable" }),
-    summary(4),
-    summary(3),
-  ];
-  assert.equal(latestUndoableActivity(list), 4);
-  assert.equal(latestUndoableActivity([summary(1, { source: "api" })]), null);
-  assert.equal(latestUndoableActivity([]), null);
-});
-
-function undoDeps(list: ActivitySummary[], result: UndoResult | Error) {
+function undoDeps(latest: ActivitySummary | null, result: UndoResult | Error) {
   const calls: string[] = [];
   return {
     calls,
     deps: {
-      listActivity: async (limit: number) => {
-        calls.push(`list(${limit})`);
-        return list;
+      latestUndoable: async () => {
+        calls.push("latest");
+        return latest;
       },
       undoActivity: async (id: number) => {
         calls.push(`undo(${id})`);
@@ -479,24 +463,51 @@ function undoDeps(list: ActivitySummary[], result: UndoResult | Error) {
   };
 }
 
-test("undoLatestActivity: 直近の戻せる記録を戻し、要約つきで知らせる", async () => {
+test("undoLatestActivity: バックエンドが探した戻せる最新の記録を戻し、要約つきで知らせる", async () => {
   const done: UndoResult = { status: "undone", activity: summary(10, { kind: "undo" }), reverted: 1, skipped: 0 };
-  const { calls, deps } = undoDeps([summary(2, { summary: "「A」を編集" }), summary(1)], done);
-  await undoLatestActivity(deps);
-  assert.deepEqual(calls, [`list(${ACTIVITY_PAGE_SIZE})`, "undo(2)", "success:元に戻しました: 「A」を編集"]);
+  const { calls, deps } = undoDeps(summary(2, { summary: "「A」を編集" }), done);
+  assert.equal(await undoLatestActivity(deps), true);
+  assert.deepEqual(calls, ["latest", "undo(2)", "success:元に戻しました: 「A」を編集"]);
 });
 
 test("undoLatestActivity: 衝突なら何もせず履歴で衝突を見せる、戻せるものが無ければ知らせる", async () => {
   const conflict: UndoResult = { status: "conflict", conflicts: [], revertable: 0 };
-  const a = undoDeps([summary(3)], conflict);
-  await undoLatestActivity(a.deps);
+  const a = undoDeps(summary(3), conflict);
+  assert.equal(await undoLatestActivity(a.deps), false);
   assert.deepEqual(a.calls.slice(1), ["undo(3)", "open(3,conflict)"]);
 
-  const b = undoDeps([summary(3, { source: "api" })], conflict);
+  const b = undoDeps(null, conflict);
   await undoLatestActivity(b.deps);
   assert.deepEqual(b.calls.slice(1), [`info:${NOTHING_TO_UNDO}`]);
+  // 念のため: desktop の戻せる記録以外が返っても戻さない。
+  const b2 = undoDeps(summary(3, { source: "api" }), conflict);
+  await undoLatestActivity(b2.deps);
+  assert.deepEqual(b2.calls.slice(1), [`info:${NOTHING_TO_UNDO}`]);
 
-  const c = undoDeps([summary(3)], new Error("boom"));
+  const c = undoDeps(summary(3), new Error("boom"));
   await undoLatestActivity(c.deps);
   assert.equal(c.calls[2], "error:元に戻せませんでした: Error: boom");
+});
+
+test("undoLatestActivity: 取り消しの途中に呼ばれたら何もしない (連打で 2 件戻さない)", async () => {
+  let release!: (r: UndoResult) => void;
+  const calls: string[] = [];
+  const deps = {
+    latestUndoable: async () => summary(5),
+    undoActivity: (id: number) => {
+      calls.push(`undo(${id})`);
+      return new Promise<UndoResult>((r) => (release = r));
+    },
+    notify: (kind: string, message: string) => calls.push(`${kind}:${message}`),
+    openActivity: () => {},
+  };
+  const first = undoLatestActivity(deps);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(await undoLatestActivity(deps), false);
+  release({ status: "undone", activity: summary(6, { kind: "undo" }), reverted: 1, skipped: 0 });
+  assert.equal(await first, true);
+  assert.deepEqual(calls, ["undo(5)", "success:元に戻しました: #5"]);
+  // 終わったらまた呼べる。
+  await undoLatestActivity({ ...deps, undoActivity: async () => ({ status: "undone", activity: summary(7), reverted: 1, skipped: 0 }) });
+  assert.equal(calls.length, 3);
 });

@@ -313,19 +313,10 @@ export function undoResultMessage(result: UndoResult): string {
   return "元に戻しました";
 }
 
-/**
- * コマンドパレット / Ctrl+Z の「元に戻す」が戻す記録: このアプリ (desktop) の操作で、戻せる最新のもの。
- * 一覧は新しい順。API・同期の記録と、取り消し済み・戻せない記録は飛ばす (続けて押すと 1 つずつ遡る)。
- */
-export function latestUndoableActivity(
-  list: readonly Pick<ActivitySummary, "id" | "source" | "undoState">[],
-): number | null {
-  return list.find((a) => a.source === "desktop" && a.undoState === "available")?.id ?? null;
-}
-
 /** 「元に戻す」コマンドが使う操作 (DI。テストでは偽物を渡す)。 */
 export interface UndoLatestDeps {
-  listActivity: (limit: number) => Promise<ActivitySummary[]>;
+  /** desktop の戻せる最新の記録 (バックエンドで探す。一覧の 1 ページに限らない)。 */
+  latestUndoable: () => Promise<ActivitySummary | null>;
   undoActivity: (id: number) => Promise<UndoResult>;
   notify: (kind: "success" | "error" | "info", message: string) => void;
   /** 衝突したとき、その記録を開いて衝突一覧を見せる。 */
@@ -335,33 +326,42 @@ export interface UndoLatestDeps {
 /** 戻せる操作が無いときの文言。 */
 export const NOTHING_TO_UNDO = "戻せる操作がありません";
 
+let undoInFlight = false;
+
 /**
  * 直近の戻せる操作を取り消す。衝突なら何もせず操作履歴を開いて衝突を見せる (トーストの「元に戻す」と同じ)。
+ * 取り消しの途中にもう一度呼ばれたら何もしない (Ctrl+Z の連打で 2 件続けて戻さない)。
+ * 戻したら true。
  */
-export async function undoLatestActivity(deps: UndoLatestDeps): Promise<void> {
-  let list: ActivitySummary[];
+export async function undoLatestActivity(deps: UndoLatestDeps): Promise<boolean> {
+  if (undoInFlight) return false;
+  undoInFlight = true;
   try {
-    list = await deps.listActivity(ACTIVITY_PAGE_SIZE);
-  } catch (err) {
-    deps.notify("error", `元に戻せませんでした: ${err}`);
-    return;
-  }
-  const id = latestUndoableActivity(list);
-  if (id === null) {
-    deps.notify("info", NOTHING_TO_UNDO);
-    return;
-  }
-  const summary = list.find((a) => a.id === id)?.summary ?? "";
-  try {
-    const result = await deps.undoActivity(id);
-    if (result.status === "undone") {
-      const msg = undoResultMessage(result);
-      deps.notify("success", summary ? `${msg}: ${summary}` : msg);
-    } else {
-      deps.openActivity(id, result);
+    let latest: ActivitySummary | null;
+    try {
+      latest = await deps.latestUndoable();
+    } catch (err) {
+      deps.notify("error", `元に戻せませんでした: ${err}`);
+      return false;
     }
-  } catch (err) {
-    deps.notify("error", `元に戻せませんでした: ${err}`);
+    if (!latest || latest.source !== "desktop" || latest.undoState !== "available") {
+      deps.notify("info", NOTHING_TO_UNDO);
+      return false;
+    }
+    try {
+      const result = await deps.undoActivity(latest.id);
+      if (result.status === "undone") {
+        const msg = undoResultMessage(result);
+        deps.notify("success", latest.summary ? `${msg}: ${latest.summary}` : msg);
+        return true;
+      }
+      deps.openActivity(latest.id, result);
+    } catch (err) {
+      deps.notify("error", `元に戻せませんでした: ${err}`);
+    }
+    return false;
+  } finally {
+    undoInFlight = false;
   }
 }
 

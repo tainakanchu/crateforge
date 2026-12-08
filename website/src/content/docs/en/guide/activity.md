@@ -35,7 +35,7 @@ The history keeps the latest 1000 entries per source (desktop / API / sync) or 9
 Undo **applies the inverse change again** to the current state (for tracks, file tags are written back too; files are not re-organized).
 If the same item was changed in another way since, or the target is gone, nothing is changed and you see "Can't undo because of changes".
 **Details** shows which items differ (the recorded value and the current one).
-A moved file is not moved back if another file now sits at the original path or the moved file has changed.
+A moved file is not moved back if another file now sits at the original path or the moved file was changed outside Crateforge (editing its tags in Crateforge afterwards is fine).
 Choose **Undo the non-conflicting items** to revert only the items that still match.
 
 An undo is recorded as a new entry, and the original becomes "Undone" (it cannot be undone again).

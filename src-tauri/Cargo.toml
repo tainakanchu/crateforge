@@ -18,6 +18,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
 serde = { version = "1", features = ["derive"] }
+# 整理で動いたファイルを戻すとき、大文字小文字だけ違うパスが同じファイルかを確かめる (#126)。
+same-file = "1"
 serde_json = "1"
 serde_yaml = "0.9"
 rusqlite = { version = "0.43", features = ["bundled", "functions", "collation", "hooks"] }
