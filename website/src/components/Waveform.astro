@@ -21,7 +21,7 @@ const d = wave.bars
   .join("");
 
 // keep the flags from sitting on top of each other on short sections
-const MIN_GAP = 0.026;
+const MIN_GAP = 0.056;
 let prev = -1;
 const cues = wave.cues.slice(0, h2s.length).map((x, i) => {
   const shown = Math.min(Math.max(x, prev + MIN_GAP), 1 - MIN_GAP * (wave.cues.length - i));

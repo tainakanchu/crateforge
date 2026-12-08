@@ -584,7 +584,8 @@ img {
   .btn {
     transition: none;
   }
-  .sector.is-harmonic {
+  .sector.is-harmonic,
+  .sector.is-harmonic:not(.is-empty) {
     animation: none;
   }
 }
