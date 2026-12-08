@@ -16,13 +16,14 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-/// 起動モード。P0 では常に [`RunMode::Desktop`]。`GET /api/health` の `mode` に載る。
+/// 起動モード。デスクトップ起動は [`RunMode::Desktop`]、`--server` のヘッドレス実行は [`RunMode::Server`]。
+/// `GET /api/health` の `mode` に載る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunMode {
     /// 通常のデスクトップ起動 (WebView あり)。
     Desktop,
-    /// ヘッドレスのサーバー単体起動 (P1 以降)。
+    /// ヘッドレスのサーバー単体起動 (`crateforge --server`)。
     Server,
 }
 
