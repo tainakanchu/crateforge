@@ -61,7 +61,7 @@
 5. API サーバーを起動し、起動行を標準出力とログへ出す:
    `crateforge server listening on http://127.0.0.1:<port> (mode=server, data=<データフォルダ>)`。
    **この行の形式は固定**（e2e テストや運用スクリプトが実ポートを読む）。
-   実際に bind したポートは `<データ>/server-port` に書く（停止時に消す。設定のポートが使用中でフォールバックしたときも実ポートが分かる）。
+   実際に bind したポートは `<データ>/server-port` に書く（`--server`（ヘッドレス・トレイ常駐、`RunMode::Server`）のときだけ。停止時に消す。設定のポートが使用中でフォールバックしたときも実ポートが分かる）。`--server` なしのデスクトップ版は書かない（終了時に stop を通らず古い値が残る・同じデータフォルダのヘッドレスの値を上書きするため）。
 6. `pairing-requested` を標準出力とログに出す:
    `pairing requested: code=… device=… — approve with: crateforge pair approve CODE`。
    端末名は相手の申告なので Debug 表記（制御文字をエスケープ）で出す。購読はサーバー起動より前に始める（取りこぼし防止）。
@@ -154,7 +154,7 @@
 
 - `pair list`: 承認待ちを `CODE / AGE / DEVICE / PLATFORM` で一覧する。空なら `no pending pairing requests`。
 - `pair approve <CODE> [--role remote|sync]`: 承認する。コードは大文字化して送る。
-- 接続先ポートは `--port` → `<データ>/server-port` → DB の `api_server_port`（読み取り専用）→ 既定 8787 の順。
+- 接続先ポートは `--port` があればそれだけ。無ければ `<データ>/server-port` → DB の `api_server_port`（読み取り専用、無ければ既定 8787）の順に試し、繋がらない（接続拒否・タイムアウト）ときだけ次へ進む（強制終了で残った古い `server-port` 対策）。
   実ポートを設定より優先するのは、設定のポートが使用中でフォールバックしたときや `--port` で上書きして起動したときに食い違うため。
 - `--data-dir` で起動したサーバーには、`pair` にも同じ `--data-dir` を付ける（`admin-token` と `server-port` の場所が変わる）。
 

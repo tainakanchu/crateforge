@@ -64,7 +64,9 @@ crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
 crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
 ```
 
-啟用 LAN 公開時，會接著顯示相關說明的一行。實際使用的連接埠也會寫入資料資料夾的 `server-port`（停止後會刪除）。以 **Ctrl+C** 或 **SIGTERM** 停止。
+啟用 LAN 公開時，會接著顯示相關說明的一行。實際使用的連接埠也會寫入資料資料夾的 `server-port`（伺服器停止時會刪除；強制結束時會留下，但 `crateforge pair` 連不上該連接埠時會改用設定中的連接埠）。以 **Ctrl+C** 或 **SIGTERM** 停止。
+
+在 Windows 上從命令提示字元 / PowerShell 啟動時，伺服器與殼層共用同一個主控台，為了不讓在殼層按下的 Ctrl+C 停止伺服器，會忽略 Ctrl+C。要停止時，常駐系統匣請使用系統匣選單的「終了」（結束），無頭模式請按 **Ctrl+Break**、關閉該主控台，或使用 `taskkill`。
 
 系統匣常駐時，`GET /api/health` 的 `mode` 為 `server`，`capabilities` 的 `remotePlayback` 為 `true`。
 
@@ -107,7 +109,7 @@ crateforge autostart status     # 顯示 enabled / disabled
    crateforge pair approve K7QM4D --role sync
    ```
 
-`crateforge pair` 對執行中的實例運作，無頭伺服器與有畫面的桌面版都可使用。連線的連接埠依序為：`--port`、執行中的伺服器寫入的 `server-port`、設定中的連接埠。若啟動時變更了資料資料夾，請對 `pair` 也加上相同的 `--data-dir`。
+`crateforge pair` 對執行中的實例運作，無頭伺服器與有畫面的桌面版都可使用。可用 `--port` 指定連接埠。未指定時，會先嘗試 `--server`（常駐系統匣、無頭）寫入的 `server-port` 中的連接埠，連不上（或沒有該檔案）時改連設定中的連接埠。未加 `--server` 啟動的桌面版不會寫入 `server-port`，若因設定的連接埠被占用而改用其他連接埠，請加上 `--port`。若啟動時變更了資料資料夾，請對 `pair` 也加上相同的 `--data-dir`。
 
 結束代碼如下。
 
@@ -118,6 +120,8 @@ crateforge autostart status     # 顯示 enabled / disabled
 | 2 | 找不到代碼（包含已過期、已核准） |
 | 3 | 無法連線到執行中的伺服器 |
 | 64 | 用法錯誤（請以 `crateforge --help` 確認） |
+
+Windows 的 `crateforge.exe` 是以有視窗的應用程式建置，在命令提示字元 / PowerShell 直接輸入時，不會等它結束就出現下一個提示字元（輸出仍會顯示在同一視窗）。需要結束代碼時請等待它結束：命令提示字元用 `start /wait crateforge pair approve K7QM4D`，PowerShell 用 `Start-Process -Wait -NoNewWindow crateforge -ArgumentList 'pair','approve','K7QM4D'`，或從 `.cmd` 批次檔呼叫。
 
 ### 管理 API
 

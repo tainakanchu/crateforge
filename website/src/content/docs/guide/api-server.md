@@ -65,7 +65,9 @@ crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
 crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
 ```
 
-LAN 公開が有効なときは、続けてその旨の行も出ます。実際に使っているポートは、データフォルダの `server-port` にも書かれます（停止すると消えます）。止めるときは **Ctrl+C** か **SIGTERM** です。
+LAN 公開が有効なときは、続けてその旨の行も出ます。実際に使っているポートは、データフォルダの `server-port` にも書かれます（サーバーを止めると消えます。強制終了したときは残りますが、`crateforge pair` はそのポートに繋がらなければ設定のポートを使います）。止めるときは **Ctrl+C** か **SIGTERM** です。
+
+Windows でコマンドプロンプト / PowerShell から起動したときは、シェルと同じコンソールを使うため、シェルで押した Ctrl+C でサーバーが止まらないよう Ctrl+C を無視します。止めるときは、トレイ常駐ならトレイのメニューの「終了」、ヘッドレスなら **Ctrl+Break** を押すか、そのコンソールを閉じるか、`taskkill` を使ってください。
 
 トレイ常駐では `GET /api/health` の `mode` は `server`、`capabilities` の `remotePlayback` は `true` です。
 
@@ -108,7 +110,7 @@ crateforge autostart status     # enabled / disabled を表示
    crateforge pair approve K7QM4D --role sync
    ```
 
-`crateforge pair` は、起動中のインスタンスに対して働きます。ヘッドレスのサーバーでも、画面のあるデスクトップ版でも使えます。接続先のポートは `--port`、無ければ起動中のサーバーが書いた `server-port`、それも無ければ設定のポートの順に決めます。データフォルダを変えて起動したときは、`pair` にも同じ `--data-dir` を付けてください。
+`crateforge pair` は、起動中のインスタンスに対して働きます。ヘッドレスのサーバーでも、画面のあるデスクトップ版でも使えます。接続先のポートは `--port` で指定できます。指定しなければ、`--server`（トレイ常駐・ヘッドレス）が書いた `server-port` のポートを試し、繋がらなければ（ファイルが無いときも）設定のポートに繋ぎます。`--server` を付けずに起動したデスクトップ版は `server-port` を書かないので、設定のポートが使用中で別のポートにずれたときは `--port` を付けてください。データフォルダを変えて起動したときは、`pair` にも同じ `--data-dir` を付けてください。
 
 終了コードは次のとおりです。
 
@@ -119,6 +121,8 @@ crateforge autostart status     # enabled / disabled を表示
 | 2 | コードが見つからない（期限切れ・承認済みを含む） |
 | 3 | 起動中のサーバーに繋がらない |
 | 64 | 使い方の誤り（`crateforge --help` で確認） |
+
+Windows の `crateforge.exe` は画面のあるアプリとして作られているため、コマンドプロンプト / PowerShell で直接打つと終了を待たずに次のプロンプトが出ます（出力は同じウィンドウに出ます）。終了コードを使うときは、コマンドプロンプトなら `start /wait crateforge pair approve K7QM4D`、PowerShell なら `Start-Process -Wait -NoNewWindow crateforge -ArgumentList 'pair','approve','K7QM4D'` のように終了を待つか、`.cmd` のバッチファイルから呼んでください。
 
 ### 管理 API
 

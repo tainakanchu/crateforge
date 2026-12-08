@@ -65,7 +65,9 @@ On startup (in both tray and headless mode) it prints this line to standard outp
 crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
 ```
 
-When LAN exposure is enabled, a line saying so follows. The port actually in use is also written to `server-port` in the data folder (removed when it stops). Stop it with **Ctrl+C** or **SIGTERM**.
+When LAN exposure is enabled, a line saying so follows. The port actually in use is also written to `server-port` in the data folder (removed when the server stops; it stays if the process is killed, but `crateforge pair` then falls back to the port in the settings when it cannot connect). Stop it with **Ctrl+C** or **SIGTERM**.
+
+On Windows, when started from Command Prompt / PowerShell, the server shares the console with the shell, so it ignores Ctrl+C to avoid being stopped by a Ctrl+C meant for the shell. Stop it with **Quit** in the tray menu (tray mode), or, when headless, with **Ctrl+Break**, by closing that console, or with `taskkill`.
 
 In tray mode, `GET /api/health` reports `mode` = `server` and `capabilities.remotePlayback` = `true`.
 
@@ -108,7 +110,7 @@ There is no screen to show an approval dialog, so you approve from a terminal (o
    crateforge pair approve K7QM4D --role sync
    ```
 
-`crateforge pair` works on a running instance: a headless server or the desktop app with its screen. The port to connect to is decided in this order: `--port`, then the `server-port` file written by the running server, then the port in the settings. If you started the server with a different data folder, pass the same `--data-dir` to `pair`.
+`crateforge pair` works on a running instance: a headless server or the desktop app with its screen. You can choose the port with `--port`. Without it, `pair` tries the port in the `server-port` file written by `--server` (tray or headless), and if that does not connect (or there is no file), the port in the settings. The desktop app started without `--server` does not write `server-port`, so if its port moved because the configured one was in use, pass `--port`. If you started the server with a different data folder, pass the same `--data-dir` to `pair`.
 
 Exit codes:
 
@@ -119,6 +121,8 @@ Exit codes:
 | 2 | Code not found (including expired or already approved) |
 | 3 | Cannot connect to a running server |
 | 64 | Usage error (see `crateforge --help`) |
+
+On Windows, `crateforge.exe` is built as a windowed app, so when you type it directly in Command Prompt / PowerShell the next prompt appears without waiting for it to finish (the output still goes to the same window). When you need the exit code, wait for it: `start /wait crateforge pair approve K7QM4D` in Command Prompt, `Start-Process -Wait -NoNewWindow crateforge -ArgumentList 'pair','approve','K7QM4D'` in PowerShell, or call it from a `.cmd` batch file.
 
 ### Admin API
 

@@ -438,8 +438,8 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                     .and_then(|g| g.as_ref().map(|c| c.addr.port()));
                 if let Some(port) = bound {
                     let line = server_mode::listening_line(port, &ctx.app_data_dir);
-                    println!("{line}");
                     logging::write_line("info", &line);
+                    server_mode::say(&line);
                 }
                 logging::write_line(
                     "info",
@@ -696,6 +696,14 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 }
                 // 実行中の rbx-cli (USB 書き出し) を孤児にしない。
                 commands::usb_export::shutdown(app);
+                // API サーバーを止める (トレイ常駐が書いた server-port も消す。トレイの「終了」で
+                // 既に止めていれば何もしない)。開いている SSE もここで閉じる。
+                let ctrl = app
+                    .try_state::<Mutex<Option<api::ServerControl>>>()
+                    .and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
+                if let Some(c) = ctrl {
+                    c.stop();
+                }
             }
         });
 }

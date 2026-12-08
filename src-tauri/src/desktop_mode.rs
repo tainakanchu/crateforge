@@ -230,8 +230,8 @@ pub fn spawn_pairing_notifier(app: &AppHandle, ctx: &crate::app_ctx::AppCtx) {
             match events.recv().await {
                 Ok(ev) if ev.event == "pairing-requested" => {
                     let line = crate::server_mode::pairing_request_line(&ev.data);
-                    println!("{line}");
                     crate::logging::write_line("info", &line);
+                    crate::server_mode::say(&line);
                     if app.get_webview_window(MAIN_WINDOW).is_none() {
                         notify_pairing(&app, &ev.data);
                     }
