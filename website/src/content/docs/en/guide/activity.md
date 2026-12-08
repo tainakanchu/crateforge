@@ -7,7 +7,7 @@ Crateforge keeps changes to tracks and playlists in an **activity history**. A m
 
 ## Undo
 
-After an operation that can be undone, a toast "{summary} **[Undo]**" appears for 8 seconds. Click it to revert the change.
+After an operation that can be undone, a toast "{summary} **[Undo]**" appears for 8 seconds. Click it to revert the change. Operations that cannot be undone show only the summary.
 Changes made in one go, such as saving in Get Info, are grouped into one entry.
 
 ## Viewing the history
@@ -15,7 +15,7 @@ Changes made in one go, such as saving in Get Info, are grouped into one entry.
 Open it with **History** (clock icon) at the bottom of the sidebar. Each row shows the summary, time, count and source (desktop / API).
 Expand a row to see what changed (target · field: before → after). Changes made through the API are recorded too (without a toast).
 
-The history keeps the latest 1000 entries or 90 days.
+The history keeps the latest 1000 entries per source (desktop / API) or 90 days.
 
 ## What can and cannot be undone
 
@@ -25,7 +25,7 @@ The history keeps the latest 1000 entries or 90 days.
 
 ## When things have changed
 
-Undo **applies the inverse change again** to the current state (for tracks, file tags are written back too).
+Undo **applies the inverse change again** to the current state (for tracks, file tags are written back too; files are not moved).
 If the same item was changed in another way since, or the target is gone, nothing is changed and you see "Can't undo because of changes".
 **Details** shows which items differ (the recorded value and the current one).
 Choose **Undo the non-conflicting items** to revert only the items that still match.

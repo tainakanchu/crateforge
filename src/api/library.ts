@@ -204,6 +204,15 @@ export async function updateTrack(
   return invoke("update_track", { trackId, edits, activityGroup });
 }
 
+/// trackIds の全曲に同じ編集を当てる (Get Info の保存)。操作履歴は 1 件で、曲ごとに書き直さない。
+export async function updateTracks(
+  trackIds: number[],
+  edits: TrackEdit,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("update_tracks", { trackIds, edits, activityGroup });
+}
+
 /// trackIds の全曲に同じ rating を付ける (1 トランザクション。失敗したらどの曲も変わらない)。
 export async function setTracksRating(
   trackIds: number[],

@@ -322,7 +322,8 @@ test("二段階: プレイリストに追加… → プレイリストを選ぶ�
   assert.ok(calls.includes("addTracksToPlaylist(1,[7,8])"), calls.join("\n"));
   assert.ok(calls.includes("rememberPlaylist(1)"));
   assert.ok(calls.includes("libraryChanged()"));
-  // 成功トーストは出さない (操作履歴の「元に戻す」付きトーストに一本化。#126)。
+  // 成功はここでは知らせない: 操作履歴の記録のトーストが出る (戻せないときも要約だけの成功トースト。
+  // lib/activity.ts の activityToastView、#126)。二重に出さない。
   assert.ok(!calls.some((c) => c.startsWith('notify("success"')));
 });
 

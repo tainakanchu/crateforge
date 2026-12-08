@@ -279,7 +279,7 @@ fn playlist_create_undo_deletes_only_when_empty() {
     let db = db_with_tracks(2);
     let created = db.create_playlist("Fresh", None, false).unwrap();
     let mut j = desktop();
-    j.created_playlist(&created);
+    j.created_playlist(&db, &created);
     let rec = j.commit(&db).unwrap();
     assert_eq!(rec.summary, "プレイリスト「Fresh」を作成");
     undo_ok(&db, rec.id);
@@ -288,7 +288,7 @@ fn playlist_create_undo_deletes_only_when_empty() {
     // 曲が入ったら衝突。
     let created = db.create_playlist("Busy", None, false).unwrap();
     let mut j = desktop();
-    j.created_playlist(&created);
+    j.created_playlist(&db, &created);
     let rec = j.commit(&db).unwrap();
     db.add_tracks_to_playlist(created.playlist_id, &[1]).unwrap();
     match undo(&db, rec.id, false, Source::Desktop).unwrap() {
@@ -314,7 +314,7 @@ fn grouped_create_and_add_undo() {
     let created = db.create_playlist("Dup", None, false).unwrap();
     let p = created.playlist_id;
     let mut j = Journal::new(Source::Desktop, Some("g1".into()));
-    j.created_playlist(&created);
+    j.created_playlist(&db, &created);
     let first = j.commit(&db).unwrap();
     let mut j = Journal::new(Source::Desktop, Some("g1".into()));
     j.playlist_tracks(&db, p, || crate::library::playlists::add_tracks(&db, p, &[1, 2]))
@@ -565,40 +565,70 @@ fn group_merges_within_window_and_same_source() {
     assert_ne!(after_undo.id, a.id);
 }
 
+fn insert_row(db: &Database, at: &str, source: &str) -> i64 {
+    db.insert_activity(&NewActivity {
+        at,
+        source,
+        kind: "rating",
+        summary: "x",
+        item_count: 1,
+        group_key: None,
+        undo_state: "unavailable",
+        undo_reason: None,
+        payload: "[]",
+        undo_of: None,
+    })
+    .unwrap()
+}
+
+/// 件数の上限: 出所ごとに新しい順で MAX_ENTRIES 件。
 #[test]
-fn retention_prunes_by_count_and_age() {
+fn retention_prunes_by_count_per_source() {
+    let db = db_with_tracks(1);
+    let now = Utc::now();
+    let recent = fmt_time(now - Duration::days(1));
+    let tx = db.write_txn().unwrap();
+    let desktop_ids: Vec<i64> = (0..5).map(|_| insert_row(&db, &recent, "desktop")).collect();
+    for _ in 0..(MAX_ENTRIES + 10) {
+        insert_row(&db, &recent, "api");
+    }
+    tx.commit().unwrap();
+    // API の記録を 1 件足すと API は MAX_ENTRIES 件に刈られるが、それより古いデスクトップの記録は残る。
+    let mut j = Journal::new(Source::Api, None);
+    j.set_rating(&db, &[1], 100).unwrap();
+    let rec = j.commit_at(&db, now).unwrap();
+    assert!(db.get_activity(rec.id).unwrap().is_some());
+    let api: i64 = db
+        .conn
+        .query_row("SELECT COUNT(*) FROM activity_log WHERE source = 'api'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(api, MAX_ENTRIES);
+    for id in desktop_ids {
+        assert!(db.get_activity(id).unwrap().is_some(), "desktop #{id} は残る");
+    }
+}
+
+/// 期間の上限: 90 日より古い記録は、件数が上限未満でも消える。
+/// (古い行を最後に足す = id が最大なので、件数の規則では消えない。期間の規則が壊れたら落ちる。)
+#[test]
+fn retention_prunes_by_age() {
     let db = db_with_tracks(1);
     let now = Utc::now();
     let old = fmt_time(now - Duration::days(MAX_AGE_DAYS + 1));
+    let edge = fmt_time(now - Duration::days(MAX_AGE_DAYS) + Duration::minutes(1));
     let recent = fmt_time(now - Duration::days(1));
-    let tx = db.write_txn().unwrap();
-    for i in 0..(MAX_ENTRIES + 10) {
-        db.insert_activity(&NewActivity {
-            at: if i < 5 { &old } else { &recent },
-            source: "desktop",
-            kind: "rating",
-            summary: "x",
-            item_count: 1,
-            group_key: None,
-            undo_state: "unavailable",
-            undo_reason: None,
-            payload: "[]",
-            undo_of: None,
-        })
-        .unwrap();
-    }
-    tx.commit().unwrap();
+    let keep = [insert_row(&db, &recent, "desktop"), insert_row(&db, &edge, "desktop")];
+    let gone = [insert_row(&db, &old, "desktop"), insert_row(&db, &old, "api")];
     let mut j = desktop();
     j.set_rating(&db, &[1], 100).unwrap();
     let rec = j.commit_at(&db, now).unwrap();
-    assert_eq!(count(&db), MAX_ENTRIES);
-    // 最新の記録は残る。90 日より古いものは消えている。
-    assert!(db.get_activity(rec.id).unwrap().is_some());
-    let oldest: String = db
-        .conn
-        .query_row("SELECT MIN(updated_at) FROM activity_log", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(oldest, recent);
+    for id in keep.iter().chain([&rec.id]) {
+        assert!(db.get_activity(*id).unwrap().is_some(), "#{id} は残る");
+    }
+    for id in gone {
+        assert!(db.get_activity(id).unwrap().is_none(), "#{id} は 90 日超で消える");
+    }
+    assert_eq!(count(&db), 3);
 }
 
 #[test]
@@ -646,4 +676,236 @@ fn list_pages_newest_first() {
     assert_eq!(page.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ids[3], ids[2]]);
     let next = list(&db, 2, Some(ids[2])).unwrap();
     assert_eq!(next.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ids[1], ids[0]]);
+}
+
+/// group 合流で上限を超えて payload を捨てた後も、件数と要約は最後のコマンドだけにならない。
+#[test]
+fn group_merge_past_limit_keeps_item_count_and_summary() {
+    let n = MAX_UNDO_ITEMS as i64 + 2;
+    let db = db_with_tracks(n);
+    let t0 = Utc::now();
+    let g = || Some("big".to_string());
+    let first: Vec<i64> = (1..=MAX_UNDO_ITEMS as i64).collect();
+    let mut j = Journal::new(Source::Desktop, g());
+    j.set_rating(&db, &first, 100).unwrap();
+    let a = j.commit_at(&db, t0).unwrap();
+    assert!(a.undoable);
+
+    // 合流で上限を超える: Undo 不可・payload は空・件数は全体。
+    let mut j = Journal::new(Source::Desktop, g());
+    j.set_rating(&db, &[n - 1, n], 100).unwrap();
+    let b = j.commit_at(&db, t0 + Duration::seconds(1)).unwrap();
+    assert_eq!(b.id, a.id);
+    assert!(!b.undoable);
+    assert_eq!(b.item_count, n);
+    assert_eq!(row(&db, a.id).payload, "[]");
+
+    // さらに 1 曲だけの変更が合流しても、件数・要約は 1 曲にならない。
+    let mut j = Journal::new(Source::Desktop, g());
+    j.apply_track_edit(&db, 1, &edit(|e| e.name = Some("Z".into()))).unwrap();
+    let c = j.commit_at(&db, t0 + Duration::seconds(2)).unwrap();
+    assert_eq!(c.id, a.id);
+    assert!(!c.undoable);
+    assert_eq!(c.item_count, n);
+    assert_eq!(c.summary, format!("{n} 曲を更新"));
+    let r = row(&db, a.id);
+    assert_eq!((r.item_count, r.undo_reason.as_deref()), (n, Some(REASON_TOO_LARGE)));
+}
+
+/// 大量の選択 (上限超) は曲の行を読まずに件数だけ記録する (Undo 不可)。
+#[test]
+fn oversize_selection_records_count_only() {
+    let n = MAX_UNDO_ITEMS as i64 + 1;
+    let db = db_with_tracks(n);
+    let ids: Vec<i64> = (1..=n).collect();
+    let mut j = desktop();
+    j.add_tag(&db, &ids, "bulk").unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!((rec.kind.as_str(), rec.item_count, rec.undoable), ("tags", n, false));
+    assert_eq!(rec.summary, format!("{n} 曲: タグ「bulk」を追加"));
+
+    let mut j = desktop();
+    j.edit_genre_tags(&db, &ids, &["Bulk"], &[]).unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!((rec.kind.as_str(), rec.item_count, rec.undoable), ("genre_tags", n, false));
+    assert_eq!(track(&db, n).genre.as_deref(), Some("House Bulk"));
+}
+
+/// ジャンルタグの Undo はジャンルだけを戻し、整理先が設定されていてもファイルを動かさない。
+#[test]
+fn genre_undo_does_not_relocate_files() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = tmp.path().join("lib");
+    let misc = tmp.path().join("misc");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&misc).unwrap();
+    let wav = misc.join("song.wav");
+    crate::metadata::tech::write_test_wav(&wav);
+    let path = wav.to_string_lossy().to_string();
+    let db = db_with_tracks(1);
+    db.set_track_location(1, &path, &crate::itunes_xml::writer::path_to_file_url(&path))
+        .unwrap();
+    db.set_state("library_root", &root.to_string_lossy()).unwrap();
+    assert!(db.organize_root().is_some());
+
+    let mut j = desktop();
+    j.edit_genre_tags(&db, &[1], &["Techno"], &[]).unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(track(&db, 1).location_path.as_deref(), Some(path.as_str()));
+    undo_ok(&db, rec.id);
+    let t = track(&db, 1);
+    assert_eq!(t.genre.as_deref(), Some("House"));
+    assert_eq!(t.location_path.as_deref(), Some(path.as_str()), "Undo でファイルを動かさない");
+    assert!(wav.exists());
+    // ファイルの genre タグも戻っている。
+    let file_genre = {
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::Accessor;
+        let tagged = lofty::probe::Probe::open(&wav).unwrap().read().unwrap();
+        let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+        tag.and_then(|t| t.genre().map(|g| g.to_string()))
+    };
+    assert_eq!(file_genre.as_deref(), Some("House"));
+}
+
+/// Undo の DB 側は 1 トランザクション: 途中で失敗したら、先に戻した分も含めて何も変わらない。
+#[test]
+fn undo_failure_rolls_back_everything() {
+    let db = db_with_tracks(1);
+    let p = db.create_playlist("Before", None, false).unwrap();
+    let mut j = desktop();
+    j.rename_playlist(&db, p.playlist_id, "After").unwrap();
+    j.apply_track_edit(&db, 1, &edit(|e| e.name = Some("New".into()))).unwrap();
+    let rec = j.commit(&db).unwrap();
+    let before = count(&db);
+    // 曲の書き戻しは名前の変更より後に行われる: そこで失敗させる。
+    db.conn
+        .execute_batch(
+            "CREATE TRIGGER boom BEFORE UPDATE OF name ON tracks
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+    assert!(matches!(undo(&db, rec.id, false, Source::Desktop), Err(UndoError::Db(_))));
+    assert_eq!(db.get_playlist(p.playlist_id).unwrap().unwrap().name, "After");
+    assert_eq!(track(&db, 1).name.as_deref(), Some("New"));
+    assert_eq!(row(&db, rec.id).undo_state, "available");
+    assert_eq!(count(&db), before, "取り消しの記録も残らない");
+
+    // 原因が無くなれば、もう一度そのまま戻せる。
+    db.conn.execute_batch("DROP TRIGGER boom;").unwrap();
+    undo_ok(&db, rec.id);
+    assert_eq!(db.get_playlist(p.playlist_id).unwrap().unwrap().name, "Before");
+    assert_eq!(track(&db, 1).name.as_deref(), Some("T1"));
+}
+
+/// 記録の書き込みに失敗しても操作は成功のまま。ログに残し、id 0 の通知 (Undo 不可) を返す。
+#[test]
+fn journal_commit_failure_is_reported_not_swallowed() {
+    let db = db_with_tracks(1);
+    db.conn
+        .execute_batch(
+            "CREATE TRIGGER no_log BEFORE INSERT ON activity_log
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let mut j = desktop();
+    j.set_rating(&db, &[1], 100).unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.id, 0);
+    assert!(!rec.undoable);
+    assert_eq!(rec.summary, "「T1」の評価 ★3 → ★5");
+    assert_eq!(track(&db, 1).rating, Some(100));
+    assert_eq!(count(&db), 0);
+}
+
+/// 取り消し済みの行は合流で書き換えない (Undo と合流が重なっても、取り消し済みが戻らない)。
+#[test]
+fn merge_never_resurrects_an_undone_row() {
+    let db = db_with_tracks(1);
+    let mut j = Journal::new(Source::Desktop, Some("g".into()));
+    j.set_rating(&db, &[1], 100).unwrap();
+    let rec = j.commit(&db).unwrap();
+    undo_ok(&db, rec.id);
+    let merged = db
+        .update_merged_activity(
+            rec.id,
+            &NewActivity {
+                at: "2026-01-01T00:00:00.000Z",
+                source: "desktop",
+                kind: "rating",
+                summary: "x",
+                item_count: 1,
+                group_key: Some("g"),
+                undo_state: "available",
+                undo_reason: None,
+                payload: "[]",
+                undo_of: None,
+            },
+        )
+        .unwrap();
+    assert!(!merged);
+    assert_eq!(row(&db, rec.id).undo_state, "undone");
+}
+
+/// 削除したプレイリストの復元は is_user_created も元に戻す (取り込み由来は false のまま)。
+#[test]
+fn playlist_delete_undo_restores_user_created_flag() {
+    let db = db_with_tracks(1);
+    let p = db.create_playlist("Imported", None, false).unwrap();
+    db.set_playlist_user_created(p.playlist_id, false).unwrap();
+    let mut j = desktop();
+    j.delete_playlist(&db, p.playlist_id, false).unwrap();
+    let rec = j.commit(&db).unwrap();
+    undo_ok(&db, rec.id);
+    let restored = db
+        .get_playlist_by_persistent_id(p.persistent_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(!restored.is_user_created);
+}
+
+/// 作成したスマートプレイリストの条件を後で変えていたら、作成の Undo は消さずに衝突。
+#[test]
+fn created_smart_playlist_with_later_criteria_change_conflicts() {
+    let db = db_with_tracks(1);
+    let p = db.create_smart_playlist("Smart", &criteria(1)).unwrap();
+    let mut j = desktop();
+    j.created_playlist(&db, &p);
+    let created = j.commit(&db).unwrap();
+    let mut j = desktop();
+    j.set_smart_criteria(&db, p.playlist_id, &criteria(3)).unwrap();
+    j.commit(&db).unwrap();
+    match undo(&db, created.id, false, Source::Desktop).unwrap() {
+        UndoOutcome::Conflict { conflicts, .. } => {
+            assert_eq!(conflicts[0].field, "smartCriteria");
+            assert_eq!(conflicts[0].reason, "changed");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(db.get_playlist(p.playlist_id).unwrap().is_some());
+
+    // 名前を変えていた場合も消さない。
+    let q = db.create_playlist("Plain", None, false).unwrap();
+    let mut j = desktop();
+    j.created_playlist(&db, &q);
+    let created = j.commit(&db).unwrap();
+    db.rename_playlist(q.playlist_id, "Renamed").unwrap();
+    assert!(matches!(
+        undo(&db, created.id, false, Source::Desktop).unwrap(),
+        UndoOutcome::Conflict { .. }
+    ));
+    assert!(db.get_playlist(q.playlist_id).unwrap().is_some());
+}
+
+/// 一覧は payload を読まない。
+#[test]
+fn list_does_not_read_payload() {
+    let db = db_with_tracks(1);
+    let mut j = desktop();
+    j.set_rating(&db, &[1], 100).unwrap();
+    let rec = j.commit(&db).unwrap();
+    let rows = db.list_activity(10, None).unwrap();
+    assert_eq!(rows[0].id, rec.id);
+    assert_eq!(rows[0].payload, "");
+    assert_ne!(row(&db, rec.id).payload, "");
 }

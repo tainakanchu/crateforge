@@ -367,7 +367,7 @@ export function Sidebar({
             await playlistsApi.addTracksToPlaylist(created.playlistId, ids, group);
           }
         }
-        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+        // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
         onPlaylistsChanged();
       } catch (err) {
         pushToast("error", `複製に失敗しました: ${err}`);
@@ -486,7 +486,7 @@ export function Sidebar({
       try {
         await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
         pushRecentPlaylist(pl.playlistId);
-        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+        // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
         onPlaylistsChanged();
       } catch (err) {
         pushToast("error", `追加に失敗しました: ${err}`);

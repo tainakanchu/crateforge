@@ -306,7 +306,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
         await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, ids);
         pushRecentPlaylist(playlistId);
         onTracksChanged();
-        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+        // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
       });
     },
     [ctxIds, pushRecentPlaylist, onTracksChanged, pushToast, playlists, run],
@@ -348,7 +348,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
       // 外した曲は一覧から消えるので、選択も残さない（見えない曲が選択件数に残らないように）。
       setSelectedTrackIds(new Set());
       onTracksChanged();
-      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+      // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
     });
   }, [ctxIds, viewMode, selectedPlaylistId, setSelectedTrackIds, onTracksChanged, pushToast, run]);
 

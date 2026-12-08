@@ -26,7 +26,7 @@ pub fn create_smart_playlist(
         .create_smart_playlist(&name, &criteria)
         .map_err(|e| e.to_string())?;
     let mut journal = activity::journal(activity_group);
-    journal.created_playlist(&playlist);
+    journal.created_playlist(&db, &playlist);
     activity::commit(&app, &db, journal);
     Ok(playlist)
 }
@@ -168,7 +168,7 @@ pub fn create_playlist(
         )
         .map_err(|e| e.to_string())?;
     let mut journal = activity::journal(activity_group);
-    journal.created_playlist(&playlist);
+    journal.created_playlist(&db, &playlist);
     activity::commit(&app, &db, journal);
     Ok(playlist)
 }

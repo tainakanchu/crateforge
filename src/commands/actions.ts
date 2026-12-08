@@ -221,7 +221,7 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
             );
             c.ui.rememberPlaylist(playlist.playlistId);
             c.ui.libraryChanged();
-            // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+            // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
           });
         },
       })),

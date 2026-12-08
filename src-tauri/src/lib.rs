@@ -311,6 +311,7 @@ pub fn run() {
             commands::library::search_tracks,
             commands::library::get_library_stats,
             commands::library::update_track,
+            commands::library::update_tracks,
             commands::library::set_track_rating,
             commands::library::set_tracks_rating,
             commands::library::add_genre_tag,
