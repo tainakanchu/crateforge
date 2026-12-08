@@ -1081,7 +1081,7 @@ export default function App() {
         openActivity: () => st.openActivity(),
         undoLatest: () =>
           undoLatestActivity({
-            latestUndoable: () => activityApi.latestUndoableActivity(),
+            latestUndoable: (exclude) => activityApi.latestUndoableActivity(exclude),
             undoActivity: (id) => activityApi.undoActivity(id),
             notify: (kind, message) => useStore.getState().pushToast(kind, message),
             openActivity: (id, conflict) => useStore.getState().openActivity(id, conflict),

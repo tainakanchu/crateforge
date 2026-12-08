@@ -41,6 +41,7 @@ const REASON_SENT: &str = "母艦へ送信済み";
 const REASON_FILES_DELETED: &str = "ファイルを削除済み";
 const REASON_ROWS_REMOVED: &str = "曲の情報を保存していないため";
 const REASON_NO_LOCATION: &str = "元の場所が記録されていないため";
+const REASON_OLD_FILE_MISSING: &str = "元のファイルが見つからないため";
 
 /// 曲メタデータとして記録・Undo する項目 (TrackEdit / Track の camelCase 名)。
 const TRACK_FIELDS: [&str; 19] = [
@@ -662,9 +663,14 @@ pub fn list(db: &Database, limit: i64, before_id: Option<i64>) -> rusqlite::Resu
 
 /// `source` の戻せる最新の記録 (コマンドパレット / Ctrl+Z の「元に戻す」が戻すもの)。
 /// 一覧の 1 ページに限らず探す (API・同期の記録が続いても見つかる)。
-pub fn latest_undoable(db: &Database, source: Source) -> rusqlite::Result<Option<ActivitySummary>> {
+/// `exclude` の記録は飛ばす (衝突で何も戻せなかった記録。続けて押すとその先を戻す)。
+pub fn latest_undoable(
+    db: &Database,
+    source: Source,
+    exclude: &[i64],
+) -> rusqlite::Result<Option<ActivitySummary>> {
     Ok(db
-        .latest_undoable_activity(source.as_str())?
+        .latest_undoable_activity(source.as_str(), exclude)?
         .as_ref()
         .map(ActivitySummary::from))
 }
@@ -1144,6 +1150,10 @@ impl Journal {
                 );
                 if from.is_none() {
                     self.not_undoable = Some(REASON_NO_LOCATION);
+                } else if !from.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()) {
+                    // 切れた参照の付け直し (主な使い方): 元のファイルが無いので戻す先が無い。
+                    // 戻せる記録として残すと、Undo は必ず衝突し、Ctrl+Z がそこで止まってしまう。
+                    self.not_undoable = Some(REASON_OLD_FILE_MISSING);
                 }
                 self.changes.push(Change::TrackLocation {
                     track: TrackRef::of(&track),

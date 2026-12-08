@@ -315,18 +315,37 @@ export function undoResultMessage(result: UndoResult): string {
 
 /** 「元に戻す」コマンドが使う操作 (DI。テストでは偽物を渡す)。 */
 export interface UndoLatestDeps {
-  /** desktop の戻せる最新の記録 (バックエンドで探す。一覧の 1 ページに限らない)。 */
-  latestUndoable: () => Promise<ActivitySummary | null>;
+  /**
+   * desktop の戻せる最新の記録 (バックエンドで探す。一覧の 1 ページに限らない)。
+   * `exclude` の記録 (このセッションで衝突して戻せなかったもの) は飛ばす。
+   */
+  latestUndoable: (exclude: number[]) => Promise<ActivitySummary | null>;
   undoActivity: (id: number) => Promise<UndoResult>;
   notify: (kind: "success" | "error" | "info", message: string) => void;
   /** 衝突したとき、その記録を開いて衝突一覧を見せる。 */
   openActivity: (id: number, conflict: Extract<UndoResult, { status: "conflict" }>) => void;
 }
 
+/**
+ * 操作履歴に記録されなかった (変更が無かった) 操作の成功の文言。記録されたときは記録のトーストが
+ * 知らせるので null。
+ */
+export function relocateFallbackToast(result: { name: string | null; recorded: boolean }): string | null {
+  if (result.recorded) return null;
+  return `「${result.name || "(unknown)"}」のファイルの場所を更新しました`;
+}
+
+/** 曲の削除で 1 曲も消えなかった (既に無かった) とき、記録のトーストの代わりに出す文言。 */
+export function deleteFallbackToast(removedCount: number): string | null {
+  return removedCount > 0 ? null : "選んだ曲は既にライブラリにありません";
+}
+
 /** 戻せる操作が無いときの文言。 */
 export const NOTHING_TO_UNDO = "戻せる操作がありません";
 
 let undoInFlight = false;
+/** 「元に戻す」(コマンド) で衝突した記録。次からは飛ばして、その前の記録を戻す (衝突で止まり続けない)。 */
+const conflictedIds = new Set<number>();
 
 /**
  * 直近の戻せる操作を取り消す。衝突なら何もせず操作履歴を開いて衝突を見せる (トーストの「元に戻す」と同じ)。
@@ -339,7 +358,7 @@ export async function undoLatestActivity(deps: UndoLatestDeps): Promise<boolean>
   try {
     let latest: ActivitySummary | null;
     try {
-      latest = await deps.latestUndoable();
+      latest = await deps.latestUndoable([...conflictedIds]);
     } catch (err) {
       deps.notify("error", `元に戻せませんでした: ${err}`);
       return false;
@@ -355,6 +374,9 @@ export async function undoLatestActivity(deps: UndoLatestDeps): Promise<boolean>
         deps.notify("success", latest.summary ? `${msg}: ${latest.summary}` : msg);
         return true;
       }
+      // 衝突: 何もせず衝突一覧を見せる (戻せる分は履歴の「衝突しない分だけ戻す」で)。
+      // 次に押したときはこの記録を飛ばす。
+      conflictedIds.add(latest.id);
       deps.openActivity(latest.id, result);
     } catch (err) {
       deps.notify("error", `元に戻せませんでした: ${err}`);

@@ -937,7 +937,7 @@ fn organized_move_undo_still_refuses_a_file_changed_outside_the_app() {
 #[test]
 fn organized_move_undo_when_the_original_path_is_the_same_file() {
     // ハードリンク: 実際に同じファイルを指す 2 つのパス。
-    let (_dir, db, src) = organized_library();
+    let (dir, db, src) = organized_library();
     let rec = edit_and_commit(&db, &moving_edit("Song"));
     let moved = location(&db);
     std::fs::hard_link(&moved, &src).unwrap();
@@ -946,27 +946,56 @@ fn organized_move_undo_when_the_original_path_is_the_same_file() {
     assert!(src.exists());
     assert!(!std::path::Path::new(&moved).exists());
     assert_eq!(std::fs::read(&src).unwrap(), b"dummy audio");
-    assert_eq!(std::fs::read_dir(src.parent().unwrap()).unwrap().count(), 1, "一時的な名前は残らない");
+    // 一時的な名前は移動後のファイルのフォルダに作る。そこにも、ライブラリのどこにも残らない。
+    assert_eq!(undo_leftovers(dir.path()), Vec::<std::path::PathBuf>::new());
 
-    // 大文字小文字を区別しないファイルシステムでの、大文字小文字だけの改名 (判定を差し替えて真似る)。
-    let (_dir2, db2, src2) = organized_library();
+    // 大文字小文字を区別しないファイルシステムでの、大文字小文字だけの改名を真似る: 元のパスは
+    // 移動後のファイルの別名 (ハードリンク) にし、判定は差し替えて呼ばれ方を確かめる。
+    let (dir2, db2, src2) = organized_library();
     let rec2 = edit_and_commit(&db2, &moving_edit("Song"));
     let moved2 = location(&db2);
-    std::fs::write(&src2, b"dummy audio").unwrap();
-    SAME_FILE.with(|c| c.set(Some(|_, _| true)));
+    std::fs::hard_link(&moved2, &src2).unwrap();
+    SAME_FILE_CALLS.with(|c| c.borrow_mut().clear());
+    SAME_FILE.with(|c| {
+        c.set(Some(|a, b| {
+            SAME_FILE_CALLS.with(|c| c.borrow_mut().push((a.to_path_buf(), b.to_path_buf())));
+            true
+        }))
+    });
     let out = undo(&db2, rec2.id, false, Source::Desktop);
     SAME_FILE.with(|c| c.set(None));
     assert!(matches!(out.unwrap(), UndoOutcome::Undone { .. }));
+    let calls = SAME_FILE_CALLS.with(|c| c.borrow().clone());
+    let pair = (src2.clone(), std::path::PathBuf::from(&moved2));
+    // 検査 (元のパス, 移動後) と移動 (移動後, 元のパス) で、同じ 2 つのパスについて聞く。
+    assert!(calls.contains(&pair), "{calls:?}");
+    assert!(calls.contains(&(pair.1.clone(), pair.0.clone())), "{calls:?}");
     assert_eq!(location(&db2), src2.to_string_lossy());
-    assert!(src2.exists());
+    assert_eq!(std::fs::read(&src2).unwrap(), b"dummy audio");
     assert!(!std::path::Path::new(&moved2).exists());
-    // 一時的な名前のファイルは残らない。
-    let leftovers: Vec<_> = std::fs::read_dir(src2.parent().unwrap())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().contains("crateforge-undo"))
-        .collect();
-    assert!(leftovers.is_empty());
+    assert_eq!(undo_leftovers(dir2.path()), Vec::<std::path::PathBuf>::new());
+}
+
+thread_local! {
+    static SAME_FILE_CALLS: std::cell::RefCell<Vec<(std::path::PathBuf, std::path::PathBuf)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `root` の下に残った、取り消しの一時的な名前のファイル。
+fn undo_leftovers(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap().filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if e.file_name().to_string_lossy().contains("crateforge-undo") {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -1065,6 +1094,31 @@ fn relink_is_recorded_and_undone_while_the_old_file_exists() {
         conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
         vec![("location".to_string(), "changed")]
     );
+}
+
+/// 切れた参照の付け直し (元のファイルが無い) は戻せない記録にする (Ctrl+Z が衝突で止まらないように)。
+#[test]
+fn relink_of_a_missing_file_is_recorded_as_not_undoable() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone.mp3");
+    let b = dir.path().join("b.mp3");
+    std::fs::write(&b, b"b").unwrap();
+    let db = db_with_tracks(1);
+    let gone_str = gone.to_string_lossy().to_string();
+    db.relink_track_location(1, &gone_str, &gone_str).unwrap();
+
+    let mut j = desktop();
+    j.relink_track(&db, 1, &b.to_string_lossy()).unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.kind, "track_location");
+    assert!(!rec.undoable);
+    assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_OLD_FILE_MISSING));
+    assert!(latest_undoable(&db, Source::Desktop, &[]).unwrap().is_none());
+
+    // 同じパスを指定し直した (変更なし) なら記録しない。
+    let mut j = desktop();
+    j.relink_track(&db, 1, &b.to_string_lossy()).unwrap();
+    assert!(j.commit(&db).is_none());
 }
 
 #[test]
@@ -1224,7 +1278,7 @@ fn deleting_more_than_the_limit_records_only_the_count() {
 #[test]
 fn latest_undoable_skips_other_sources_and_unavailable_records() {
     let db = db_with_tracks(1);
-    assert!(latest_undoable(&db, Source::Desktop).unwrap().is_none());
+    assert!(latest_undoable(&db, Source::Desktop, &[]).unwrap().is_none());
     let mut j = desktop();
     j.set_rating(&db, &[1], 20).unwrap();
     let target = j.commit(&db).unwrap();
@@ -1237,10 +1291,20 @@ fn latest_undoable_skips_other_sources_and_unavailable_records() {
         j.set_rating(&db, &[1], 60 + (i % 2) * 20).unwrap();
         j.commit(&db).unwrap();
     }
-    let latest = latest_undoable(&db, Source::Desktop).unwrap().unwrap();
+    let latest = latest_undoable(&db, Source::Desktop, &[]).unwrap().unwrap();
     assert_eq!(latest.id, target.id);
     assert_eq!(latest.source, "desktop");
-    assert_eq!(latest_undoable(&db, Source::Api).unwrap().unwrap().source, "api");
+    assert_eq!(latest_undoable(&db, Source::Api, &[]).unwrap().unwrap().source, "api");
+    // 衝突で何も戻せなかった記録を飛ばすと、その前の記録が返る。
+    let mut j = desktop();
+    j.set_rating(&db, &[1], 100).unwrap();
+    let newer = j.commit(&db).unwrap();
+    assert_eq!(latest_undoable(&db, Source::Desktop, &[]).unwrap().unwrap().id, newer.id);
+    assert_eq!(
+        latest_undoable(&db, Source::Desktop, &[newer.id]).unwrap().unwrap().id,
+        target.id
+    );
+    assert!(latest_undoable(&db, Source::Desktop, &[newer.id, target.id]).unwrap().is_none());
 }
 
 #[test]

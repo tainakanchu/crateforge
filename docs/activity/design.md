@@ -154,6 +154,7 @@ persistent ID のある曲はそれで識別し、persistent ID の無い曲だ�
   ファイルの位置が食い違うのを避ける)。partial では衝突しないメタデータだけ戻す (DB とタグ。ファイルは今の場所のまま)。
 - group 合流で同じ曲が続けて動いた (A → B → C) ときは `from` = A、`to` = C。A に戻ったら記録から外す。
 - 「ファイルの場所を指定…」(`relocate_track_file`) は `TrackLocation { moved: false }` (kind `track_location`)。
+  記録時に `from` のファイルが無ければ (切れた参照の付け直し) 戻せない記録にする (戻すと必ず衝突するため)。
   ファイルは動かさず、今の参照先が `to` のままで `from` にファイルがあるときだけ参照先を戻す (技術情報も元のファイルから読み直す)。
 
 ### federation

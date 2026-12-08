@@ -24,8 +24,12 @@ pub(crate) fn emit_recorded(app: &AppHandle, recorded: Option<Recorded>) {
 }
 
 /// Journal を記録して知らせる。
-pub(crate) fn commit(app: &AppHandle, db: &crate::db::Database, journal: Journal) {
-    emit_recorded(app, journal.commit(db));
+/// 記録したか (記録の通知 = トーストを出したか) を返す。変更が無ければ記録しない。
+pub(crate) fn commit(app: &AppHandle, db: &crate::db::Database, journal: Journal) -> bool {
+    let recorded = journal.commit(db);
+    let any = recorded.is_some();
+    emit_recorded(app, recorded);
+    any
 }
 
 #[tauri::command(async)]
@@ -40,9 +44,14 @@ pub fn list_activity(
 
 /// このアプリ (desktop) の戻せる最新の記録。無ければ null。
 #[tauri::command(async)]
-pub fn latest_undoable_activity(app: AppHandle) -> Result<Option<ActivitySummary>, String> {
+/// `exclude` の記録は飛ばす (直前に衝突で何も戻せなかった記録)。
+pub fn latest_undoable_activity(
+    app: AppHandle,
+    exclude: Option<Vec<i64>>,
+) -> Result<Option<ActivitySummary>, String> {
     let db = open_db(&app)?;
-    activity::latest_undoable(&db, Source::Desktop).map_err(|e| e.to_string())
+    activity::latest_undoable(&db, Source::Desktop, &exclude.unwrap_or_default())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]

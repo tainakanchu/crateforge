@@ -3,6 +3,7 @@ import * as libraryApi from "../api/library";
 import { useStore } from "../store/useStore";
 import { Icon } from "./Icon";
 import { useEscapeKey } from "../hooks/useEscapeKey";
+import { deleteFallbackToast } from "../lib/activity";
 
 interface DeleteTracksDialogProps {
   /**
@@ -76,10 +77,12 @@ export function DeleteTracksDialog({ trackIds: rawIds, onClose, onDeleted }: Del
     if (busy) return;
     setBusy(true);
     try {
-      await libraryApi.deleteTracks(ids, deleteFiles && canDeleteFiles);
+      const removed = await libraryApi.deleteTracks(ids, deleteFiles && canDeleteFiles);
       // クレート (フロント側の一時リスト) に残っていると再生できない曲が並ぶので外す。
       for (const id of ids) removeFromCrate(id);
-      // 成功は操作履歴の記録のトーストで知らせる (#126)。
+      // 成功は操作履歴の記録のトーストで知らせる (#126)。1 曲も消えなかった (記録なし) ときはここで知らせる。
+      const fallback = deleteFallbackToast(removed);
+      if (fallback) pushToast("success", fallback);
       onDeleted();
       onClose();
     } catch (err) {

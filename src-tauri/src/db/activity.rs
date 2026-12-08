@@ -216,14 +216,18 @@ impl Database {
     }
 
     /// `source` の戻せる (available) 最新の行 (payload なし)。保持の上限で行数は数千までなので索引は張らない。
-    pub fn latest_undoable_activity(&self, source: &str) -> Result<Option<ActivityRow>> {
+    /// `exclude` の id は除く。
+    pub fn latest_undoable_activity(&self, source: &str, exclude: &[i64]) -> Result<Option<ActivityRow>> {
+        let exclude = serde_json::to_string(exclude).unwrap_or_else(|_| "[]".into());
         self.conn
             .query_row(
                 &format!(
                     "SELECT {LIST_COLUMNS} FROM activity_log
-                     WHERE source = ?1 AND undo_state = 'available' ORDER BY id DESC LIMIT 1"
+                     WHERE source = ?1 AND undo_state = 'available'
+                       AND id NOT IN (SELECT value FROM json_each(?2))
+                     ORDER BY id DESC LIMIT 1"
                 ),
-                params![source],
+                params![source, exclude],
                 row_to_activity,
             )
             .optional()

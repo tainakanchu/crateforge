@@ -13,8 +13,8 @@ export async function listActivity(limit?: number, beforeId?: number): Promise<A
 }
 
 /** このアプリ (desktop) の戻せる最新の記録 (「元に戻す」コマンド用)。無ければ null。 */
-export async function latestUndoableActivity(): Promise<ActivitySummary | null> {
-  return invoke("latest_undoable_activity");
+export async function latestUndoableActivity(exclude: number[] = []): Promise<ActivitySummary | null> {
+  return invoke("latest_undoable_activity", { exclude });
 }
 
 /** 1 件の詳細 (変更内容つき)。無ければ null。 */

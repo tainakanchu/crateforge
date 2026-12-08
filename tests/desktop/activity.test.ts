@@ -9,6 +9,8 @@ import {
   listNewestActivity,
   markActivityUndone,
   mergeReloadedActivity,
+  relocateFallbackToast,
+  deleteFallbackToast,
   staleActivityIds,
   activityChangeHead,
   activityChangeValues,
@@ -462,8 +464,8 @@ function undoDeps(latest: ActivitySummary | null, result: UndoResult | Error) {
   return {
     calls,
     deps: {
-      latestUndoable: async () => {
-        calls.push("latest");
+      latestUndoable: async (exclude: number[]) => {
+        calls.push(exclude.length > 0 ? `latest(-${exclude.join(",")})` : "latest");
         return latest;
       },
       undoActivity: async (id: number) => {
@@ -476,6 +478,16 @@ function undoDeps(latest: ActivitySummary | null, result: UndoResult | Error) {
     },
   };
 }
+
+test("relocateFallbackToast / deleteFallbackToast: 記録されなかった操作だけ画面で知らせる", () => {
+  assert.equal(relocateFallbackToast({ name: "Song", recorded: true }), null);
+  assert.equal(
+    relocateFallbackToast({ name: "Song", recorded: false }),
+    "「Song」のファイルの場所を更新しました",
+  );
+  assert.equal(deleteFallbackToast(3), null);
+  assert.equal(deleteFallbackToast(0), "選んだ曲は既にライブラリにありません");
+});
 
 test("undoLatestActivity: バックエンドが探した戻せる最新の記録を戻し、要約つきで知らせる", async () => {
   const done: UndoResult = { status: "undone", activity: summary(10, { kind: "undo" }), reverted: 1, skipped: 0 };
@@ -501,6 +513,25 @@ test("undoLatestActivity: 衝突なら何もせず履歴で衝突を見せる、
   const c = undoDeps(summary(3), new Error("boom"));
   await undoLatestActivity(c.deps);
   assert.equal(c.calls[2], "error:元に戻せませんでした: Error: boom");
+});
+
+test("undoLatestActivity: 衝突した記録は次から飛ばし、その前の記録を戻す (Ctrl+Z が止まらない)", async () => {
+  const records = [summary(20, { summary: "新" }), summary(19, { summary: "古" })];
+  const calls: string[] = [];
+  const deps = {
+    latestUndoable: async (exclude: number[]) =>
+      records.find((r) => !exclude.includes(r.id) && r.undoState === "available") ?? null,
+    undoActivity: async (id: number): Promise<UndoResult> => {
+      calls.push(`undo(${id})`);
+      if (id === 20) return { status: "conflict", conflicts: [], revertable: 0 };
+      return { status: "undone", activity: summary(21, { kind: "undo" }), reverted: 1, skipped: 0 };
+    },
+    notify: (kind: string, message: string) => calls.push(`${kind}:${message}`),
+    openActivity: (id: number) => calls.push(`open(${id})`),
+  };
+  assert.equal(await undoLatestActivity(deps), false);
+  assert.equal(await undoLatestActivity(deps), true);
+  assert.deepEqual(calls, ["undo(20)", "open(20)", "undo(19)", "success:元に戻しました: 古"]);
 });
 
 test("undoLatestActivity: 取り消しの途中に呼ばれたら何もしない (連打で 2 件戻さない)", async () => {
