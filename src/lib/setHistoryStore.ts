@@ -56,6 +56,27 @@ function persist(list: SetHistoryEntry[]): void {
   } catch {
     // quota / private mode
   }
+  countCache = null;
+  for (const l of listeners) l();
+}
+
+// 件数の購読 (サイドバーのバッジ用)。描画のたびに localStorage を読んで JSON.parse しないよう、
+// 件数をキャッシュして保存・削除のときだけ読み直す (#293)。
+const listeners = new Set<() => void>();
+let countCache: number | null = null;
+
+/** 保存・削除で件数が変わり得るときに呼ばれる。useSyncExternalStore の subscribe に渡せる形。 */
+export function subscribeSetHistories(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** 保存されているセット履歴の件数 (キャッシュ付き)。 */
+export function setHistoryCount(): number {
+  if (countCache == null) countCache = loadSetHistories().length;
+  return countCache;
 }
 
 export function getSetHistory(id: string): SetHistoryEntry | null {

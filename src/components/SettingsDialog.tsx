@@ -3,6 +3,7 @@ import { open as openDir, save } from "@tauri-apps/plugin-dialog";
 import { open as openShell } from "@tauri-apps/plugin-shell";
 import { getVersion } from "@tauri-apps/api/app";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as libraryApi from "../api/library";
 import * as playbackApi from "../api/playback";
 import * as systemApi from "../api/system";
@@ -113,7 +114,28 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     setRipSoundEnabled,
     pendingUpdate,
     setPendingUpdate,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      replayGain: s.replayGain,
+      setReplayGain: s.setReplayGain,
+      keyNotation: s.keyNotation,
+      setKeyNotation: s.setKeyNotation,
+      autoExportEnabled: s.autoExportEnabled,
+      autoExportPath: s.autoExportPath,
+      setAutoExport: s.setAutoExport,
+      autoBackupEnabled: s.autoBackupEnabled,
+      setAutoBackupEnabled: s.setAutoBackupEnabled,
+      snapshotEnabled: s.snapshotEnabled,
+      snapshotPath: s.snapshotPath,
+      snapshotSync: s.snapshotSync,
+      setSnapshot: s.setSnapshot,
+      setSnapshotSync: s.setSnapshotSync,
+      ripSoundEnabled: s.ripSoundEnabled,
+      setRipSoundEnabled: s.setRipSoundEnabled,
+      pendingUpdate: s.pendingUpdate,
+      setPendingUpdate: s.setPendingUpdate,
+    })),
+  );
 
   // トースト通知（alert の代わりに使用）
   const pushToast = useStore((s) => s.pushToast);
