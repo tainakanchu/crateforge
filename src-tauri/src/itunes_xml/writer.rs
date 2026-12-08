@@ -1,8 +1,7 @@
 use std::fs;
-use std::io::Write;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use crate::db::smart_eval::PlaylistResolver;
 use crate::db::Database;
 use crate::models::{ExportResult, Playlist, Track};
 
@@ -12,58 +11,30 @@ pub fn export_library(db: &Database, output_path: &str) -> Result<ExportResult, 
     let tracks = db.get_all_tracks().map_err(|e| e.to_string())?;
     let playlists = db.get_playlists().map_err(|e| e.to_string())?;
 
-    let mut buf = String::with_capacity(1024 * 1024);
-    buf.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
-    buf.push('\n');
-    buf.push_str(r#"<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#);
-    buf.push('\n');
-    buf.push_str(r#"<plist version="1.0">"#);
-    buf.push('\n');
-    buf.push_str("<dict>\n");
-
-    push_kv_int(&mut buf, 1, "Major Version", 1);
-    push_kv_int(&mut buf, 1, "Minor Version", 1);
-    push_kv_date(&mut buf, 1, "Date", &current_iso8601());
-    push_kv_str(&mut buf, 1, "Application Version", "12.13.5.5");
-    push_kv_int(&mut buf, 1, "Features", 5);
-    push_kv_bool(&mut buf, 1, "Show Content Ratings", true);
-    push_kv_str(
-        &mut buf,
-        1,
-        "Library Persistent ID",
-        &generate_persistent_id(),
-    );
-
-    push_indent(&mut buf, 1);
-    buf.push_str("<key>Tracks</key>\n");
-    push_indent(&mut buf, 1);
-    buf.push_str("<dict>\n");
-    for track in &tracks {
-        write_track(&mut buf, track, 2);
-    }
-    push_indent(&mut buf, 1);
-    buf.push_str("</dict>\n");
-
-    push_indent(&mut buf, 1);
-    buf.push_str("<key>Playlists</key>\n");
-    push_indent(&mut buf, 1);
-    buf.push_str("<array>\n");
     // スマートプレイリストは評価結果 (ライブのメンバー) を書き出す。参照先の評価を共有するため
-    // 解決器は書き出し全体で 1 つ使う。
-    let mut resolver = db.playlist_resolver().map_err(|e| e.to_string())?;
-    for playlist in &playlists {
-        write_playlist(&mut buf, &mut resolver, playlist, 2)?;
-    }
-    push_indent(&mut buf, 1);
-    buf.push_str("</array>\n");
-
-    buf.push_str("</dict>\n");
-    buf.push_str("</plist>\n");
-
-    // スナップショットはここで解放 (ファイル I/O 中は保持しない)。
+    // 解決器は書き出し全体で 1 つ使い、全曲は上で読んだものを渡す (全曲を二度読まない)。
+    // メンバー (track_id 列) はファイルを開く前にすべて解決しておき、スナップショットは
+    // ファイル I/O の前に解放する。
+    let members: Vec<Option<Vec<i64>>> = {
+        let mut resolver = db
+            .playlist_resolver_with_tracks(&tracks)
+            .map_err(|e| e.to_string())?;
+        playlists
+            .iter()
+            .map(|p| {
+                if p.is_folder {
+                    Ok(None)
+                } else {
+                    resolver.track_ids(p.playlist_id).map(Some)
+                }
+            })
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?
+    };
     drop(snapshot);
 
     // アトミック書き込み: tmp に書いてから rename で置換 (クラッシュ時の破損を防ぐ)。
+    // XML 全体をメモリに組み立てず、BufWriter 経由で tmp へ直接流す。
     let output_path_obj = Path::new(output_path);
     let parent = output_path_obj.parent().unwrap_or_else(|| Path::new("."));
     let pid = std::process::id();
@@ -74,12 +45,21 @@ pub fn export_library(db: &Database, output_path: &str) -> Result<ExportResult, 
     let tmp = parent.join(format!("crateforge-{}-{}.tmp", pid, nanos));
 
     let write_result = (|| -> Result<(), String> {
-        let mut file =
+        let file =
             fs::File::create(&tmp).map_err(|e| format!("Failed to create tmp file: {}", e))?;
-        file.write_all(buf.as_bytes())
-            .map_err(|e| format!("Failed to write tmp file: {}", e))?;
-        file.flush()
-            .map_err(|e| format!("Failed to flush tmp file: {}", e))?;
+        let mut w = BufWriter::with_capacity(256 * 1024, file);
+        write_library(
+            &mut w,
+            &tracks,
+            &playlists,
+            &members,
+            &current_iso8601(),
+            &generate_persistent_id(),
+        )
+        .map_err(|e| format!("Failed to write tmp file: {}", e))?;
+        let file = w
+            .into_inner()
+            .map_err(|e| format!("Failed to flush tmp file: {}", e.error()))?;
         file.sync_all()
             .map_err(|e| format!("Failed to sync tmp file: {}", e))?;
         drop(file);
@@ -99,33 +79,83 @@ pub fn export_library(db: &Database, output_path: &str) -> Result<ExportResult, 
     })
 }
 
-fn write_track(buf: &mut String, t: &Track, indent: usize) {
-    push_indent(buf, indent);
-    buf.push_str(&format!("<key>{}</key>\n", t.track_id));
-    push_indent(buf, indent);
-    buf.push_str("<dict>\n");
+/// plist 全体を `w` に書く。`members` は `playlists` と同じ並びで、フォルダは `None`。
+fn write_library<W: Write>(
+    w: &mut W,
+    tracks: &[Track],
+    playlists: &[Playlist],
+    members: &[Option<Vec<i64>>],
+    date: &str,
+    library_persistent_id: &str,
+) -> io::Result<()> {
+    w.write_all(br#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
+    w.write_all(b"\n")?;
+    w.write_all(br#"<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#)?;
+    w.write_all(b"\n")?;
+    w.write_all(br#"<plist version="1.0">"#)?;
+    w.write_all(b"\n")?;
+    w.write_all(b"<dict>\n")?;
+
+    push_kv_int(w, 1, "Major Version", 1)?;
+    push_kv_int(w, 1, "Minor Version", 1)?;
+    push_kv_date(w, 1, "Date", date)?;
+    push_kv_str(w, 1, "Application Version", "12.13.5.5")?;
+    push_kv_int(w, 1, "Features", 5)?;
+    push_kv_bool(w, 1, "Show Content Ratings", true)?;
+    push_kv_str(w, 1, "Library Persistent ID", library_persistent_id)?;
+
+    push_indent(w, 1)?;
+    w.write_all(b"<key>Tracks</key>\n")?;
+    push_indent(w, 1)?;
+    w.write_all(b"<dict>\n")?;
+    for track in tracks {
+        write_track(w, track, 2)?;
+    }
+    push_indent(w, 1)?;
+    w.write_all(b"</dict>\n")?;
+
+    push_indent(w, 1)?;
+    w.write_all(b"<key>Playlists</key>\n")?;
+    push_indent(w, 1)?;
+    w.write_all(b"<array>\n")?;
+    for (playlist, ids) in playlists.iter().zip(members) {
+        write_playlist(w, playlist, ids.as_deref(), 2)?;
+    }
+    push_indent(w, 1)?;
+    w.write_all(b"</array>\n")?;
+
+    w.write_all(b"</dict>\n")?;
+    w.write_all(b"</plist>\n")?;
+    Ok(())
+}
+
+fn write_track<W: Write>(w: &mut W, t: &Track, indent: usize) -> io::Result<()> {
+    push_indent(w, indent)?;
+    writeln!(w, "<key>{}</key>", t.track_id)?;
+    push_indent(w, indent)?;
+    w.write_all(b"<dict>\n")?;
 
     let inner = indent + 1;
-    push_kv_int(buf, inner, "Track ID", t.track_id);
+    push_kv_int(w, inner, "Track ID", t.track_id)?;
     if let Some(ref s) = t.persistent_id {
-        push_kv_str(buf, inner, "Persistent ID", s);
+        push_kv_str(w, inner, "Persistent ID", s)?;
     }
-    push_kv_opt_str(buf, inner, "Name", t.name.as_deref());
-    push_kv_opt_str(buf, inner, "Artist", t.artist.as_deref());
-    push_kv_opt_str(buf, inner, "Album Artist", t.album_artist.as_deref());
-    push_kv_opt_str(buf, inner, "Composer", t.composer.as_deref());
-    push_kv_opt_str(buf, inner, "Album", t.album.as_deref());
-    push_kv_opt_str(buf, inner, "Genre", t.genre.as_deref());
+    push_kv_opt_str(w, inner, "Name", t.name.as_deref())?;
+    push_kv_opt_str(w, inner, "Artist", t.artist.as_deref())?;
+    push_kv_opt_str(w, inner, "Album Artist", t.album_artist.as_deref())?;
+    push_kv_opt_str(w, inner, "Composer", t.composer.as_deref())?;
+    push_kv_opt_str(w, inner, "Album", t.album.as_deref())?;
+    push_kv_opt_str(w, inner, "Genre", t.genre.as_deref())?;
     if let Some(ref s) = t.grouping {
         if !s.is_empty() {
-            push_kv_str(buf, inner, "Grouping", s);
+            push_kv_str(w, inner, "Grouping", s)?;
         }
     }
     if let Some(n) = t.year {
-        push_kv_int(buf, inner, "Year", n);
+        push_kv_int(w, inner, "Year", n)?;
     }
     if let Some(n) = t.bpm {
-        push_kv_int(buf, inner, "BPM", n);
+        push_kv_int(w, inner, "BPM", n)?;
     }
     // Key (Tonality) は **あえて書かない** (#164)。
     // iTunes XML は Apple の plist スキーマであり、キーを表す標準の要素が存在しない。
@@ -134,32 +164,32 @@ fn write_track(buf: &mut String, t: &Track, indent: usize) {
     // そのため Key は実ファイルのタグ (InitialKey = ID3v2 TKEY 等) 経由で渡す。
     // 変換は organizer::key_name_to_initial_key / 書き込みは organizer::write_tags を参照。
     if let Some(n) = t.disc_number {
-        push_kv_int(buf, inner, "Disc Number", n);
+        push_kv_int(w, inner, "Disc Number", n)?;
     }
     if let Some(n) = t.disc_count {
-        push_kv_int(buf, inner, "Disc Count", n);
+        push_kv_int(w, inner, "Disc Count", n)?;
     }
     if let Some(n) = t.track_number {
-        push_kv_int(buf, inner, "Track Number", n);
+        push_kv_int(w, inner, "Track Number", n)?;
     }
     if let Some(n) = t.track_count {
-        push_kv_int(buf, inner, "Track Count", n);
+        push_kv_int(w, inner, "Track Count", n)?;
     }
     if let Some(n) = t.rating {
-        push_kv_int(buf, inner, "Rating", n);
+        push_kv_int(w, inner, "Rating", n)?;
     }
     if let Some(n) = t.play_count {
         if n > 0 {
-            push_kv_int(buf, inner, "Play Count", n);
+            push_kv_int(w, inner, "Play Count", n)?;
         }
     }
     if let Some(n) = t.skip_count {
         if n > 0 {
-            push_kv_int(buf, inner, "Skip Count", n);
+            push_kv_int(w, inner, "Skip Count", n)?;
         }
     }
     if let Some(n) = t.total_time_ms {
-        push_kv_int(buf, inner, "Total Time", n);
+        push_kv_int(w, inner, "Total Time", n)?;
     }
     // 技術メタデータ (#171)。iTunes XML の標準キーなので rekordbox 等もそのまま読める。
     if let Some(kind) = t
@@ -167,159 +197,170 @@ fn write_track(buf: &mut String, t: &Track, indent: usize) {
         .as_deref()
         .and_then(crate::metadata::tech::itunes_kind_for_codec)
     {
-        push_kv_str(buf, inner, "Kind", kind);
+        push_kv_str(w, inner, "Kind", kind)?;
     }
     if let Some(n) = t.file_size_bytes {
-        push_kv_int(buf, inner, "Size", n);
+        push_kv_int(w, inner, "Size", n)?;
     }
     if let Some(n) = t.bitrate_kbps {
-        push_kv_int(buf, inner, "Bit Rate", n);
+        push_kv_int(w, inner, "Bit Rate", n)?;
     }
     if let Some(n) = t.sample_rate_hz {
-        push_kv_int(buf, inner, "Sample Rate", n);
+        push_kv_int(w, inner, "Sample Rate", n)?;
     }
     if let Some(ref s) = t.date_added {
-        push_kv_date(buf, inner, "Date Added", s);
+        push_kv_date(w, inner, "Date Added", s)?;
     }
     if let Some(ref s) = t.date_modified {
-        push_kv_date(buf, inner, "Date Modified", s);
+        push_kv_date(w, inner, "Date Modified", s)?;
     }
     if let Some(ref s) = t.comments {
-        push_kv_str(buf, inner, "Comments", s);
+        push_kv_str(w, inner, "Comments", s)?;
     }
     if let Some(ref s) = t.track_type {
-        push_kv_str(buf, inner, "Track Type", s);
+        push_kv_str(w, inner, "Track Type", s)?;
     }
     if t.compilation {
-        push_kv_bool(buf, inner, "Compilation", true);
+        push_kv_bool(w, inner, "Compilation", true)?;
     }
     if t.disabled {
-        push_kv_bool(buf, inner, "Disabled", true);
+        push_kv_bool(w, inner, "Disabled", true)?;
     }
     if let Some(ref s) = t.location_raw {
         if !s.is_empty() {
-            push_kv_str(buf, inner, "Location", s);
+            push_kv_str(w, inner, "Location", s)?;
         }
     } else if let Some(ref s) = t.location_path {
         if !s.is_empty() {
-            push_kv_str(buf, inner, "Location", &path_to_file_url(s));
+            push_kv_str(w, inner, "Location", &path_to_file_url(s))?;
         }
     }
 
-    push_indent(buf, indent);
-    buf.push_str("</dict>\n");
+    push_indent(w, indent)?;
+    w.write_all(b"</dict>\n")
 }
 
-fn write_playlist(
-    buf: &mut String,
-    resolver: &mut PlaylistResolver<'_>,
+fn write_playlist<W: Write>(
+    w: &mut W,
     p: &Playlist,
+    track_ids: Option<&[i64]>,
     indent: usize,
-) -> Result<(), String> {
-    push_indent(buf, indent);
-    buf.push_str("<dict>\n");
+) -> io::Result<()> {
+    push_indent(w, indent)?;
+    w.write_all(b"<dict>\n")?;
 
     let inner = indent + 1;
-    push_kv_str(buf, inner, "Name", &p.name);
+    push_kv_str(w, inner, "Name", &p.name)?;
     if let Some(ref pid) = p.persistent_id {
-        push_kv_str(buf, inner, "Playlist Persistent ID", pid);
+        push_kv_str(w, inner, "Playlist Persistent ID", pid)?;
     }
-    push_kv_int(buf, inner, "Playlist ID", p.playlist_id);
+    push_kv_int(w, inner, "Playlist ID", p.playlist_id)?;
     if let Some(ref parent) = p.parent_persistent_id {
-        push_kv_str(buf, inner, "Parent Persistent ID", parent);
+        push_kv_str(w, inner, "Parent Persistent ID", parent)?;
     }
-    push_kv_bool(buf, inner, "All Items", true);
+    push_kv_bool(w, inner, "All Items", true)?;
     if p.is_folder {
-        push_kv_bool(buf, inner, "Folder", true);
+        push_kv_bool(w, inner, "Folder", true)?;
     }
 
-    if !p.is_folder {
-        let track_ids = resolver
-            .track_ids(p.playlist_id)
-            .map_err(|e| e.to_string())?;
-        push_indent(buf, inner);
-        buf.push_str("<key>Playlist Items</key>\n");
-        push_indent(buf, inner);
-        buf.push_str("<array>\n");
-        for tid in track_ids {
-            push_indent(buf, inner + 1);
-            buf.push_str("<dict>\n");
-            push_kv_int(buf, inner + 2, "Track ID", tid);
-            push_indent(buf, inner + 1);
-            buf.push_str("</dict>\n");
+    // フォルダは None (Playlist Items を書かない)。
+    if let Some(track_ids) = track_ids {
+        push_indent(w, inner)?;
+        w.write_all(b"<key>Playlist Items</key>\n")?;
+        push_indent(w, inner)?;
+        w.write_all(b"<array>\n")?;
+        for &tid in track_ids {
+            push_indent(w, inner + 1)?;
+            w.write_all(b"<dict>\n")?;
+            push_kv_int(w, inner + 2, "Track ID", tid)?;
+            push_indent(w, inner + 1)?;
+            w.write_all(b"</dict>\n")?;
         }
-        push_indent(buf, inner);
-        buf.push_str("</array>\n");
+        push_indent(w, inner)?;
+        w.write_all(b"</array>\n")?;
     }
 
-    push_indent(buf, indent);
-    buf.push_str("</dict>\n");
-    Ok(())
+    push_indent(w, indent)?;
+    w.write_all(b"</dict>\n")
 }
 
 // === Helpers ===
 
-fn push_indent(buf: &mut String, level: usize) {
+fn push_indent<W: Write>(w: &mut W, level: usize) -> io::Result<()> {
     for _ in 0..level {
-        buf.push('\t');
+        w.write_all(b"\t")?;
     }
+    Ok(())
 }
 
-fn push_kv_str(buf: &mut String, indent: usize, key: &str, value: &str) {
-    push_indent(buf, indent);
-    buf.push_str(&format!(
-        "<key>{}</key><string>{}</string>\n",
-        escape_xml(key),
-        escape_xml(value)
-    ));
+fn push_kv_str<W: Write>(w: &mut W, indent: usize, key: &str, value: &str) -> io::Result<()> {
+    push_indent(w, indent)?;
+    w.write_all(b"<key>")?;
+    write_escaped(w, key)?;
+    w.write_all(b"</key><string>")?;
+    write_escaped(w, value)?;
+    w.write_all(b"</string>\n")
 }
 
 /// 文字列キーを、値が空 (None / 空白のみ) なら書かずに省く。タグの無い曲は
 /// Artist / Album などを空文字で出さず、キーごと省略する (iTunes の XML と同じ扱い)。
-fn push_kv_opt_str(buf: &mut String, indent: usize, key: &str, value: Option<&str>) {
+fn push_kv_opt_str<W: Write>(
+    w: &mut W,
+    indent: usize,
+    key: &str,
+    value: Option<&str>,
+) -> io::Result<()> {
     if let Some(v) = value.filter(|v| !v.trim().is_empty()) {
-        push_kv_str(buf, indent, key, v);
+        push_kv_str(w, indent, key, v)?;
     }
+    Ok(())
 }
 
-fn push_kv_int(buf: &mut String, indent: usize, key: &str, value: i64) {
-    push_indent(buf, indent);
-    buf.push_str(&format!(
-        "<key>{}</key><integer>{}</integer>\n",
-        escape_xml(key),
-        value
-    ));
+fn push_kv_int<W: Write>(w: &mut W, indent: usize, key: &str, value: i64) -> io::Result<()> {
+    push_indent(w, indent)?;
+    w.write_all(b"<key>")?;
+    write_escaped(w, key)?;
+    writeln!(w, "</key><integer>{}</integer>", value)
 }
 
-fn push_kv_bool(buf: &mut String, indent: usize, key: &str, value: bool) {
-    push_indent(buf, indent);
-    buf.push_str(&format!(
-        "<key>{}</key><{}/>\n",
-        escape_xml(key),
-        if value { "true" } else { "false" }
-    ));
+fn push_kv_bool<W: Write>(w: &mut W, indent: usize, key: &str, value: bool) -> io::Result<()> {
+    push_indent(w, indent)?;
+    w.write_all(b"<key>")?;
+    write_escaped(w, key)?;
+    let tail: &[u8] = if value {
+        b"</key><true/>\n"
+    } else {
+        b"</key><false/>\n"
+    };
+    w.write_all(tail)
 }
 
-fn push_kv_date(buf: &mut String, indent: usize, key: &str, value: &str) {
-    push_indent(buf, indent);
-    buf.push_str(&format!(
-        "<key>{}</key><date>{}</date>\n",
-        escape_xml(key),
-        escape_xml(value)
-    ));
+fn push_kv_date<W: Write>(w: &mut W, indent: usize, key: &str, value: &str) -> io::Result<()> {
+    push_indent(w, indent)?;
+    w.write_all(b"<key>")?;
+    write_escaped(w, key)?;
+    w.write_all(b"</key><date>")?;
+    write_escaped(w, value)?;
+    w.write_all(b"</date>\n")
 }
 
-fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&#38;"),
-            '<' => out.push_str("&#60;"),
-            '>' => out.push_str("&#62;"),
-            _ => out.push(c),
-        }
+/// `&` `<` `>` を数値文字参照にして書く (中間の String を作らない)。
+/// 対象はすべて ASCII なので、UTF-8 のバイト列をそのまま区切って書いてよい。
+fn write_escaped<W: Write>(w: &mut W, s: &str) -> io::Result<()> {
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let rep: &[u8] = match b {
+            b'&' => b"&#38;",
+            b'<' => b"&#60;",
+            b'>' => b"&#62;",
+            _ => continue,
+        };
+        w.write_all(&bytes[last..i])?;
+        w.write_all(rep)?;
+        last = i + 1;
     }
-    out
+    w.write_all(&bytes[last..])
 }
 
 fn current_iso8601() -> String {
@@ -478,5 +519,151 @@ mod tests {
         }
         assert!(content.contains("<key>Artist</key><string>Some Artist</string>"));
         assert!(content.contains("<key>Album</key><string>Some Album</string>"));
+    }
+
+    /// ゴールデン比較用のライブラリ: 全キーを持つ曲・エスケープの要る文字・日本語・
+    /// Location の 3 パターン・解析値・静的/フォルダ/スマート (並び+limit・スマート参照・
+    /// 解析値参照・criteria 無しのスマート・壊れた criteria) を含む。
+    pub(crate) fn golden_db() -> Database {
+        let db = Database::open_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO tracks (track_id, persistent_id, name, artist, album_artist, composer, album, genre,
+                                     grouping, year, bpm, disc_number, disc_count, track_number, track_count,
+                                     rating, play_count, skip_count, total_time_ms, codec, file_size_bytes,
+                                     bitrate_kbps, sample_rate_hz, date_added, date_modified, comments,
+                                     track_type, compilation, disabled, location_raw, location_path, file_exists)
+                 VALUES
+                   (1, 'AAAA000000000001', 'Rock & Roll <Live>', 'Ann', 'Ann', 'Comp A', 'First', 'House',
+                    'Peak', 2001, 124, 1, 2, 1, 10, 80, 3, 1, 300000, 'flac', 12345678,
+                    1411, 44100, '2020-01-02T03:04:05Z', '2021-02-03T04:05:06Z', 'a > b & c',
+                    'File', 0, 0, 'file:///music/Rock%20&amp;.flac', '/music/Rock &.flac', 1),
+                   (2, 'AAAA000000000002', '夜明けの歌', 'アーティスト', NULL, NULL, 'アルバム', 'House',
+                    '', NULL, 128, NULL, NULL, 2, NULL, 100, 0, 0, 200000, 'mp3', NULL,
+                    320, 48000, NULL, NULL, NULL, NULL, 1, 0, NULL, '/music/日本語 #1?.mp3', 1),
+                   (3, 'AAAA000000000003', 'Techno One', '  ', '', NULL, ' ', 'Techno',
+                    NULL, 1999, 135, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'aac', NULL,
+                    NULL, NULL, NULL, NULL, '', 'URL', 0, 1, '', NULL, 0),
+                   (4, NULL, NULL, NULL, NULL, NULL, NULL, 'IDM',
+                    NULL, NULL, NULL, NULL, NULL, NULL, NULL, 20, 5, 2, 1000, NULL, NULL,
+                    NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, '', 1),
+                   (5, 'AAAA000000000005', 'Deep', 'Bob', NULL, NULL, 'Second', 'House',
+                    NULL, 2010, 122, NULL, NULL, NULL, NULL, 60, 1, NULL, 400000, 'alac', 999,
+                    NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 'file://localhost/C:/Music/deep.m4a', '/music/deep.m4a', 1),
+                   (6, 'AAAA000000000006', 'Tech Two', 'Bob', NULL, NULL, 'Second', 'Techno',
+                    NULL, 2011, 140, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                    NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, '/music/tech2.mp3', 1);
+                 INSERT INTO track_analysis (persistent_id, track_id, version, bpm, key_camelot, key_name, energy, loudness_lufs)
+                 VALUES ('AAAA000000000001', 1, 1, 124.0, '5A', 'C minor', 0.9, -8.0),
+                        ('AAAA000000000002', 2, 1, 128.0, '8B', 'C major', 0.3, -9.0),
+                        ('AAAA000000000006', 6, 1, 140.0, '1A', 'A flat minor', 0.8, -7.0);
+                 INSERT INTO playlists (playlist_id, persistent_id, parent_persistent_id, name, is_folder, is_smart, sort_order, smart_criteria) VALUES
+                   (10, 'P010', NULL, 'Static <&>', 0, 0, 1, NULL),
+                   (20, 'P020', NULL, 'Folder', 1, 0, 2, NULL),
+                   (21, 'P021', 'P020', 'Child', 0, 0, 3, NULL),
+                   (30, 'P030', 'P020', 'House Top2', 0, 1, 4,
+                    '{\"matchAll\":true,\"rules\":[{\"field\":\"genre\",\"op\":\"is\",\"value\":\"House\"}],\"limit\":2,\"sortBy\":\"bpm\",\"sortDesc\":true}'),
+                   (31, 'P031', NULL, 'Of Smart', 0, 1, 5,
+                    '{\"matchAll\":false,\"rules\":[{\"field\":\"playlist\",\"op\":\"is\",\"value\":\"P030\"},{\"field\":\"genre\",\"op\":\"is\",\"value\":\"IDM\"}]}'),
+                   (32, 'P032', NULL, 'Energetic', 0, 1, 6,
+                    '{\"matchAll\":true,\"rules\":[{\"field\":\"energy\",\"op\":\"gt\",\"value\":\"0.5\"}]}'),
+                   (33, 'P033', NULL, 'Imported Smart', 0, 1, 7, NULL),
+                   (34, 'P034', NULL, 'Broken', 0, 1, 8, 'not json {');
+                 INSERT INTO playlist_tracks (playlist_id, track_id, sort_index) VALUES
+                   (10, 3, 0), (10, 1, 1), (10, 5, 2), (21, 4, 0), (21, 2, 1),
+                   (30, 6, 0), (33, 2, 0), (33, 6, 1), (34, 1, 0);",
+            )
+            .unwrap();
+        db
+    }
+
+    /// 日付と Library Persistent ID (毎回変わる 2 行) を固定値に置き換える。
+    fn normalize_volatile(xml: &str) -> String {
+        xml.lines()
+            .map(|l| {
+                if l.starts_with("\t<key>Date</key>") {
+                    "\t<key>Date</key><date>DATE</date>".to_string()
+                } else if l.starts_with("\t<key>Library Persistent ID</key>") {
+                    "\t<key>Library Persistent ID</key><string>PID</string>".to_string()
+                } else {
+                    l.to_string()
+                }
+            })
+            .map(|l| l + "\n")
+            .collect()
+    }
+
+    /// 書き出し結果をバイト単位で固定する (#304: String 組み立て → ストリーミング化の前後で不変)。
+    /// 期待値を作り直すときは `CRATEFORGE_UPDATE_GOLDEN=1` で実行する。
+    #[test]
+    fn export_matches_golden_bytes() {
+        let db = golden_db();
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let out = tmp_dir.path().join("out.xml");
+        let res = export_library(&db, &out.to_string_lossy()).unwrap();
+        assert_eq!((res.track_count, res.playlist_count), (6, 8));
+        let raw = fs::read(&out).unwrap();
+        let actual = normalize_volatile(std::str::from_utf8(&raw).unwrap());
+        // 正規化で末尾改行の有無が変わらないこと (元が改行で終わる)。
+        assert!(raw.ends_with(b"</plist>\n"));
+        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/src/itunes_xml/testdata/export_golden.xml");
+        if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
+            fs::write(golden, &actual).unwrap();
+        }
+        assert_eq!(actual, fs::read_to_string(golden).unwrap());
+    }
+
+    /// 計測用 (#304): 大きめのライブラリで全曲読み込みと書き出しの時間・出力サイズを測る。
+    /// `cargo test --lib export_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn export_bench() {
+        let n: i64 = std::env::var("CRATEFORGE_BENCH_TRACKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20_000);
+        let db = Database::open_memory().unwrap();
+        {
+            let tx = db.write_txn().unwrap();
+            let mut stmt = db
+                .conn
+                .prepare(
+                    "INSERT INTO tracks (track_id, persistent_id, name, artist, album, genre, year, bpm,
+                                         rating, total_time_ms, comments, location_path, file_exists)
+                     VALUES (?1, printf('%016X', ?1), 'Track ' || ?1, 'Artist ' || (?1 % 500),
+                             'Album ' || (?1 % 2000), CASE ?1 % 3 WHEN 0 THEN 'House' WHEN 1 THEN 'Techno' ELSE 'IDM' END,
+                             2000 + ?1 % 25, 100 + ?1 % 60, (?1 % 6) * 20, 300000,
+                             'some comment & more', '/music/Artist/Album/' || ?1 || ' - Track.flac', 1)",
+                )
+                .unwrap();
+            for i in 1..=n {
+                stmt.execute([i]).unwrap();
+            }
+            drop(stmt);
+            db.conn
+                .execute_batch(
+                    "INSERT INTO playlists (playlist_id, persistent_id, name, is_smart, sort_order, smart_criteria) VALUES
+                       (1, 'B001', 'All House', 1, 1, '{\"matchAll\":true,\"rules\":[{\"field\":\"genre\",\"op\":\"is\",\"value\":\"House\"}]}'),
+                       (2, 'B002', 'Static', 0, 2, NULL);
+                     INSERT INTO playlist_tracks (playlist_id, track_id, sort_index)
+                       SELECT 2, track_id, track_id FROM tracks WHERE track_id % 10 = 0;",
+                )
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let t = std::time::Instant::now();
+        let tracks = db.get_all_tracks().unwrap();
+        let load = t.elapsed();
+        drop(tracks);
+
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let out = tmp_dir.path().join("bench.xml");
+        let t = std::time::Instant::now();
+        export_library(&db, &out.to_string_lossy()).unwrap();
+        let export = t.elapsed();
+        let size = fs::metadata(&out).unwrap().len();
+        println!(
+            "export_bench: tracks={n} get_all_tracks={load:?} export_library={export:?} xml_bytes={size}"
+        );
     }
 }
