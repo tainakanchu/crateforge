@@ -13,6 +13,7 @@
 //! - [`router`]     : ルート定義。
 //! - [`start`] / [`ServerControl`] : bind + serve の spawn とグレースフル停止。
 
+pub(crate) mod admin;
 pub mod error;
 pub(crate) mod events;
 pub(crate) mod handlers;
@@ -279,6 +280,10 @@ fn is_loopback_only_path(path: &str) -> bool {
         // 取り込みはこの PC のパスを読んでライブラリへ足すので LAN からは受け付けない。
         || path == "/api/import"
         || path == "/api/import/plan"
+        // 管理 API (ペアリングの承認など)。LAN からはどのトークンでも受け付けない。ループバックでも
+        // `admin::admin_guard` が管理用シークレットを必ず確かめる (トンネル経由の対策、#278)。
+        || path == "/api/admin"
+        || path.starts_with("/api/admin/")
 }
 
 /// `host[:port]` (Host ヘッダ / URI の authority) がこの PC 自身を指す名前か
@@ -881,6 +886,23 @@ pub fn router(state: ApiState) -> Router {
         // ペアリング (public: トークン不要)
         .route("/api/pair/start", post(pair_start))
         .route("/api/pair/poll", get(pair_poll))
+        // 管理 API (#88)。ヘッドレス起動でペアリングを承認する `crateforge pair approve` が叩く。
+        // auth_guard でループバック専用 (LAN は 403) にしたうえで、このルートだけに掛ける
+        // admin_guard が「ループバック + Host/Origin + 管理用シークレット」をすべて確かめる。
+        .route(
+            "/api/admin/pair/approve",
+            post(admin::approve_pairing).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin::admin_guard,
+            )),
+        )
+        .route(
+            "/api/admin/pair/pending",
+            get(admin::pending_pairings).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin::admin_guard,
+            )),
+        )
         // リモートコントロール
         .route("/api/remote/queue", get(handlers::remote_get_queue))
         .route("/api/remote/state", get(handlers::remote_get_state))
@@ -938,6 +960,22 @@ pub struct ServerControl {
     /// ネットワークから広告を取り下げる (停止に追従)。
     #[allow(dead_code)]
     mdns: Option<crate::mdns::MdnsAdvertiser>,
+    /// 実 bind ポートを書いたファイル (`<app_data_dir>/server-port`)。停止時に消す。
+    port_file: Option<PathBuf>,
+}
+
+/// 起動中のサーバーの実 bind ポートを書くファイル名 (`<app_data_dir>/server-port`)。
+/// `crateforge pair` (CLI) が接続先を知るために読む。設定のポートが使用中でフォールバックしたときや、
+/// `--port` で設定を上書きして起動したときは、DB の設定値と実ポートが食い違うため。
+pub const SERVER_PORT_FILE: &str = "server-port";
+
+/// `server-port` を読む (無い・壊れていれば `None`)。
+pub fn read_server_port(app_data_dir: &std::path::Path) -> Option<u16> {
+    std::fs::read_to_string(app_data_dir.join(SERVER_PORT_FILE))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 impl ServerControl {
@@ -947,6 +985,14 @@ impl ServerControl {
     /// 最大 3 秒待ち、終わらなければ abort して即座に解放する。
     pub fn stop(self) {
         // グレースフル停止を要求する (送信失敗 = 既にタスク終了済みは無視)。
+        // 実ポートのファイルは、自分が書いた値のままのときだけ消す (後から起動した別の
+        // サーバーが書き換えていたら残す)。
+        if let Some(path) = &self.port_file {
+            let ours = self.addr.port().to_string();
+            if std::fs::read_to_string(path).is_ok_and(|s| s.trim() == ours) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
         let _ = self.shutdown.send(());
         // serve タスクの終了を待つ。タイムアウトしたら abort して即解放する。
         // JoinHandle は Unpin かつ Future なので `&mut handle` を await でき、
@@ -1008,6 +1054,21 @@ pub fn start(
         ),
     }
 
+    // 管理用シークレット (`/api/admin/*` と `crateforge pair` 用) が無ければ作る (#88)。
+    // 失敗しても API サーバー自体は動かす (管理 API がすべて 401 になるだけ)。
+    if let Err(e) = admin::ensure_admin_token(&app_data_dir) {
+        crate::logging::write_line("warn", &format!("admin token create failed: {e}"));
+    }
+    // CLI が接続先を知るための実ポート。書けなくても致命ではない (CLI は DB の設定を見る)。
+    let port_file = app_data_dir.join(SERVER_PORT_FILE);
+    let port_file = match std::fs::write(&port_file, local.port().to_string()) {
+        Ok(()) => Some(port_file),
+        Err(e) => {
+            crate::logging::write_line("warn", &format!("server-port write failed: {e}"));
+            None
+        }
+    };
+
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     // Media Ticket は呼び出し側が managed state と共有するものを渡す
     // (未登録の構成では空のレジストリ = 全拒否)。
@@ -1044,6 +1105,7 @@ pub fn start(
         shutdown: tx,
         handle,
         mdns,
+        port_file,
     })
 }
 
