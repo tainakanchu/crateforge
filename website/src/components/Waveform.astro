@@ -1,0 +1,139 @@
+---
+// The page as a track: a waveform drawn from its own Markdown (see
+// lib/camelot.ts → waveform), a playhead that follows the scroll position, and
+// the h2 headings as hot cues A, B, C… Pressing a cue jumps to that heading.
+// Cue colours walk round the wheel from the page's key (+1 per cue).
+import { cueLetter, currentLink, t, waveform, wrap } from "../lib/camelot";
+
+const route = Astro.locals.starlightRoute;
+const { entry, headings, lang } = route;
+const s = t(lang);
+const cur = currentLink(route.sidebar as any);
+const base = cur?.key.n ?? 1;
+const wave = waveform(entry.body);
+const h2s = headings.filter((h) => h.depth === 2);
+const W = wave.bars.length;
+const d = wave.bars
+  .map((h, i) => {
+    const y = 50 - h * 46;
+    return `M${i + 0.12} ${y.toFixed(1)}h0.76v${(h * 92).toFixed(1)}h-0.76Z`;
+  })
+  .join("");
+
+// keep the flags from sitting on top of each other on short sections
+const MIN_GAP = 0.026;
+let prev = -1;
+const cues = wave.cues.slice(0, h2s.length).map((x, i) => {
+  const shown = Math.min(Math.max(x, prev + MIN_GAP), 1 - MIN_GAP * (wave.cues.length - i));
+  prev = shown;
+  return {
+    x,
+    shown,
+    slug: h2s[i].slug,
+    text: h2s[i].text,
+    letter: cueLetter(i),
+    code: `${wrap(base + i)}B`,
+  };
+});
+---
+
+{
+  W > 0 && (
+    <cm-wave class="cm-wave print:hidden">
+      <div class="cm-wave__track" aria-hidden="true">
+        <svg class="cm-wave__base" viewBox={`0 0 ${W} 100`} preserveAspectRatio="none">
+          <path d={d} />
+        </svg>
+        <svg class="cm-wave__played" viewBox={`0 0 ${W} 100`} preserveAspectRatio="none">
+          <path d={d} />
+        </svg>
+        <span class="cm-wave__head" />
+      </div>
+      {cues.length > 0 && (
+        <nav class="cm-wave__cues" aria-label={s.cue}>
+          {cues.map((c) => (
+            <a
+              href={`#${c.slug}`}
+              class="cm-cue"
+              data-key={c.code}
+              data-x={c.x}
+              data-letter={c.letter}
+              style={`--x:${(c.shown * 100).toFixed(2)}%`}
+              title={c.text}
+            >
+              <span aria-hidden="true">{c.letter}</span>
+              <span class="sr-only">{c.text}</span>
+            </a>
+          ))}
+        </nav>
+      )}
+    </cm-wave>
+  )
+}
+
+<script>
+  class CmWave extends HTMLElement {
+    private cues: HTMLAnchorElement[] = [];
+    private heads: (HTMLElement | null)[] = [];
+    private anchors: [number, number][] = [];
+    private tops: number[] = [];
+    private raf = 0;
+
+    connectedCallback() {
+      this.cues = [...this.querySelectorAll<HTMLAnchorElement>("a.cm-cue")];
+      this.heads = this.cues.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1))));
+      // tint the headings and the table of contents with their cue colour
+      this.heads.forEach((h, i) => {
+        const a = this.cues[i];
+        if (h) h.dataset.key = a.dataset.key;
+        const toc = document.querySelector<HTMLElement>(`starlight-toc a[href="${a.getAttribute("href")}"]`);
+        if (toc) {
+          toc.dataset.key = a.dataset.key;
+          toc.dataset.letter = a.dataset.letter;
+        }
+      });
+      const onScroll = () => {
+        if (!this.raf) this.raf = requestAnimationFrame(() => ((this.raf = 0), this.update()));
+      };
+      const onResize = () => (this.measure(), this.update());
+      addEventListener("scroll", onScroll, { passive: true });
+      addEventListener("resize", onResize);
+      addEventListener("load", onResize);
+      new ResizeObserver(onResize).observe(document.body);
+      onResize();
+    }
+
+    /** Map scroll offsets to waveform positions: each cue's heading reaching
+     *  the top of the page is where the playhead crosses that cue. */
+    measure() {
+      const max = Math.max(1, document.documentElement.scrollHeight - innerHeight);
+      const nav = (this.closest("header") as HTMLElement | null)?.offsetHeight ?? 0;
+      this.anchors = [[0, 0]];
+      this.tops = this.heads.map((h) => (h ? h.getBoundingClientRect().top + scrollY - nav - 24 : Infinity));
+      this.tops.forEach((s, i) => {
+        const x = Number(this.cues[i].dataset.x);
+        const [ls, lx] = this.anchors[this.anchors.length - 1];
+        if (s > ls && s < max && x > lx) this.anchors.push([s, x]);
+      });
+      const [ls] = this.anchors[this.anchors.length - 1];
+      this.anchors.push([Math.max(max, ls + 1), 1]);
+    }
+
+    update() {
+      const y = Math.max(0, scrollY);
+      const a = this.anchors;
+      let i = 0;
+      while (i < a.length - 2 && y >= a[i + 1][0]) i++;
+      const [s0, x0] = a[i];
+      const [s1, x1] = a[i + 1];
+      const p = Math.min(1, x0 + ((x1 - x0) * (y - s0)) / Math.max(1, s1 - s0));
+      this.style.setProperty("--p", String(p));
+      let on = -1;
+      this.tops.forEach((s, k) => {
+        if (y >= s - 2) on = k;
+      });
+      this.cues.forEach((c, k) => (k === on ? c.setAttribute("aria-current", "true") : c.removeAttribute("aria-current")));
+    }
+  }
+  customElements.define("cm-wave", CmWave);
+</script>

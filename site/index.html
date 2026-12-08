@@ -64,6 +64,7 @@
     />
 
 
+
     <!-- Theme: same key as the docs (Starlight), so the LP and docs match. -->
     <script>
       (function () {
@@ -75,497 +76,208 @@
           t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
         }
         document.documentElement.dataset.theme = t;
+        document.documentElement.classList.add("js");
       })();
     </script>
     <!-- Shared with the docs (website/ loads it via Starlight customCss). -->
-    <link rel="stylesheet" href="./crate-tokens.css" />
+    <link rel="stylesheet" href="./camelot-tokens.css" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <!-- ===================== NAV ===================== -->
-    <header class="nav" id="top">
-      <div class="nav-inner">
-        <a class="nav-brand" href="#top" aria-label="Crateforge">
-          <img src="./assets/logo.png" alt="" class="nav-logo" />
-          <span class="nav-wm" aria-hidden="true">CRATEFORGE</span>
-        </a>
-
-        <button
-          class="nav-toggle"
-          aria-label="メニュー"
-          aria-expanded="false"
-          aria-controls="nav-links"
-        >
-          <span></span><span></span><span></span>
-        </button>
-
-        <nav class="nav-links" id="nav-links">
-          <a class="nav-tab" href="#features" data-i18n="nav.features">特徴</a>
-          <a class="nav-tab" href="#analysis" data-i18n="nav.analysis">DJ 解析</a>
-          <a class="nav-tab" href="#ai" data-i18n="nav.ai">AI 選曲</a>
-          <a class="nav-tab" href="#download" data-i18n="nav.download">ダウンロード</a>
-          <a class="nav-tab nav-tab--docs" href="./docs/" data-docs-link data-i18n="nav.docs"
-            >ドキュメント</a
-          >
-
-          <div class="nav-tools">
-            <div class="lang-switch" role="group" aria-label="Language">
-              <button type="button" data-lang="ja">日本語</button>
-              <button type="button" data-lang="en">EN</button>
-              <button type="button" data-lang="zh-Hant">繁中</button>
-            </div>
-
-            <button
-              type="button"
-              class="theme-toggle"
-              data-theme-toggle
-              aria-label="Light / Dark"
-              data-i18n-label="nav.theme"
-            >
-              <span aria-hidden="true">◐</span>
-            </button>
-
-            <a
-              class="nav-gh"
-              href="https://github.com/tainakanchu/crateforge"
-              target="_blank"
-              rel="noopener"
-              aria-label="GitHub"
-            >
-              <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true">
+    <header class="bar" id="top">
+      <a class="brand" href="#top" aria-label="Crateforge">
+        <img src="./assets/logo.png" alt="" width="28" height="28" />
+        <span>Crateforge</span>
+      </a>
+      <nav class="bar-links" aria-label="Crateforge">
+        <a href="./docs/" data-docs-link data-i18n="nav.docs">ドキュメント</a>
+        <a href="#download" data-i18n="nav.download">ダウンロード</a>
+        <a class="bar-gh" href="https://github.com/tainakanchu/crateforge" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
                 <path
                   fill="currentColor"
                   d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"
                 />
               </svg>
-            </a>
-
-            <a class="btn btn-primary nav-dl" href="#download" data-i18n="nav.downloadBtn"
-              >ダウンロード</a
-            >
-          </div>
-        </nav>
+        </a>
+      </nav>
+      <div class="bar-tools">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang="ja">日本語</button>
+          <button type="button" data-lang="en">EN</button>
+          <button type="button" data-lang="zh-Hant">繁中</button>
+        </div>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Light / Dark" data-i18n-label="nav.theme">
+          <span aria-hidden="true">◐</span>
+        </button>
       </div>
     </header>
 
     <main>
-      <!-- ===================== HERO ===================== -->
-      <section class="hero">
-        <div class="container">
-          <div class="strip" aria-hidden="true">
-            <span>CRATEFORGE — RECORD BIN</span>
-            <span>A1–A8 · FEATURES</span>
-            <span>WIN / MAC / LINUX</span>
+      <section class="deck">
+        <div class="deck-copy">
+          <h1>Crateforge</h1>
+          <p class="lede" data-i18n="hero.subtitle">
+            爆速 iTunes 風 音楽管理デスクトップアプリ。DJ のための解析・類似度選曲・iTunes XML 互換・CD リッピング・ローカル再生まで、この 1 本で完結。
+          </p>
+          <div class="cta">
+            <a class="btn btn-key" href="https://github.com/tainakanchu/crateforge/releases/latest" target="_blank" rel="noopener" data-release-link>
+              <span data-i18n="hero.download">ダウンロード</span>
+              <span class="ver" data-release-version translate="no"></span>
+            </a>
+            <a class="btn btn-line" href="./docs/" data-docs-link data-i18n="hero.docs">ドキュメントを読む</a>
           </div>
+          <p class="platforms" data-i18n="hero.platforms">Windows · macOS · Linux 対応</p>
+        </div>
 
-          <div class="hero-top">
-            <h1 class="hero-title"><span>Crateforge</span></h1>
-
-            <!-- Price sticker: peel it to see the latest release (from the docs' release.json). -->
-            <details class="peel" data-peel>
-              <summary class="peel-sticker">
-                <span class="peel-new" aria-hidden="true">NEW</span>
-                <span class="peel-ver" data-release-version translate="no">LATEST</span>
-                <span class="peel-hint peel-hint--closed" data-i18n="peel.peel">シールをめくる</span>
-                <span class="peel-hint peel-hint--open" data-i18n="peel.back">シールを戻す</span>
-              </summary>
-              <div class="peel-under">
-                <p class="peel-head">
-                  <span data-i18n="peel.release">最新リリース</span>
-                  <b data-release-version translate="no">LATEST</b>
-                  <time data-release-date></time>
-                </p>
-                <p class="peel-lang" data-release-lang hidden>English</p>
-                <ul data-release-notes></ul>
-                <p class="peel-more" data-release-more hidden></p>
-                <a
-                  class="peel-link"
-                  data-release-link
-                  href="https://github.com/tainakanchu/crateforge/releases/latest"
-                  target="_blank"
-                  rel="noopener"
-                  ><span data-i18n="peel.all">変更点をすべて見る</span> →</a
-                >
-              </div>
-            </details>
+        <div class="wheel" data-wheel>
+          <div class="dial-wrap" data-dial-wrap hidden>
+            <div class="dial" data-dial role="radiogroup" aria-label="Crateforge" data-i18n-label="wheel.label"></div>
+            <div class="hub" aria-hidden="true"><span data-hub></span></div>
           </div>
-
-          <div class="hero-grid">
-            <div class="hero-copy">
-              <p class="hero-badge" data-i18n="hero.badge">
-                Tauri 2 + React 19 + Rust 製デスクトップアプリ
-              </p>
-              <p class="hero-subtitle" data-i18n="hero.subtitle">
-                爆速 iTunes 風 音楽管理デスクトップアプリ。DJ のための解析・類似度選曲・iTunes
-                XML 互換・CD リッピング・ローカル再生まで、この 1 本で完結。
-              </p>
-              <div class="hero-cta">
-                <a
-                  class="btn btn-primary btn-lg"
-                  href="https://github.com/tainakanchu/crateforge/releases/latest"
-                  target="_blank"
-                  rel="noopener"
-                  data-i18n="hero.download"
-                  >ダウンロード</a
-                >
-                <a class="btn btn-tab" href="./docs/" data-docs-link data-i18n="hero.docs"
-                  >ドキュメントを読む</a
-                >
-                <a
-                  class="btn btn-ghost"
-                  href="https://github.com/tainakanchu/crateforge"
-                  target="_blank"
-                  rel="noopener"
-                  data-i18n="hero.github"
-                  >GitHub で見る</a
-                >
-              </div>
-              <p class="hero-platforms" data-i18n="hero.platforms">
-                Windows · macOS · Linux 対応
-              </p>
-              <p class="ticker" aria-hidden="true">
-                <span class="ticker-label">▶ NOW PLAYING</span>
-                <span class="ticker-window"><span class="ticker-track" data-ticker></span></span>
-              </p>
-            </div>
-
-            <figure class="shot shot-hero" data-shot>
-              <img
-                src="./assets/screenshots/hero.png"
-                alt="Crateforge app screenshot"
-                loading="lazy"
-                onerror="this.closest('[data-shot]').classList.add('is-empty')"
-              />
-              <figcaption class="shot-ph" data-i18n="shot.coming">
-                スクリーンショットは近日公開
-              </figcaption>
-              <div class="hero-badges">
-                <span class="tech-badge">Tauri 2</span>
-                <span class="tech-badge">React 19</span>
-                <span class="tech-badge">Rust</span>
-                <span class="tech-badge">SQLite</span>
-                <span class="tech-badge">MIT License</span>
-              </div>
-            </figure>
-          </div>
+          <ol class="keys" data-keys aria-live="polite">
+            <li data-key="1B" data-id="library">
+              <span class="k" translate="no">1B</span>
+              <h3 data-i18n="f.library.t">爆速ライブラリ</h3>
+              <span class="short" hidden data-i18n="f.library.s">ライブラリ</span>
+              <p data-i18n="f.library.d">SQLite (WAL) + 索引で 10,000+ トラックでも快適。リストは仮想化して軽くスクロール。</p>
+              <a class="more" href="./docs/" data-docs-link=""><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="2A" data-id="import">
+              <span class="k" translate="no">2A</span>
+              <h3 data-i18n="f.import.t">取り込み</h3>
+              <span class="short" hidden data-i18n="f.import.s">取り込み</span>
+              <p data-i18n="f.import.d">iTunes / Music の Library.xml とフォルダ・ファイルを取り込み。FLAC / MP3 / M4A / WAV / Ogg / Opus / AIFF のタグを読み取ります。</p>
+              <a class="more" href="./docs/guide/import/" data-docs-link="guide/import/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="2B" data-id="cd">
+              <span class="k" translate="no">2B</span>
+              <h3 data-i18n="f.cd.t">CD リッピング</h3>
+              <span class="short" hidden data-i18n="f.cd.s">CD</span>
+              <p data-i18n="f.cd.d">cdparanoia + flac / lame / ffmpeg。MusicBrainz で曲情報、Cover Art Archive でジャケットを自動取得。</p>
+              <a class="more" href="./docs/guide/import/" data-docs-link="guide/import/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="3A" data-id="convert">
+              <span class="k" translate="no">3A</span>
+              <h3 data-i18n="f.convert.t">フォーマット変換</h3>
+              <span class="short" hidden data-i18n="f.convert.s">変換</span>
+              <p data-i18n="f.convert.d">ffmpeg で MP3 / AAC / Opus / FLAC / ALAC / WAV に変換。タグとカバーアートを引き継ぎます。</p>
+              <a class="more" href="./docs/guide/convert/" data-docs-link="guide/convert/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="3B" data-id="similar">
+              <span class="k" translate="no">3B</span>
+              <h3 data-i18n="f.similar.t">類似度選曲</h3>
+              <span class="short" hidden data-i18n="f.similar.s">類似度</span>
+              <p data-i18n="f.similar.d">解析値から似た雰囲気の曲を提案。ハーモニックな次の一手を手繰り寄せます。</p>
+              <a class="more" href="./docs/guide/dj-analysis/" data-docs-link="guide/dj-analysis/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="4A" data-id="usb">
+              <span class="k" translate="no">4A</span>
+              <h3 data-i18n="f.usb.t">USB 書き出し（CDJ）</h3>
+              <span class="short" hidden data-i18n="f.usb.s">USB</span>
+              <p data-i18n="f.usb.d">プレイリストを CDJ / XDJ で読める USB に書き出し。Traktor のキューとグリッドも取り込みます。実験的機能。</p>
+              <a class="more" href="./docs/guide/usb-export/" data-docs-link="guide/usb-export/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="4B" data-id="analysis">
+              <span class="k" translate="no">4B</span>
+              <h3 data-i18n="f.analysis.t">DJ 解析</h3>
+              <span class="short" hidden data-i18n="f.analysis.s">DJ 解析</span>
+              <p data-i18n="f.analysis.d">純 Rust の DSP で BPM / Key (Camelot) / Energy / ラウドネスを解析。</p>
+              <a class="more" href="./docs/guide/dj-analysis/" data-docs-link="guide/dj-analysis/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="5A" data-id="api">
+              <span class="k" translate="no">5A</span>
+              <h3 data-i18n="f.api.t">内蔵 API サーバー</h3>
+              <span class="short" hidden data-i18n="f.api.s">API</span>
+              <p data-i18n="f.api.d">ローカル HTTP API（トークン / ペアリング）。iPad などから操作できるリモコン Web UI 付き。</p>
+              <a class="more" href="./docs/guide/api-server/" data-docs-link="guide/api-server/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="5B" data-id="playback">
+              <span class="k" translate="no">5B</span>
+              <h3 data-i18n="f.playback.t">再生・キュー・Crate</h3>
+              <span class="short" hidden data-i18n="f.playback.s">再生</span>
+              <p data-i18n="f.playback.d">rodio (symphonia) で各種フォーマットを直接デコード。Up Next キューと DJ 選曲用の Crate。</p>
+              <a class="more" href="./docs/guide/playback/" data-docs-link="guide/playback/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="6A" data-id="ai">
+              <span class="k" translate="no">6A</span>
+              <h3 data-i18n="f.ai.t">AI 選曲</h3>
+              <span class="short" hidden data-i18n="f.ai.s">AI</span>
+              <p data-i18n="f.ai.d">Claude Code プラグイン dj-curator が内蔵 API からライブラリを読み、選曲の叩き台をプレイリストにします。</p>
+              <a class="more" href="./docs/guide/api-server/" data-docs-link="guide/api-server/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="6B" data-id="playlists">
+              <span class="k" translate="no">6B</span>
+              <h3 data-i18n="f.playlists.t">プレイリスト</h3>
+              <span class="short" hidden data-i18n="f.playlists.s">プレイリスト</span>
+              <p data-i18n="f.playlists.d">フォルダ階層・並べ替え・複数選択で追加。条件で中身が決まるスマートプレイリスト。</p>
+              <a class="more" href="./docs/guide/smart-playlists/" data-docs-link="guide/smart-playlists/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="7A" data-id="mobile">
+              <span class="k" translate="no">7A</span>
+              <h3 data-i18n="f.mobile.t">モバイル</h3>
+              <span class="short" hidden data-i18n="f.mobile.s">モバイル</span>
+              <p data-i18n="f.mobile.d">QR で接続して端末で再生・リモコン。オフライン DL / 閲覧 / 再生にも対応。</p>
+              <a class="more" href="./docs/guide/mobile/" data-docs-link="guide/mobile/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+            <li data-key="7B" data-id="customize">
+              <span class="k" translate="no">7B</span>
+              <h3 data-i18n="f.customize.t">表示と検索</h3>
+              <span class="short" hidden data-i18n="f.customize.s">表示</span>
+              <p data-i18n="f.customize.d">列・行高・カバーを調整。検索構文とキーボードショートカット。</p>
+              <a class="more" href="./docs/guide/customize/" data-docs-link="guide/customize/"><span data-i18n="f.more">ドキュメント</span> →</a>
+            </li>
+          </ol>
         </div>
       </section>
 
-      <!-- ===================== FEATURES (the crate) ===================== -->
-      <section class="section" id="features">
-        <div class="container crate-layout">
-          <div class="section-head">
-            <span class="side" aria-hidden="true">SIDE A</span>
-            <h2 class="section-title" data-i18n="features.title">
-              必要な機能を、ぜんぶ 1 本に
-            </h2>
-            <p class="section-sub" data-i18n="features.subtitle">
-              ライブラリ管理から DJ 解析、AI 選曲まで。外部アプリに頼らず完結します。
+      <section class="block" id="ai" data-key="6A">
+        <div class="block-head">
+          <span class="k" translate="no">6A</span>
+          <h2 data-i18n="ai.title">AI と組む DJ 選曲</h2>
+        </div>
+        <div class="ai-grid">
+          <div>
+            <p data-i18n="ai.desc">
+              ローカル HTTP API サーバーを内蔵。Claude Code プラグイン dj-curator から「インプット → コンセプト → DJ 選曲の叩き台」を生成します。AI は候補プールの選定に集中し、曲順は GUI で人間が詰める方針です。
             </p>
-            <div class="crate-controls" data-crate-controls hidden>
-              <button type="button" class="crate-btn" data-crate-prev aria-label="◀" data-i18n-label="crate.prev">◀</button>
-              <span class="crate-count" data-crate-count aria-live="polite">01 / 08</span>
-              <button type="button" class="crate-btn crate-btn--next" data-crate-next>
-                <span data-i18n="crate.next">めくる</span> ▶
-              </button>
-              <button type="button" class="crate-btn crate-btn--spread" data-crate-spread aria-pressed="false">
-                <span class="when-stacked" data-i18n="crate.spread">全部並べる</span>
-                <span class="when-spread" data-i18n="crate.stack">箱に戻す</span>
-              </button>
-            </div>
+            <a class="btn btn-line" href="https://github.com/tainakanchu/crateforge/tree/main/plugins/dj-curator" target="_blank" rel="noopener" data-i18n="ai.readme">dj-curator の詳細を見る</a>
           </div>
+          <pre class="code"><code><span class="c" data-i18n="ai.step1"># プラグインマーケットプレイスを追加</span>
+/plugin marketplace add tainakanchu/crateforge
 
-          <div class="crate" data-crate>
-            <ol class="crate-bin">
-              <li class="sleeve" style="--tab-x: 4%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A1</span><span data-i18n="features.fast.title">爆速</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">🚀</div>
-                  <h3 data-i18n="features.fast.title">爆速</h3>
-                  <p data-i18n="features.fast.desc">
-                    SQLite (WAL) + 索引で 10,000+ トラックでも快適。React 側は行を仮想化。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 38%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A2</span><span data-i18n="features.xml.title">iTunes Library.xml 互換</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">📥</div>
-                  <h3 data-i18n="features.xml.title">iTunes Library.xml 互換</h3>
-                  <p data-i18n="features.xml.desc">
-                    入出力とも Apple plist 形式。rekordbox / Serato / Traktor が読める出力。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 18%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A3</span><span data-i18n="features.cd.title">CD リッピング</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">💿</div>
-                  <h3 data-i18n="features.cd.title">CD リッピング</h3>
-                  <p data-i18n="features.cd.desc">
-                    cdparanoia + flac/lame/ffmpeg。MusicBrainz で曲情報、Cover Art Archive
-                    でジャケット自動取得。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 56%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A4</span><span data-i18n="features.files.title">ファイル取り込み</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">🎵</div>
-                  <h3 data-i18n="features.files.title">ファイル取り込み</h3>
-                  <p data-i18n="features.files.desc">
-                    FLAC / MP3 / M4A / WAV / Ogg / Opus / AIFF のタグを読み取り。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 8%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A5</span><span data-i18n="features.playlist.title">プレイリスト編集</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">📋</div>
-                  <h3 data-i18n="features.playlist.title">プレイリスト編集</h3>
-                  <p data-i18n="features.playlist.desc">
-                    作成・リネーム・削除・フォルダ階層・複数選択追加・並び替え・スマートプレイリスト。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 44%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A6</span><span data-i18n="features.playback.title">ローカル再生</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">▶</div>
-                  <h3 data-i18n="features.playback.title">ローカル再生</h3>
-                  <p data-i18n="features.playback.desc">
-                    rodio (symphonia) で各種フォーマットを直接デコード。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 26%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A7</span><span data-i18n="features.ai.title">AI 選曲</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">🤖</div>
-                  <h3 data-i18n="features.ai.title">AI 選曲</h3>
-                  <p data-i18n="features.ai.desc">
-                    ローカル HTTP API 内蔵。Claude Code プラグイン dj-curator から選曲の叩き台を生成。
-                  </p>
-                </article>
-              </li>
-              <li class="sleeve" style="--tab-x: 62%">
-                <button type="button" class="sleeve-tab"><span class="sleeve-no">A8</span><span data-i18n="features.nix.title">Nix 完結</span></button>
-                <article class="sleeve-body">
-                  <div class="card-icon" aria-hidden="true">📦</div>
-                  <h3 data-i18n="features.nix.title">Nix 完結</h3>
-                  <p data-i18n="features.nix.desc">
-                    flake.nix で Rust / Node / GTK / WebKit / CD ツール / エンコーダを宣言。
-                  </p>
-                </article>
-              </li>
-            </ol>
-            <div class="crate-front" aria-hidden="true"><span>CRATE A</span></div>
-          </div>
+<span class="c" data-i18n="ai.step2"># dj-curator プラグインを導入</span>
+/plugin install dj-curator@crateforge
+
+<span class="c" data-i18n="ai.step3"># コンセプトから選曲の叩き台を生成</span>
+/dj-curator:build-set 夏の夕暮れの chill house、90分、ゆるめスタート</code></pre>
         </div>
       </section>
 
-      <!-- ===================== DJ ANALYSIS ===================== -->
-      <section class="section section-alt" id="analysis">
-        <div class="container analysis-layout">
-          <div class="analysis-text">
-            <span class="eyebrow" data-i18n="analysis.tag">DJ ANALYSIS</span>
-            <h2 class="section-title" data-i18n="analysis.title">DJ のための解析</h2>
-            <p class="section-sub" data-i18n="analysis.subtitle">
-              BPM・Key・Energy を解析し、似た曲をすばやく手繰り寄せる。純 Rust の DSP で高速に。
-            </p>
-            <ul class="analysis-list">
-              <li>
-                <strong data-i18n="analysis.bpm.title">BPM</strong>
-                <span data-i18n="analysis.bpm.desc"
-                  >テンポを自動検出。つなぎやすい曲を把握。</span
-                >
-              </li>
-              <li>
-                <strong data-i18n="analysis.key.title">Key (Camelot)</strong>
-                <span data-i18n="analysis.key.desc"
-                  >ハーモニックミックス向けに Camelot 表記で調を表示。</span
-                >
-              </li>
-              <li>
-                <strong data-i18n="analysis.energy.title">Energy</strong>
-                <span data-i18n="analysis.energy.desc"
-                  >曲の勢いを数値化。セットの流れを設計。</span
-                >
-              </li>
-              <li>
-                <strong data-i18n="analysis.similar.title">類似度選曲</strong>
-                <span data-i18n="analysis.similar.desc"
-                  >解析値をもとに似た雰囲気の曲を提案。</span
-                >
-              </li>
-            </ul>
-          </div>
-          <figure class="shot" data-shot>
-            <img
-              src="./assets/screenshots/analysis.png"
-              alt="DJ analysis screenshot"
-              loading="lazy"
-              onerror="this.closest('[data-shot]').classList.add('is-empty')"
-            />
-            <figcaption class="shot-ph" data-i18n="shot.coming">
-              スクリーンショットは近日公開
-            </figcaption>
-          </figure>
+      <section class="block" id="download" data-key="1A">
+        <div class="block-head">
+          <span class="k" translate="no">1A</span>
+          <h2 data-i18n="download.title">ダウンロード</h2>
+          <span class="rel" translate="no"><span data-release-version></span> <time data-release-date></time></span>
         </div>
-      </section>
-
-      <!-- ===================== GALLERY ===================== -->
-      <section class="section" id="gallery">
-        <div class="container">
-          <div class="section-head">
-            <span class="side" aria-hidden="true">SIDE B</span>
-            <h2 class="section-title" data-i18n="gallery.title">スクリーンショット</h2>
-            <p class="section-sub" data-i18n="gallery.subtitle">
-              アートワーク主導の UI で、ライブラリを心地よく。
-            </p>
-          </div>
-          <div class="gallery-grid">
-            <figure class="shot" data-shot>
-              <img src="./assets/screenshots/library.png" alt="Library view" loading="lazy"
-                onerror="this.closest('[data-shot]').classList.add('is-empty')" />
-              <figcaption class="shot-cap" data-i18n="gallery.library">ライブラリ表示</figcaption>
-              <span class="shot-ph" data-i18n="shot.coming">スクリーンショットは近日公開</span>
-            </figure>
-            <figure class="shot" data-shot>
-              <img src="./assets/screenshots/playlists.png" alt="Playlists" loading="lazy"
-                onerror="this.closest('[data-shot]').classList.add('is-empty')" />
-              <figcaption class="shot-cap" data-i18n="gallery.playlists">プレイリスト</figcaption>
-              <span class="shot-ph" data-i18n="shot.coming">スクリーンショットは近日公開</span>
-            </figure>
-            <figure class="shot" data-shot>
-              <img src="./assets/screenshots/ripping.png" alt="CD ripping" loading="lazy"
-                onerror="this.closest('[data-shot]').classList.add('is-empty')" />
-              <figcaption class="shot-cap" data-i18n="gallery.ripping">CD リッピング</figcaption>
-              <span class="shot-ph" data-i18n="shot.coming">スクリーンショットは近日公開</span>
-            </figure>
-            <figure class="shot" data-shot>
-              <img src="./assets/screenshots/analysis.png" alt="DJ analysis" loading="lazy"
-                onerror="this.closest('[data-shot]').classList.add('is-empty')" />
-              <figcaption class="shot-cap" data-i18n="gallery.analysis">DJ 解析</figcaption>
-              <span class="shot-ph" data-i18n="shot.coming">スクリーンショットは近日公開</span>
-            </figure>
-          </div>
+        <ul class="platforms-list">
+          <li><b>Windows</b><span data-i18n="download.win.desc">.exe / portable .zip / .msi / setup .exe</span></li>
+          <li><b>macOS</b><span data-i18n="download.mac.desc">.dmg (Apple Silicon)</span></li>
+          <li><b>Linux</b><span data-i18n="download.linux.desc">.AppImage / .deb</span></li>
+        </ul>
+        <div class="cta">
+          <a class="btn btn-key" href="https://github.com/tainakanchu/crateforge/releases/latest" target="_blank" rel="noopener" data-release-link data-i18n="download.cta">最新リリースをダウンロード</a>
+          <a class="btn btn-line" href="./docs/guide/install/" data-docs-link="guide/install/" data-i18n="download.docs">インストール手順を読む</a>
         </div>
-      </section>
-
-      <!-- ===================== AI CURATION ===================== -->
-      <section class="section section-alt" id="ai">
-        <div class="container ai-layout">
-          <div class="ai-text">
-            <span class="eyebrow" data-i18n="ai.tag">AI CURATION</span>
-            <h2 class="section-title" data-i18n="ai.title">AI と組む DJ 選曲</h2>
-            <p class="section-sub" data-i18n="ai.desc">
-              ローカル HTTP API サーバーを内蔵。Claude Code プラグイン dj-curator
-              から「インプット → コンセプト → DJ 選曲の叩き台」を生成します。AI
-              は候補プールの選定に集中し、曲順は GUI で人間が詰める方針です。
-            </p>
-            <a
-              class="btn btn-ghost"
-              href="https://github.com/tainakanchu/crateforge/tree/main/plugins/dj-curator"
-              target="_blank"
-              rel="noopener"
-              data-i18n="ai.readme"
-              >dj-curator の詳細を見る</a
-            >
-          </div>
-          <div class="ai-code">
-            <div class="code-block">
-              <div class="code-head">
-                <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-              </div>
-              <pre><code><span class="c-step" data-i18n="ai.step1"># プラグインマーケットプレイスを追加</span>
-<span class="c-cmd">/plugin marketplace add tainakanchu/crateforge</span>
-
-<span class="c-step" data-i18n="ai.step2"># dj-curator プラグインを導入</span>
-<span class="c-cmd">/plugin install dj-curator@crateforge</span>
-
-<span class="c-step" data-i18n="ai.step3"># コンセプトから選曲の叩き台を生成</span>
-<span class="c-cmd">/dj-curator:build-set 夏の夕暮れの chill house、90分、ゆるめスタート</span></code></pre>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ===================== DOWNLOAD ===================== -->
-      <section class="section" id="download">
-        <div class="container">
-          <div class="section-head">
-            <span class="side" aria-hidden="true">CHECKOUT</span>
-            <h2 class="section-title" data-i18n="download.title">ダウンロード</h2>
-            <p class="section-sub" data-i18n="download.subtitle">
-              Windows / macOS / Linux に対応。最新リリースから入手できます。
-            </p>
-          </div>
-          <div class="platform-grid">
-            <article class="platform-card">
-              <div class="platform-icon" aria-hidden="true">🪟</div>
-              <h3>Windows</h3>
-              <p data-i18n="download.win.desc">.exe / portable .zip / .msi / setup .exe</p>
-            </article>
-            <article class="platform-card">
-              <div class="platform-icon" aria-hidden="true">🍎</div>
-              <h3>macOS</h3>
-              <p data-i18n="download.mac.desc">.dmg (Apple Silicon)</p>
-            </article>
-            <article class="platform-card">
-              <div class="platform-icon" aria-hidden="true">🐧</div>
-              <h3>Linux</h3>
-              <p data-i18n="download.linux.desc">.AppImage / .deb</p>
-            </article>
-          </div>
-          <div class="download-cta">
-            <a
-              class="btn btn-primary btn-lg"
-              href="https://github.com/tainakanchu/crateforge/releases/latest"
-              target="_blank"
-              rel="noopener"
-              data-i18n="download.cta"
-              >最新リリースをダウンロード</a
-            >
-            <a class="btn btn-tab" href="./docs/guide/install/" data-docs-link="guide/install/"
-              data-i18n="download.docs">インストール手順を読む</a
-            >
-            <p class="download-note" data-i18n="download.note">
-              ビルドは Nix (flake.nix) で完結します。
-            </p>
-          </div>
-        </div>
+        <p class="note" data-i18n="download.note">ビルドは Nix (flake.nix) で完結します。</p>
       </section>
     </main>
 
-    <!-- ===================== FOOTER ===================== -->
-    <footer class="footer">
-      <div class="container footer-inner">
-        <div class="footer-brand">
-          <img src="./assets/logo.png" alt="" class="footer-logo" />
-          <div>
-            <strong>Crateforge</strong>
-            <span class="footer-tagline" data-i18n="footer.tagline"
-              >爆速 iTunes 風 音楽管理デスクトップアプリ</span
-            >
-          </div>
-        </div>
-        <div class="footer-meta">
-          <a href="./docs/" data-docs-link data-i18n="nav.docs">ドキュメント</a>
-          <a
-            href="https://github.com/tainakanchu/crateforge"
-            target="_blank"
-            rel="noopener"
-            >GitHub</a
-          >
-          <span class="footer-license" data-i18n="footer.license"
-            >MIT License © 2026 tainakanchu</span
-          >
-          <span class="footer-built" data-i18n="footer.built"
-            >Tauri 2 + React 19 + Vite 6 + Rust 製</span
-          >
-        </div>
-      </div>
+    <footer class="foot">
+      <span>Crateforge</span>
+      <a href="./docs/" data-docs-link data-i18n="nav.docs">ドキュメント</a>
+      <a href="https://github.com/tainakanchu/crateforge" target="_blank" rel="noopener">GitHub</a>
+      <span data-i18n="footer.license">MIT License © 2026 tainakanchu</span>
     </footer>
 
     <script src="./app.js"></script>

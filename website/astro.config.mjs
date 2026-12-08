@@ -4,8 +4,8 @@ import starlight from "@astrojs/starlight";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The docs frame shows the latest release (header sticker, and the peelable
-// sticker on the splash page). Read it from the repo's CHANGELOG.md at build
+// The docs frame shows the latest release (header read-out, and the middle of
+// the wheel on the splash page). Read it from the repo's CHANGELOG.md at build
 // time so it never drifts from the real release.
 const REPO = "https://github.com/tainakanchu/crateforge";
 function readRelease() {
@@ -41,7 +41,7 @@ export default defineConfig({
   base: "/crateforge/docs",
   vite: {
     define: { __CF_RELEASE__: JSON.stringify(release) },
-    // crate-tokens.css lives in ../site (shared with the LP).
+    // camelot-tokens.css lives in ../site (shared with the LP).
     server: { fs: { allow: [".."] } },
   },
   integrations: [
@@ -64,30 +64,38 @@ export default defineConfig({
         baseUrl:
           "https://github.com/tainakanchu/crateforge/edit/main/website/",
       },
-      // "Crate" frame: newsprint (light) / CDJ-screen (dark). Only the frame is
-      // restyled; the reading column, search and code stay calm.
+      // Camelot frame: each page owns a key (data-key on its sidebar entry
+      // below); the key's colour runs through the page. Reading column, search
+      // and code stay as Starlight draws them.
       // (Local full-text search via pagefind is enabled by default.)
-      customCss: ["../site/crate-tokens.css", "./src/styles/crateforge.css"],
+      customCss: ["../site/camelot-tokens.css", "./src/styles/camelot.css"],
+      routeMiddleware: "./src/routeData.ts",
       components: {
         SiteTitle: "./src/components/SiteTitle.astro",
+        Header: "./src/components/Header.astro",
         PageTitle: "./src/components/PageTitle.astro",
+        Pagination: "./src/components/Pagination.astro",
+        MobileTableOfContents: "./src/components/MobileTableOfContents.astro",
         Hero: "./src/components/Hero.astro",
       },
       expressiveCode: {
         themes: ["github-dark", "github-light"],
         styleOverrides: {
-          borderRadius: "0",
-          borderColor: "var(--cf-rule)",
+          borderRadius: "4px",
+          borderColor: "var(--cm-line-2)",
           codeFontFamily: "var(--__sl-font-mono)",
           uiFontFamily: "var(--__sl-font-mono)",
           frames: {
             shadowColor: "transparent",
-            editorActiveTabIndicatorTopColor: "var(--cf-blue)",
+            editorActiveTabIndicatorTopColor: "var(--key)",
             editorActiveTabIndicatorBottomColor: "transparent",
             terminalTitlebarDotsOpacity: "0.35",
           },
         },
       },
+      // Each page's Camelot key (1A–12B). Related pages sit on compatible keys
+      // (±1 on the same ring, or the same number on the other ring); the LP's
+      // wheel (site/index.html) uses the same keys for the same topics.
       sidebar: [
         {
           // Link back to the LP at the site root. Use an absolute URL so
@@ -110,21 +118,25 @@ export default defineConfig({
           items: [
             {
               slug: "index",
+              attrs: { "data-key": "1B" },
               label: "はじめに",
               translations: { en: "Introduction", "zh-TW": "開始使用" },
             },
             {
               slug: "guide/install",
+              attrs: { "data-key": "1A" },
               label: "インストール",
               translations: { en: "Install", "zh-TW": "安裝" },
             },
             {
               slug: "guide/import",
+              attrs: { "data-key": "2A" },
               label: "ライブラリ取り込み",
               translations: { en: "Import library", "zh-TW": "匯入音樂庫" },
             },
             {
               slug: "guide/playback",
+              attrs: { "data-key": "5B" },
               label: "再生・キュー・Crate",
               translations: {
                 en: "Playback, queue & crate",
@@ -133,6 +145,7 @@ export default defineConfig({
             },
             {
               slug: "guide/smart-playlists",
+              attrs: { "data-key": "6B" },
               label: "スマートプレイリスト",
               translations: {
                 en: "Smart playlists",
@@ -141,6 +154,7 @@ export default defineConfig({
             },
             {
               slug: "guide/customize",
+              attrs: { "data-key": "7B" },
               label: "表示のカスタマイズ",
               translations: {
                 en: "Customize the view",
@@ -149,11 +163,13 @@ export default defineConfig({
             },
             {
               slug: "guide/dj-analysis",
+              attrs: { "data-key": "4B" },
               label: "DJ 解析",
               translations: { en: "DJ analysis", "zh-TW": "DJ 解析" },
             },
             {
               slug: "guide/api-server",
+              attrs: { "data-key": "5A" },
               label: "内蔵 API サーバー",
               translations: {
                 en: "Built-in API server",
@@ -162,11 +178,13 @@ export default defineConfig({
             },
             {
               slug: "guide/mobile",
+              attrs: { "data-key": "7A" },
               label: "モバイル",
               translations: { en: "Mobile", "zh-TW": "行動裝置" },
             },
             {
               slug: "guide/convert",
+              attrs: { "data-key": "3A" },
               label: "フォーマット変換",
               translations: {
                 en: "Format conversion",
@@ -175,6 +193,7 @@ export default defineConfig({
             },
             {
               slug: "guide/usb-export",
+              attrs: { "data-key": "4A" },
               label: "USB 書き出し（CDJ）",
               badge: { text: { ja: "実験的", en: "Experimental", "zh-TW": "實驗性" }, variant: "caution" },
               translations: {

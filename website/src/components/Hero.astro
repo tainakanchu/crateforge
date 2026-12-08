@@ -1,132 +1,116 @@
 ---
-// Splash page as the record bin. A huge outlined wordmark is cut by a rule and
-// by the edge of its own box; a price sticker sits on it, and peeling the
-// sticker (a native <details>) shows what is printed underneath: the latest
-// release from CHANGELOG.md. The install button and the full list of guides
-// (the bin) are always on the same screen, without any peeling.
-import { guideLinks, pad2, release, releaseNotes, t } from "../lib/crate";
+// Splash page: the guide laid out on a Camelot wheel. Each page sits on its
+// key (inner ring = A, outer ring = B); empty keys stay empty. The track list
+// beside it is the same pages in sidebar order. The latest release (from
+// CHANGELOG.md) is in the middle of the wheel.
+import { keyedLinks, release, t } from "../lib/camelot";
 
 const route = Astro.locals.starlightRoute;
 const { entry, sidebar, lang } = route;
 const s = t(lang);
 const { title = entry.data.title, tagline, actions = [] } = entry.data.hero || {};
-const links = guideLinks(sidebar as any);
-const bin = links.filter((l) => !l.isCurrent);
-const notes = releaseNotes(lang);
-const shown = notes.slice(0, 3);
-const ticker = bin.map((l) => l.label).join("  ／  ");
+const links = keyedLinks(sidebar as any);
+const byCode = new Map(links.map((l) => [l.code, l]));
+
+const rad = (deg: number) => (deg * Math.PI) / 180;
+const pt = (r: number, deg: number) =>
+  `${(r * Math.sin(rad(deg))).toFixed(2)} ${(-r * Math.cos(rad(deg))).toFixed(2)}`;
+const sector = (n: number, r0: number, r1: number) => {
+  const a0 = n * 30 - 14.2;
+  const a1 = n * 30 + 14.2;
+  return `M${pt(r1, a0)}A${r1} ${r1} 0 0 1 ${pt(r1, a1)}L${pt(r0, a1)}A${r0} ${r0} 0 0 0 ${pt(r0, a0)}Z`;
+};
+const RINGS = { B: [71, 98], A: [43, 69] } as const;
+const slots = Array.from({ length: 12 }, (_, i) => i + 1).flatMap((n) =>
+  (["B", "A"] as const).map((ring) => {
+    const code = `${n}${ring}`;
+    const [r0, r1] = RINGS[ring];
+    const [lx, ly] = pt((r0 + r1) / 2, n * 30).split(" ");
+    return { code, d: sector(n, r0, r1), lx, ly, link: byCode.get(code) };
+  }),
+);
 ---
 
-<div class="cf-hero">
-  <div class="cf-hero__strip" aria-hidden="true">
-    <span>CRATEFORGE — DOCUMENTATION</span>
-    <span>BIN A · {pad2(links.length)} DIVIDERS</span>
-    <span class="cf-hero__strip-langs">JA / EN / 繁中</span>
-  </div>
-
-  <div class="cf-hero__top">
-    <div class="cf-hero__wm" aria-hidden="true">
-      <span>CRATEFORGE</span>
-    </div>
+<div class="cm-hero">
+  <div class="cm-hero__copy">
+    <h1 id="_top" data-page-title set:html={title} />
+    {tagline && <div class="cm-hero__tagline" set:html={tagline} />}
     {
-      release.version && (
-        <details class="cf-peel">
-          <summary class="cf-peel__sticker">
-            <span class="cf-peel__new" aria-hidden="true">NEW</span>
-            <span class="cf-peel__ver" translate="no">{release.version}</span>
-            <span class="cf-peel__hint cf-peel__hint--closed">{s.peel}</span>
-            <span class="cf-peel__hint cf-peel__hint--open">{s.peeled}</span>
-          </summary>
-          <div class="cf-peel__under">
-            <p class="cf-peel__head">
-              <span>{s.release}</span>
-              <b translate="no">{release.version}</b>
-              {release.date && <time datetime={release.date}>{release.date}</time>}
-            </p>
-            {s.notesLang && shown.length > 0 && <p class="cf-peel__lang">{s.notesLang}</p>}
-            {
-              shown.length > 0 && (
-                <ul lang={s.notesLang ? "en" : undefined}>
-                  {shown.map((n) => (
-                    <li>{n}</li>
-                  ))}
-                </ul>
-              )
-            }
-            {notes.length > shown.length && (
-              <p class="cf-peel__more">{s.more(notes.length - shown.length)}</p>
-            )}
-            <a class="cf-peel__link" href={release.url}>
-              {s.allChanges} →
+      actions.length > 0 && (
+        <div class="cm-hero__actions">
+          {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+            <a href={href} class:list={["cm-btn", `cm-btn--${variant ?? "primary"}`, className]} {...attrs}>
+              <span>{text}</span>
+              {icon?.html && <Fragment set:html={icon.html} />}
             </a>
-          </div>
-        </details>
+          ))}
+        </div>
       )
     }
+    <ol class="cm-tracklist" aria-label={s.wheel}>
+      {
+        links.map((l) => (
+          <li>
+            <a href={l.href} data-key={l.code} aria-current={l.isCurrent ? "page" : undefined}>
+              <span class="cm-keychip" translate="no">{l.code}</span>
+              <span>{l.label}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ol>
   </div>
 
-  <div class="cf-hero__grid">
-    <div class="cf-hero__copy">
-      <h1 id="_top" data-page-title set:html={title} />
-      {tagline && <div class="cf-hero__tagline" set:html={tagline} />}
+  <div class="cm-hero__wheel">
+    <svg viewBox="-100 -100 200 200" class="cm-dial" role="group" aria-label={s.wheel}>
       {
-        actions.length > 0 && (
-          <div class="cf-hero__actions">
-            {actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
-              <a
-                href={href}
-                class:list={["cf-btn", `cf-btn--${variant ?? "primary"}`, className]}
-                {...attrs}
-              >
-                <span>{text}</span>
-                {icon?.html && <Fragment set:html={icon.html} />}
-              </a>
-            ))}
-          </div>
+        slots.map((sl) =>
+          sl.link ? (
+            <a
+              href={sl.link.href}
+              class:list={["cm-dial__slot", { "is-current": sl.link.isCurrent }]}
+              data-key={sl.code}
+              aria-label={`${sl.code} ${sl.link.label}`}
+            >
+              <title>{`${sl.code} ${sl.link.label}`}</title>
+              <path d={sl.d} />
+              <text x={sl.lx} y={sl.ly}>{sl.code}</text>
+            </a>
+          ) : (
+            <g class="cm-dial__slot is-empty" data-key={sl.code} aria-hidden="true">
+              <path d={sl.d} />
+              <text x={sl.lx} y={sl.ly}>{sl.code}</text>
+            </g>
+          ),
         )
       }
       {
-        bin.length > 0 && (
-          <p class="cf-ticker" aria-hidden="true">
-            <span class="cf-ticker__label">▶ {s.nowPlaying}</span>
-            <span class="cf-ticker__window">
-              <span class="cf-ticker__track">
-                <span>{ticker}  ／  </span>
-                <span>{ticker}  ／  </span>
-              </span>
-            </span>
-          </p>
+        release.version && (
+          <a href={release.url} class="cm-dial__center">
+            <circle r="38" />
+            <text y="-3" class="cm-dial__ver">{release.version}</text>
+            {release.date && <text y="11" class="cm-dial__date">{release.date}</text>}
+          </a>
         )
       }
-    </div>
-
-    <nav class="cf-bin" aria-label={s.bin}>
-      <ol>
-        {
-          bin.map((l) => (
-            <li>
-              <a href={l.href}>
-                <span class="cf-bin__no" aria-hidden="true">
-                  {pad2(links.indexOf(l) + 1)}
-                </span>
-                <span class="cf-bin__label">{l.label}</span>
-                {l.badge && <span class="cf-sticker cf-sticker--magenta cf-bin__badge">{l.badge.text}</span>}
-              </a>
-            </li>
-          ))
-        }
-      </ol>
-    </nav>
+    </svg>
   </div>
 </div>
 
 <script>
-  // Esc puts the sticker back (the <details> itself needs no script).
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    const peel = document.querySelector<HTMLDetailsElement>(".cf-peel[open]");
-    if (!peel) return;
-    peel.open = false;
-    peel.querySelector("summary")?.focus();
-  });
+  // Pointing at a page in the list lights its slot on the wheel, and back.
+  const hero = document.querySelector(".cm-hero");
+  if (hero) {
+    const light = (code: string | undefined, on: boolean) => {
+      if (!code) return;
+      hero.querySelectorAll(`[data-key="${code}"]`).forEach((el) => el.classList.toggle("is-lit", on));
+    };
+    hero.querySelectorAll<HTMLElement | SVGElement>("a[data-key]").forEach((el) => {
+      const code = el.dataset.key;
+      el.addEventListener("pointerenter", () => light(code, true));
+      el.addEventListener("pointerleave", () => light(code, false));
+      el.addEventListener("focus", () => light(code, true));
+      el.addEventListener("blur", () => light(code, false));
+    });
+  }
 </script>
