@@ -9,7 +9,7 @@ import { KeyChip } from "./KeyChip";
 import type { KeyNotation } from "../lib/keyNotation";
 import { splitGenre } from "../lib/genre";
 import { formatTrackTime } from "../lib/format";
-import type { FieldKey, Track, TrackAnalysis } from "../types";
+import type { AnalysisLike, FieldKey, Track } from "../types";
 
 interface TrackFieldCellProps {
   id: FieldKey;
@@ -17,7 +17,7 @@ interface TrackFieldCellProps {
   /** 現在の表示順での行番号 (0 始まり)。 */
   rowIndex: number;
   /** この曲の解析結果 (BPM / Key / Energy)。未解析なら undefined。 */
-  analysis: TrackAnalysis | undefined;
+  analysis: AnalysisLike | undefined;
   keyNotation: KeyNotation;
   /** 再生中の曲の実効キー (Camelot)。相性の良いキーのチップをうっすら強調する (#321)。 */
   playingKey?: string | null;

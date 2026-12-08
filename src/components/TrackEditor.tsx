@@ -60,7 +60,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
   const pushToast = useStore((s) => s.pushToast);
   const bumpArtworkEpoch = useStore((s) => s.bumpArtworkEpoch);
   const analysisByTrack = useStore((s) => s.analysisByTrack);
-  const setAnalyses = useStore((s) => s.setAnalyses);
+  const patchAnalyses = useStore((s) => s.patchAnalyses);
   const keyNotation = useStore((s) => s.keyNotation);
   // 最初のテキスト入力への ref（初期フォーカス用）
   const firstInputRef = useRef<HTMLInputElement>(null);
@@ -339,10 +339,11 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
         for (const tag of added) await libraryApi.addTrackTags(trackIds, tag);
         for (const tag of removed) await libraryApi.removeTrackTags(trackIds, tag);
       }
-      // Key 上書きは解析結果マップ (表示・Lint・Similar の実効キー) に合成されるので引き直す。
+      // Key 上書きは解析結果マップ (表示・Lint・Similar の実効キー) に合成されるので、
+      // 編集した曲だけ引き直して差し替える (全曲を取り直さない。#294)。
       if (dirty.has("keyUser")) {
         try {
-          setAnalyses(await analysisApi.getAllAnalyses());
+          patchAnalyses(trackIds, await analysisApi.getAnalysesForTracks(trackIds));
         } catch (err) {
           console.error("Failed to reload analyses:", err);
         }
@@ -370,7 +371,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
     onSaved,
     onClose,
     pushToast,
-    setAnalyses,
+    patchAnalyses,
   ]);
 
   // ref を最新の handleSave に追従させる（keydown リスナー用）。
