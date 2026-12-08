@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "./lib/env";
 import "./styles.css";
+import "./styles/camelot-keys.css";
 
 // ウィンドウごとに中身を切り替える。DJ アシストのミニ画面 (label "assist"、#280) は
 // メインの App もストアも読まない (ストアは localStorage を共有するので、小さいウィンドウの
