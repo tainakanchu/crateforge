@@ -524,16 +524,18 @@ impl NowPlayingService {
     }
 }
 
-/// アプリ用の [`Env`]。
-pub struct TauriEnv(pub tauri::AppHandle);
+/// アプリ用の [`Env`]。AppHandle ではなく [`crate::app_ctx::AppCtx`] から DB を開き、
+/// イベントは `EventSink` へ送る (デスクトップでは従来どおり WebView に届き、
+/// `GET /api/events` の購読者にも流れる。ヘッドレスでも同じ Env で動く、#88)。
+pub struct AppEnv(pub crate::app_ctx::AppCtx);
 
-impl Env for TauriEnv {
+impl Env for AppEnv {
     fn open_db(&self) -> Result<Database, String> {
-        crate::commands::library::open_db(&self.0)
+        // `commands::library::open_db` と同じエラーメッセージにそろえる。
+        Database::open(&self.0.app_data_dir).map_err(|e| format!("Failed to open database: {}", e))
     }
     fn emit(&self, snapshot: &Snapshot) {
-        use tauri::Emitter;
-        let _ = self.0.emit(EVENT, snapshot);
+        self.0.events.emit(EVENT, snapshot);
     }
 }
 

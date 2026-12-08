@@ -23,6 +23,10 @@ Each release is documented in both Japanese and English.
 - DB に `cache_generation` テーブルと、`tracks` / `track_analysis` への書き込みで解析結果に関わる値が変わったときだけ世代を進めるトリガを追加した (キャッシュの無効化用。同じ内容の再インポートや同期では進まない)。旧版のアプリで開いてもそのまま動く。
 - 内部の Tauri IPC `get_all_analyses` は特徴ベクトル (`vector`) を送らず、代わりに `hasVector` (ベクトルが空でないか) を返す。画面は未解析の判定にしかベクトルを使っていないので表示は変わらない。LAN API の解析系レスポンスは変更なし。 (#213, #294)
 
+#### API
+- **`GET /api/events`（Server-Sent Events）を追加**: `library-changed`・`analysis-progress`・`now-playing-changed`・`rip-progress` などのイベントを、WebView へ送るのと同じ名前・ペイロードで SSE として流す。認証はほかの GET と同じ（LAN はトークン必須）。`pairing-requested` はセッション ID とコードを含むので、この PC 自身からの接続にだけ流す。`GET /api/health` に `mode`（`desktop` / `server`）・`pid`・`capabilities`（`remotePlayback` / `analysis` / `transcode`）を追加（既存のフィールドは変えていない）。 (#88)
+- 内部: ヘッドレスのサーバー単体起動に向けて、API サーバー・解析ワーカー・CD 取り込み・ffmpeg の解決が `AppHandle` に直接依存しないようにした（`AppCtx` / `EventSink`）。デスクトップの挙動は変えていない。 (#88)
+
 ### English
 
 #### Desktop
@@ -35,6 +39,10 @@ Each release is documented in both Japanese and English.
 - **Overriding a key in Get Info no longer reloads every track's analysis**: only the edited tracks' analysis results are re-read and patched in (new internal IPC `get_analyses_for_tracks`). Nothing visible changes. (#294)
 - The DB gains a `cache_generation` table and triggers that bump a generation only when a write to `tracks` / `track_analysis` actually changes analysis-relevant values (for cache invalidation; re-importing or re-syncing unchanged data does not bump it). Older app versions still open the DB as before.
 - The internal Tauri IPC `get_all_analyses` no longer sends the feature `vector`; it returns `hasVector` (whether the vector is non-empty) instead. The UI only used the vector to tell unanalyzed tracks, so nothing visible changes. LAN API analysis responses are unchanged. (#213, #294)
+
+#### API
+- **Added `GET /api/events` (Server-Sent Events)**: streams events such as `library-changed`, `analysis-progress`, `now-playing-changed` and `rip-progress` with the same names and payloads sent to the WebView. Authentication follows the other GET endpoints (LAN requires a token). `pairing-requested` carries the session ID and code, so it is only sent to connections from this PC. `GET /api/health` now also returns `mode` (`desktop` / `server`), `pid` and `capabilities` (`remotePlayback` / `analysis` / `transcode`); existing fields are unchanged. (#88)
+- Internal: the API server, analysis worker, CD ripping and ffmpeg resolution no longer depend on `AppHandle` directly (`AppCtx` / `EventSink`), in preparation for a headless server mode. Desktop behavior is unchanged. (#88)
 
 ## [v0.24.0] - 2026-12-07
 
