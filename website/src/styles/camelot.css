@@ -1,0 +1,655 @@
+/* ==========================================================================
+   Crateforge Docs — Camelot frame
+   Each page owns a Camelot key (sidebar attrs → routeData.ts puts it on
+   :root). That key's colour is the only colour on the page: links, the
+   sidebar mark, the playhead. The header carries the page's waveform with its
+   h2 headings as hot cues. Tokens: site/camelot-tokens.css (shared with LP).
+   ========================================================================== */
+
+:root {
+  --cm-wave-h: 1.75rem;
+  --sl-nav-height: calc(3.5rem + var(--cm-wave-h));
+  /* the hot cues replace the mobile "On this page" bar */
+  --sl-mobile-toc-height: 0rem;
+
+  --sl-font: var(--cm-font);
+  --sl-font-mono: var(--cm-mono);
+
+  --sl-color-white: var(--cm-fg);
+  --sl-color-gray-1: #dcdce0;
+  --sl-color-gray-2: var(--cm-fg-2);
+  --sl-color-gray-3: #8f8f97;
+  --sl-color-gray-4: #5f5f67;
+  --sl-color-gray-5: #303036;
+  --sl-color-gray-6: #19191c;
+  --sl-color-black: var(--cm-bg);
+  --sl-color-accent-low: oklch(var(--key-l) var(--key-c) var(--key-h) / 0.18);
+  --sl-color-accent: var(--key);
+  --sl-color-accent-high: var(--key-ink);
+  --sl-color-text-accent: var(--key-ink);
+  --sl-color-text-invert: var(--cm-on-key);
+  --sl-color-bg-nav: var(--cm-bg);
+  --sl-color-bg-sidebar: var(--cm-bg);
+  --sl-color-bg-inline-code: var(--cm-panel);
+  --sl-color-hairline-light: var(--cm-line);
+  --sl-color-hairline: var(--cm-line);
+  --sl-color-hairline-shade: var(--cm-line-2);
+}
+@media (min-width: 50rem) {
+  :root {
+    --sl-nav-height: calc(4rem + var(--cm-wave-h));
+  }
+}
+
+:root[data-theme="light"] {
+  --sl-color-white: var(--cm-fg);
+  --sl-color-gray-1: #1d1d20;
+  --sl-color-gray-2: var(--cm-fg-2);
+  --sl-color-gray-3: #55555c;
+  --sl-color-gray-4: #8a8a92;
+  --sl-color-gray-5: #d6d6db;
+  --sl-color-gray-6: #ededf0;
+  --sl-color-gray-7: #f6f6f7;
+  --sl-color-black: var(--cm-bg);
+  --sl-color-accent-low: oklch(var(--key-l) var(--key-c) var(--key-h) / 0.22);
+  --sl-color-accent: var(--key);
+  --sl-color-accent-high: var(--key-ink);
+  --sl-color-text-accent: var(--key-ink);
+  --sl-color-text-invert: var(--cm-on-key);
+  --sl-color-bg-nav: var(--cm-bg);
+  --sl-color-bg-sidebar: var(--cm-bg-2);
+  --sl-color-bg-inline-code: var(--cm-panel);
+  --sl-color-hairline-light: var(--cm-line);
+  --sl-color-hairline: var(--cm-line);
+  --sl-color-hairline-shade: var(--cm-line-2);
+}
+
+
+/* Starlight's named colours (asides, badges) come from wheel hues too:
+   green = 2, orange = 5, red = 6, purple = 9, blue = 11. */
+:root {
+  --sl-color-green-low: oklch(0.27 0.05 var(--ck-h-2));
+  --sl-color-green: oklch(0.7 0.14 var(--ck-h-2));
+  --sl-color-green-high: oklch(0.88 0.08 var(--ck-h-2));
+  --sl-color-orange-low: oklch(0.27 0.05 var(--ck-h-5));
+  --sl-color-orange: oklch(0.7 0.14 var(--ck-h-5));
+  --sl-color-orange-high: oklch(0.88 0.08 var(--ck-h-5));
+  --sl-color-red-low: oklch(0.27 0.05 var(--ck-h-6));
+  --sl-color-red: oklch(0.7 0.14 var(--ck-h-6));
+  --sl-color-red-high: oklch(0.88 0.08 var(--ck-h-6));
+  --sl-color-purple-low: oklch(0.27 0.05 var(--ck-h-9));
+  --sl-color-purple: oklch(0.7 0.14 var(--ck-h-9));
+  --sl-color-purple-high: oklch(0.88 0.08 var(--ck-h-9));
+  --sl-color-blue-low: oklch(0.27 0.05 var(--ck-h-11));
+  --sl-color-blue: oklch(0.7 0.14 var(--ck-h-11));
+  --sl-color-blue-high: oklch(0.88 0.08 var(--ck-h-11));
+}
+:root[data-theme="light"] {
+  --sl-color-green-low: oklch(0.96 0.03 var(--ck-h-2));
+  --sl-color-green: oklch(0.62 0.14 var(--ck-h-2));
+  --sl-color-green-high: oklch(0.4 0.1 var(--ck-h-2));
+  --sl-color-orange-low: oklch(0.96 0.03 var(--ck-h-5));
+  --sl-color-orange: oklch(0.62 0.14 var(--ck-h-5));
+  --sl-color-orange-high: oklch(0.4 0.1 var(--ck-h-5));
+  --sl-color-red-low: oklch(0.96 0.03 var(--ck-h-6));
+  --sl-color-red: oklch(0.62 0.14 var(--ck-h-6));
+  --sl-color-red-high: oklch(0.4 0.1 var(--ck-h-6));
+  --sl-color-purple-low: oklch(0.96 0.03 var(--ck-h-9));
+  --sl-color-purple: oklch(0.62 0.14 var(--ck-h-9));
+  --sl-color-purple-high: oklch(0.4 0.1 var(--ck-h-9));
+  --sl-color-blue-low: oklch(0.96 0.03 var(--ck-h-11));
+  --sl-color-blue: oklch(0.62 0.14 var(--ck-h-11));
+  --sl-color-blue-high: oklch(0.4 0.1 var(--ck-h-11));
+}
+.card {
+  --sl-card-border: var(--cm-line-2);
+  --sl-card-bg: var(--cm-bg-2);
+}
+
+body {
+  background-color: var(--cm-bg);
+}
+
+:root:lang(ja) :is(h1, h2, h3) {
+  word-break: auto-phrase;
+}
+:root:is(:lang(ja), :lang(zh-TW)) .sl-markdown-content {
+  line-break: strict;
+}
+
+:focus-visible {
+  outline: 2px solid var(--key-ink);
+  outline-offset: 2px;
+}
+
+/* ---------- Key chip (shared) ---------- */
+.cm-keychip {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.4em;
+  padding: 0.28em 0.4em;
+  border-radius: 3px;
+  background: var(--key);
+  color: var(--cm-on-key);
+  font: 700 0.72rem/1 var(--cm-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.cm-keychip--lg {
+  font-size: 0.95rem;
+  padding: 0.35em 0.5em;
+}
+.cm-badge {
+  font: 600 0.7rem/1 var(--cm-mono);
+  padding: 0.3em 0.5em;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  color: var(--sl-color-gray-3);
+}
+
+/* ---------- Header ---------- */
+header.header {
+  padding-bottom: calc(var(--sl-nav-pad-y) + var(--cm-wave-h));
+  border-bottom-color: var(--cm-line);
+}
+.sl-menu-button {
+  top: calc((var(--sl-nav-height) - var(--cm-wave-h) - var(--sl-menu-button-size)) / 2);
+}
+
+.cm-site-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--sl-color-white);
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 1.1rem;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.cm-site-title__docs {
+  font: 500 0.8rem/1 var(--cm-mono);
+  color: var(--sl-color-gray-3);
+}
+.cm-mark {
+  flex: none;
+}
+.cm-mark path {
+  fill: var(--key);
+  opacity: 0.28;
+}
+.cm-mark path.on {
+  opacity: 1;
+}
+.cm-site-title:hover .cm-mark path {
+  opacity: 0.8;
+}
+.title-wrapper {
+  align-items: center;
+}
+.cm-version {
+  margin-inline-start: 0.6rem;
+  font: 500 0.72rem/1 var(--cm-mono);
+  color: var(--sl-color-gray-3);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.cm-version:hover {
+  color: var(--key-ink);
+}
+@media (max-width: 30rem) {
+  .cm-version,
+  .cm-site-title__docs {
+    display: none;
+  }
+}
+
+/* ---------- Waveform + hot cues ---------- */
+.cm-wave {
+  --p: 0;
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: var(--cm-wave-h);
+  display: block;
+  border-top: 1px solid var(--cm-line);
+  background: var(--cm-bg-2);
+}
+.cm-wave__track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.cm-wave__track svg {
+  position: absolute;
+  inset: 3px 0;
+  width: 100%;
+  height: calc(100% - 6px);
+}
+.cm-wave__base path {
+  fill: var(--sl-color-gray-4);
+  opacity: 0.55;
+}
+.cm-wave__played {
+  clip-path: inset(0 calc(100% - var(--p) * 100%) 0 0);
+}
+.cm-wave__played path {
+  fill: var(--key);
+}
+.cm-wave__head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--p) * 100%);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--sl-color-white);
+}
+.cm-wave__cues {
+  position: absolute;
+  inset: 0;
+}
+.cm-cue {
+  position: absolute;
+  top: 0;
+  left: var(--x);
+  height: 100%;
+  min-width: 1.05rem;
+  display: flex;
+  align-items: flex-start;
+  text-decoration: none;
+  border-left: 1.5px solid var(--key);
+}
+.cm-cue > span[aria-hidden] {
+  display: grid;
+  place-items: center;
+  width: 0.95rem;
+  height: 0.95rem;
+  background: var(--key);
+  color: var(--cm-on-key);
+  font: 700 0.62rem/1 var(--cm-mono);
+}
+.cm-cue:hover > span[aria-hidden],
+.cm-cue[aria-current="true"] > span[aria-hidden] {
+  width: 1.15rem;
+  height: 1.15rem;
+  font-size: 0.72rem;
+}
+@media (max-width: 50rem) {
+  .cm-cue {
+    min-width: 1.5rem;
+  }
+  .cm-cue > span[aria-hidden],
+  .cm-cue[aria-current="true"] > span[aria-hidden] {
+    width: 1.15rem;
+    height: 1.15rem;
+    font-size: 0.7rem;
+  }
+}
+
+/* h2 = hot cue: the same letter and colour as on the waveform */
+.sl-markdown-content {
+  counter-reset: cue;
+}
+.sl-markdown-content h2 {
+  counter-increment: cue;
+}
+.sl-markdown-content h2::before {
+  content: counter(cue, upper-alpha);
+  display: inline-grid;
+  place-items: center;
+  width: 1.3em;
+  height: 1.3em;
+  margin-inline-end: 0.45em;
+  vertical-align: 0.12em;
+  background: var(--key);
+  color: var(--cm-on-key);
+  font: 700 0.62em/1 var(--cm-mono);
+  border-radius: 2px;
+}
+
+/* table of contents: h2 rows get their cue letter */
+starlight-toc nav > ul > li > a[data-letter]::before {
+  content: attr(data-letter);
+  display: inline-grid;
+  place-items: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin-inline-end: 0.4rem;
+  background: var(--key);
+  color: var(--cm-on-key);
+  font: 700 0.62rem/1 var(--cm-mono);
+  border-radius: 2px;
+}
+starlight-toc nav > ul > li > a[data-letter] {
+  display: flex;
+  align-items: baseline;
+}
+starlight-toc a[aria-current="true"] {
+  color: var(--key-ink);
+}
+
+/* ---------- Sidebar: the guide as a track list with keys ---------- */
+.sidebar-content .group-label .large,
+.sidebar-content summary .large {
+  font: 600 0.72rem/1 var(--cm-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sl-color-gray-3);
+}
+.sidebar-content a[data-key] {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  border-radius: 3px;
+  padding: 0.35rem 0.5rem;
+  color: var(--sl-color-gray-2);
+}
+.sidebar-content a[data-key]::before {
+  content: "";
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--key);
+  box-shadow:
+    0 0 0 calc(var(--cm-harm, 0) * 2px) var(--sl-color-black),
+    0 0 0 calc(var(--cm-harm, 0) * 3.5px) var(--key);
+}
+.sidebar-content a[data-key]::after {
+  content: attr(data-key);
+  margin-inline-start: auto;
+  font: 500 0.7rem/1 var(--cm-mono);
+  color: var(--sl-color-gray-3);
+}
+.sidebar-content a[data-key]:hover {
+  color: var(--sl-color-white);
+  background: var(--sl-color-gray-6);
+}
+.sidebar-content a[data-key][aria-current="page"],
+.sidebar-content a[data-key][aria-current="page"]:hover {
+  background: var(--key-soft);
+  color: var(--sl-color-white);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--key);
+}
+.sidebar-content a[data-key][aria-current="page"]::after {
+  color: var(--key-ink);
+}
+.sidebar-content a[data-key] > span:first-of-type {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sidebar-content a[data-key] .sl-badge {
+  flex: none;
+  white-space: nowrap;
+}
+.sidebar-content a[data-key]::after {
+  flex: none;
+}
+
+/* ---------- Title ---------- */
+.cm-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.cm-title h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+
+/* ---------- Reading column ---------- */
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--key-ink);
+  text-decoration-color: var(--key);
+  text-underline-offset: 0.18em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+  text-decoration-thickness: 2px;
+}
+.sl-markdown-content :is(h2, h3) {
+  letter-spacing: -0.01em;
+}
+.sl-markdown-content code:not(pre code) {
+  border-radius: 3px;
+  padding: 0.1em 0.35em;
+}
+.sl-markdown-content table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Pagination + harmonic pages ---------- */
+.pagination-links a {
+  border-radius: 4px;
+  box-shadow: none;
+  border-color: var(--cm-line-2);
+}
+.pagination-links a:hover {
+  border-color: var(--key);
+}
+.cm-harmonic {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--cm-line-2);
+}
+.cm-harmonic__head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.6rem;
+  font: 600 0.72rem/1 var(--cm-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sl-color-gray-3);
+}
+.cm-harmonic ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.cm-harmonic a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.45rem 0.75rem 0.45rem 0.45rem;
+  border: 1px solid var(--cm-line-2);
+  border-radius: 999px;
+  color: var(--sl-color-white);
+  text-decoration: none;
+  font-weight: 600;
+}
+.cm-harmonic a .cm-keychip {
+  border-radius: 999px;
+}
+.cm-harmonic a:hover {
+  border-color: var(--key);
+  background: var(--key-soft);
+}
+
+/* ---------- Splash: the guide on a wheel ---------- */
+.cm-hero {
+  display: grid;
+  gap: 2rem;
+  align-items: center;
+  padding-block: 1rem 2.5rem;
+}
+@media (min-width: 52rem) {
+  .cm-hero {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 26rem);
+    gap: 3rem;
+    padding-block: 2.5rem 3.5rem;
+  }
+}
+.cm-hero h1 {
+  margin: 0;
+  color: var(--sl-color-white);
+  font-size: clamp(2.1rem, 1.4rem + 3vw, 3.4rem);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+.cm-hero__tagline {
+  margin-top: 1rem;
+  font-size: 1.1rem;
+  color: var(--sl-color-gray-2);
+  max-width: 34rem;
+}
+.cm-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+.cm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 1.1rem;
+  border-radius: 4px;
+  font-weight: 700;
+  text-decoration: none;
+  line-height: 1.1;
+}
+.cm-btn--primary {
+  background: var(--key);
+  color: var(--cm-on-key);
+}
+.cm-btn--primary:hover {
+  filter: brightness(1.08);
+}
+.cm-btn--secondary,
+.cm-btn--minimal {
+  color: var(--sl-color-white);
+  border: 1px solid var(--cm-line-2);
+}
+.cm-btn--secondary:hover,
+.cm-btn--minimal:hover {
+  border-color: var(--sl-color-gray-3);
+}
+.cm-btn svg {
+  width: 1.1em;
+  height: 1.1em;
+}
+
+.cm-tracklist {
+  list-style: none;
+  margin: 2rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+  gap: 0.15rem 1rem;
+  border-top: 1px solid var(--cm-line);
+  padding-top: 0.75rem;
+}
+.cm-tracklist a {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.35rem;
+  border-radius: 3px;
+  color: var(--sl-color-gray-2);
+  text-decoration: none;
+  font-size: 0.92rem;
+}
+.cm-tracklist a:hover,
+.cm-tracklist a.is-lit {
+  background: var(--key-soft);
+  color: var(--sl-color-white);
+}
+
+.cm-hero__wheel {
+  max-width: 26rem;
+  width: 100%;
+  margin-inline: auto;
+}
+.cm-dial {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.cm-dial__slot path {
+  fill: var(--key);
+  stroke: var(--cm-bg);
+  stroke-width: 0.6;
+  transition: opacity 0.15s;
+}
+.cm-dial__slot text {
+  font: 700 7.5px var(--cm-mono);
+  fill: var(--cm-on-key);
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+.cm-dial__slot.is-empty path {
+  fill: transparent;
+  stroke: var(--cm-line-2);
+  stroke-width: 0.5;
+  stroke-dasharray: 1.5 1.5;
+}
+.cm-dial__slot.is-empty text {
+  fill: var(--sl-color-gray-4);
+  font-weight: 500;
+  font-size: 6px;
+}
+.cm-dial:has(a.cm-dial__slot:hover, a.cm-dial__slot:focus-visible, .is-lit) a.cm-dial__slot:not(:hover, :focus-visible, .is-lit) path {
+  opacity: 0.35;
+}
+.cm-dial__slot.is-current path {
+  stroke: var(--sl-color-white);
+  stroke-width: 1.2;
+}
+.cm-dial a:focus-visible {
+  outline: none;
+}
+.cm-dial a.cm-dial__slot:focus-visible path {
+  stroke: var(--sl-color-white);
+  stroke-width: 1.5;
+}
+.cm-dial__center circle {
+  fill: var(--cm-bg-2);
+  stroke: var(--cm-line-2);
+  stroke-width: 0.5;
+}
+.cm-dial__center text {
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-family: var(--cm-mono);
+}
+.cm-dial__ver {
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--sl-color-white);
+}
+.cm-dial__date {
+  font-size: 5.5px;
+  fill: var(--sl-color-gray-3);
+}
+.cm-dial__center:hover circle,
+.cm-dial__center:focus-visible circle {
+  stroke: var(--key);
+}
+
+/* splash content below the hero */
+[data-has-hero] .sl-markdown-content .card {
+  border-radius: 4px;
+  border-color: var(--cm-line-2);
+  box-shadow: none;
+}
+[data-has-hero] .sl-markdown-content .card .icon {
+  color: var(--key-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-dial__slot path {
+    transition: none;
+  }
+}

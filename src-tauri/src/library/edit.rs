@@ -118,7 +118,13 @@ pub fn apply_checked_edit(
             bpm,
             key,
         };
-        organizer::write_tags_to_location(track.location_path.as_deref(), &w)
+        let failed = organizer::write_tags_to_location(track.location_path.as_deref(), &w);
+        if !failed {
+            if let Some(loc) = track.location_path.as_deref() {
+                let _ = db.record_file_size_after_write(track_id, loc);
+            }
+        }
+        failed
     };
 
     // 整理 (フォルダ分け + iTunes 準拠リネーム) と DB location の追従。

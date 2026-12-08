@@ -180,6 +180,12 @@ Get Info の Key 上書きでは編集した曲だけ `get_analyses_for_tracks` 
   こちらは世代で解析ベクトルを無効化する。トリガによる `cache_generation` への書き込みは tracks /
   track_analysis の書き込みと同じトランザクションで起きるので、list_cache の挙動は変わらない。
   HTTP API の `bypass_list_cache` は解析キャッシュには効かない (デスクトップと LAN API で共用する)。
+- **`Database::library_version` (#297) を使わない理由**: DJ アシストの照合用索引などは list_cache の判定を
+  借りた `library_version` / `library_revalidate` + 寿命 (`LIBRARY_CACHE_TTL` = 60 秒) で覚えるが、解析ベクトルは
+  それに乗せない。library_version は一覧に関係するテーブルへのどの書き込み (レーティング・再生回数・
+  ファイルサイズの追従・プレイリスト) でも進むうえ、別プロセスの書き込みを見落としうるので寿命で上限を
+  切っている。解析ベクトルは読み直しが重く (全曲の JSON パース)、解析ワーカ・LAN API など別コネクションからの
+  書き込みにも確実に追従する必要があるので、解析結果に関わる値の変化だけで進む世代カウンタで判定する。
 
 ### 3.2 複数曲の操作は 1 回の呼び出し
 

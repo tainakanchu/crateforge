@@ -332,7 +332,7 @@ fn field_value(t: &Track, a: Option<&TrackAnalysis>, field: &str) -> FieldVal {
             .map(FieldVal::Num)
             .unwrap_or(FieldVal::None),
         // rating は星 (0-5) で扱う (DB は 0-100。70 → 3.5)。is / 大小比較は `rule_matches` が
-        // 検索構文 `rating:` と同じ区間方式で判定する (`rating_op`)。ここの値 (rating ÷ 20) は
+        // 検索構文 `rating:` と同じ規則で判定する (`rating_op`)。ここの値 (rating ÷ 20) は
         // contains などの文字列演算だけが使う。
         "rating" => t
             .rating
@@ -428,9 +428,10 @@ fn num_op(n: f64, r: &SmartRule) -> bool {
     }
 }
 
-/// rating の is / isNot / 大小比較。星の条件の意味は検索構文 `rating:` と同じ区間方式
-/// ([`crate::rating::rating_matches_stars`]): `is 3` は rating 60〜79、`is 0` は 0〜19、
-/// 比較は星を連続値とみなす。それ以外の演算子は `None` (呼び出し側が数値の一般則で判定)。
+/// rating の is / isNot / 大小比較。星の条件の意味は検索構文 `rating:` と共通
+/// ([`crate::rating::rating_matches_stars`]、#199): 整数 `is 3` は rating 60〜79、小数点付き
+/// `is 3.0` は 60 だけ・`is 3.5` は 70 だけ、`> 3` は 80 以上、`<= 3` は 79 以下、isNot は is の補集合。
+/// それ以外の演算子は `None` (呼び出し側が数値の一般則で判定)。
 fn rating_op(rating: i64, r: &SmartRule) -> Option<bool> {
     use crate::rating::{rating_matches_stars, StarCmp};
     let (cmp, negate) = match r.op {
@@ -442,11 +443,8 @@ fn rating_op(rating: i64, r: &SmartRule) -> Option<bool> {
         SmartOp::Lte => (StarCmp::Lte, false),
         _ => return None,
     };
-    let Ok(stars) = r.value.trim().parse::<f64>() else {
-        // 数値として読めない値は、ほかの数値フィールドと同じくどの曲にも一致しない。
-        return Some(false);
-    };
-    Some(rating_matches_stars(rating, cmp, stars) != negate)
+    // 数値として読めない値は、ほかの数値フィールドと同じくどの曲にも一致しない。
+    Some(rating_matches_stars(rating, cmp, &r.value).is_some_and(|m| m != negate))
 }
 
 fn rule_matches(t: &Track, a: Option<&TrackAnalysis>, r: &SmartRule, ctx: &EvalContext) -> bool {
@@ -564,6 +562,90 @@ pub fn for_each_rule_mut(c: &mut SmartCriteria, f: &mut dyn FnMut(&mut SmartRule
         }
     }
     walk(&mut c.rules, &mut c.groups, f);
+}
+
+/// #199 より前 (v0.21〜v0.24) に保存された rating 条件を、**以前と同じ一致結果** になる新しい書き方に
+/// 書き換える (DB マイグレーション `migrate_smart_rating_literals` が 1 回だけ呼ぶ)。変更があれば true。
+///
+/// 以前の規則: 比較 (> >= < <=) は星を連続値 (rating ÷ 20) とみなし、`is` / `isNot` は値が
+/// 0〜5 の 0.5 刻みなら区間 (整数 n は 20n〜20n+19、半星は 20v〜20v+9)、それ以外はちょうどその値。
+/// 新しい規則 ([`crate::rating::StarLiteral`]) との差は次の 3 つだけなので、そこだけ書き換える:
+/// - 整数の `>` / `<=` (`> 3` は 61 以上、`<= 3` は 60 以下だった) → `3.0` にする。
+/// - 小数点付きで整数の値の `is` / `isNot` (`is 3.0` は 60〜79 だった) → `3` にする。
+/// - 半星の `is` / `isNot` (`is 3.5` は 70〜79 だった) → `>= 3.5 かつ < 4`
+///   (isNot は `< 3.5 または >= 4 または 値なし`) にする。
+///
+/// `>=` / `<` と整数の `is` / `isNot`、格子に無い小数、数値でない値は意味が変わらないので触らない。
+pub fn migrate_legacy_rating_literals(c: &mut SmartCriteria) -> bool {
+    migrate_rating_node(c.match_all, &mut c.rules, &mut c.groups)
+}
+
+fn migrate_rating_node(
+    match_all: bool,
+    rules: &mut Vec<SmartRule>,
+    groups: &mut Vec<SmartGroup>,
+) -> bool {
+    use crate::rating::StarLiteral;
+    let mut changed = false;
+    for g in groups.iter_mut() {
+        changed |= migrate_rating_node(g.match_all, &mut g.rules, &mut g.groups);
+    }
+    let mut out = Vec::with_capacity(rules.len());
+    for mut r in std::mem::take(rules) {
+        if r.field != "rating" {
+            out.push(r);
+            continue;
+        }
+        match (r.op, StarLiteral::parse(&r.value)) {
+            (SmartOp::Gt | SmartOp::Lte, Some(StarLiteral::Whole(n))) => {
+                r.value = format!("{n}.0");
+                changed = true;
+                out.push(r);
+            }
+            (SmartOp::Is | SmartOp::IsNot, Some(StarLiteral::Exact(v)))
+                if (0.0..=5.0).contains(&v) && (v * 2.0).fract() == 0.0 =>
+            {
+                changed = true;
+                if v.fract() == 0.0 {
+                    r.value = format!("{}", v as i64);
+                    out.push(r);
+                    continue;
+                }
+                let lower = r.value.trim().to_string();
+                let upper = format!("{}", v.floor() as i64 + 1);
+                let rating = |op, value: String| SmartRule {
+                    field: "rating".into(),
+                    op,
+                    value,
+                };
+                let group = if r.op == SmartOp::Is {
+                    SmartGroup {
+                        match_all: true,
+                        rules: vec![rating(SmartOp::Gte, lower), rating(SmartOp::Lt, upper)],
+                        groups: Vec::new(),
+                    }
+                } else {
+                    SmartGroup {
+                        match_all: false,
+                        rules: vec![
+                            rating(SmartOp::Lt, lower),
+                            rating(SmartOp::Gte, upper),
+                            rating(SmartOp::NotExists, String::new()),
+                        ],
+                        groups: Vec::new(),
+                    }
+                };
+                if group.match_all == match_all {
+                    out.extend(group.rules);
+                } else {
+                    groups.push(group);
+                }
+            }
+            _ => out.push(r),
+        }
+    }
+    *rules = out;
+    changed
 }
 
 fn lower(v: &Option<String>) -> String {
@@ -770,10 +852,10 @@ mod tests {
         }
     }
 
-    /// rating の条件は検索構文 `rating:` と同じ区間方式 (R1)。
-    /// 整数星は半星を含む (is 3 = 60〜79)、半星は自分だけ (is 3.5 = 70〜79)、比較は連続値。
+    /// rating の条件は検索構文 `rating:` と同じ規則 (#199 案 A)。
+    /// 整数 n は n〜n.5 星 (is 3 = 60〜79)、小数点付きはその値だけ (is 3.0 = 60、is 3.5 = 70)。
     #[test]
-    fn rating_uses_search_syntax_intervals() {
+    fn rating_uses_search_syntax_semantics() {
         let crit = |op, v: &str| SmartCriteria {
             match_all: true,
             rules: vec![rule("rating", op, v)],
@@ -786,37 +868,271 @@ mod tests {
         let m = |rating: Option<i64>, op, v: &str| {
             matches_lvl(&track(1, "A", None, rating), None, &crit(op, v), FoldLevel::Standard)
         };
-        // 3.5 星 (70)。
-        assert!(m(Some(70), SmartOp::Is, "3.5"));
-        assert!(m(Some(70), SmartOp::Gte, "3.5"));
-        assert!(m(Some(70), SmartOp::Gt, "3"));
-        assert!(!m(Some(70), SmartOp::Gte, "4"));
-        // 仕様変更: 整数星の is は半星も含む (検索の rating:3 と同じ 60〜79)。
-        assert!(m(Some(70), SmartOp::Is, "3"));
-        assert!(!m(Some(70), SmartOp::IsNot, "3"));
-        assert!(m(Some(60), SmartOp::Is, "3"));
-        assert!(!m(Some(60), SmartOp::Is, "3.5"));
-        assert!(m(Some(60), SmartOp::Lt, "3.5"));
-        assert!(!m(Some(80), SmartOp::Is, "3"));
-        // is 0 = 0〜19。
-        assert!(m(Some(0), SmartOp::Is, "0"));
-        assert!(m(Some(10), SmartOp::Is, "0"));
-        assert!(!m(Some(20), SmartOp::Is, "0"));
-        // 仕様変更: 10 の倍数でない rating は最寄りの半星に丸めない。65 は 3 星の区間。
-        assert!(m(Some(65), SmartOp::Is, "3"));
-        assert!(!m(Some(65), SmartOp::Is, "3.5"));
-        assert!(!m(Some(65), SmartOp::Gte, "3.5"));
-        // 格子に無い境界値 (iTunes の「> 49」= 2.45 星) は rating ÷ 20 と比べる。
-        assert!(!m(Some(45), SmartOp::Gt, "2.45"));
-        assert!(m(Some(50), SmartOp::Gt, "2.45"));
+        use SmartOp::*;
+        // 3 星 (60)・3.5 星 (70)・4 星 (80) の曲に対する各条件。
+        let table: &[(SmartOp, &str, [bool; 3])] = &[
+            (Is, "3", [true, true, false]),
+            (IsNot, "3", [false, false, true]),
+            (Is, "3.0", [true, false, false]),
+            (IsNot, "3.0", [false, true, true]),
+            (Is, "3.5", [false, true, false]),
+            (IsNot, "3.5", [true, false, true]),
+            (Is, "4", [false, false, true]),
+            (Gte, "3", [true, true, true]),
+            (Gt, "3", [false, false, true]),
+            (Lt, "3", [false, false, false]),
+            (Lte, "3", [true, true, false]),
+            (Gt, "3.0", [false, true, true]),
+            (Lte, "3.0", [true, false, false]),
+            (Gte, "3.5", [false, true, true]),
+            (Gt, "3.5", [false, false, true]),
+            (Lt, "3.5", [true, false, false]),
+            (Lte, "3.5", [true, true, false]),
+            (Lt, "4", [true, true, false]),
+            (Gte, "4", [false, false, true]),
+        ];
+        for (op, v, expected) in table {
+            for (rating, want) in [60, 70, 80].into_iter().zip(*expected) {
+                assert_eq!(m(Some(rating), *op, v), want, "rating {rating} {op:?} {v}");
+            }
+        }
+        // is 0 = 0〜19、is 0.0 = 0 だけ。
+        assert!(m(Some(0), Is, "0"));
+        assert!(m(Some(10), Is, "0"));
+        assert!(!m(Some(20), Is, "0"));
+        assert!(!m(Some(10), Is, "0.0"));
+        // 10 の倍数でない rating: 65 は 3 の区間に入り、3.0 / 3.5 には一致しない。
+        assert!(m(Some(65), Is, "3"));
+        assert!(!m(Some(65), Is, "3.5"));
+        assert!(!m(Some(65), Gte, "3.5"));
+        // 格子に無い小数 (iTunes の「> 49」= 2.45 星) は rating ÷ 20 と比べる。
+        assert!(!m(Some(45), Gt, "2.45"));
+        assert!(m(Some(50), Gt, "2.45"));
         // rating が無い曲の扱いは変えていない: 否定の演算だけが一致する。
-        assert!(!m(None, SmartOp::Is, "0"));
-        assert!(!m(None, SmartOp::Lt, "3"));
-        assert!(m(None, SmartOp::IsNot, "3"));
-        // 数値として読めない値はどの曲にも一致しない。
-        assert!(!m(Some(60), SmartOp::Is, "three"));
+        assert!(!m(None, Is, "0"));
+        assert!(!m(None, Lt, "3"));
+        assert!(m(None, IsNot, "3"));
+        // 数値として読めない値はどの曲にも一致しない (isNot も)。
+        assert!(!m(Some(60), Is, "three"));
+        assert!(!m(Some(60), IsNot, "three"));
         // 文字列演算は rating ÷ 20 の文字列に対して行う。
-        assert!(m(Some(70), SmartOp::Contains, "3.5"));
+        assert!(m(Some(70), Contains, "3.5"));
+    }
+
+    /// #199 より前 (v0.21〜v0.24) の rating 判定の凍結コピー。マイグレーションの検証だけに使う。
+    fn legacy_rating_rule(rating: Option<i64>, r: &SmartRule) -> bool {
+        let Some(rating) = rating else {
+            return matches!(r.op, SmartOp::IsNot | SmartOp::NotExists);
+        };
+        let (eq, gt, gte, lt, lte, negate) = match r.op {
+            SmartOp::Exists => return true,
+            SmartOp::NotExists => return false,
+            SmartOp::Is => (true, false, false, false, false, false),
+            SmartOp::IsNot => (true, false, false, false, false, true),
+            SmartOp::Gt => (false, true, false, false, false, false),
+            SmartOp::Gte => (false, false, true, false, false, false),
+            SmartOp::Lt => (false, false, false, true, false, false),
+            SmartOp::Lte => (false, false, false, false, true, false),
+            _ => unreachable!("rating only"),
+        };
+        let Ok(stars) = r.value.trim().parse::<f64>() else {
+            return false;
+        };
+        let rating = rating.clamp(0, 100);
+        let on_grid = {
+            let d = stars * 2.0;
+            ((0.0..=10.0).contains(&d) && (d - d.round()).abs() <= 1e-9)
+                .then(|| d.round() as i64 * 10)
+        };
+        let actual = rating as f64 / 20.0;
+        let m = if eq {
+            match on_grid {
+                Some(lo) => {
+                    let hi = if lo % 20 == 0 { lo + 19 } else { lo + 9 };
+                    (lo..=hi.min(100)).contains(&rating)
+                }
+                None => (actual - stars).abs() < 1e-9,
+            }
+        } else if gt {
+            actual > stars
+        } else if gte {
+            actual >= stars
+        } else if lt {
+            actual < stars
+        } else {
+            debug_assert!(lte);
+            actual <= stars
+        };
+        m != negate
+    }
+
+    fn legacy_node(
+        rating: Option<i64>,
+        all: bool,
+        rules: &[SmartRule],
+        groups: &[SmartGroup],
+    ) -> bool {
+        let mut it = rules.iter().map(|r| legacy_rating_rule(rating, r)).chain(
+            groups
+                .iter()
+                .map(|g| legacy_node(rating, g.match_all, &g.rules, &g.groups)),
+        );
+        if all {
+            it.all(|b| b)
+        } else {
+            it.any(|b| b)
+        }
+    }
+
+    fn crit_of(match_all: bool, rules: Vec<SmartRule>, groups: Vec<SmartGroup>) -> SmartCriteria {
+        SmartCriteria {
+            match_all,
+            rules,
+            groups,
+            limit: None,
+            sort_by: None,
+            sort_desc: false,
+            then_by: Vec::new(),
+        }
+    }
+
+    /// 以前の変換器・ユーザー入力が保存していた形。マイグレーション後の新しい判定が、以前の判定と
+    /// rating 0〜100 (と範囲外・値なし) のすべてで同じになる。
+    #[test]
+    fn legacy_rating_migration_keeps_membership() {
+        use SmartOp::*;
+        let rr = |op, v: &str| rule("rating", op, v);
+        let g = |all, rules| SmartGroup {
+            match_all: all,
+            rules,
+            groups: vec![],
+        };
+        let shapes: Vec<SmartCriteria> = vec![
+            // YAML equals: 60 の旧展開 / その否定。
+            crit_of(true, vec![rr(Gte, "3"), rr(Lte, "3")], vec![]),
+            crit_of(
+                false,
+                vec![rr(Lt, "3"), rr(Gt, "3"), rr(NotExists, "")],
+                vec![],
+            ),
+            // 単独の > 3 / <= 3 (iTunes の「> 3 星」、YAML の gt / lte、ユーザー入力)。
+            crit_of(true, vec![rr(Gt, "3")], vec![]),
+            crit_of(true, vec![rr(Lte, "3")], vec![]),
+            crit_of(true, vec![rr(Gt, " 0 ")], vec![]),
+            crit_of(true, vec![rr(Lte, "5")], vec![]),
+            // iTunes の範囲 60..80 とその否定。
+            crit_of(true, vec![rr(Gte, "3"), rr(Lte, "4")], vec![]),
+            crit_of(false, vec![rr(Lt, "3"), rr(Gt, "4")], vec![]),
+            // ユーザー入力の is / isNot (整数・小数点付き・半星)。
+            crit_of(true, vec![rr(Is, "3")], vec![]),
+            crit_of(true, vec![rr(IsNot, "3")], vec![]),
+            crit_of(true, vec![rr(Is, "3.0")], vec![]),
+            crit_of(true, vec![rr(IsNot, "0.0")], vec![]),
+            crit_of(true, vec![rr(Is, "3.5")], vec![]),
+            crit_of(true, vec![rr(IsNot, "3.5")], vec![]),
+            crit_of(false, vec![rr(Is, "4.5"), rr(Is, "0.5")], vec![]),
+            crit_of(false, vec![rr(IsNot, "4.5")], vec![]),
+            // 格子に無い値・読めない値・ほかの比較 (変わらない)。
+            crit_of(
+                true,
+                vec![rr(Gt, "2.45"), rr(Gte, "3.5"), rr(Lt, "4")],
+                vec![],
+            ),
+            crit_of(true, vec![rr(Is, "3.25")], vec![]),
+            crit_of(true, vec![rr(Is, "three")], vec![]),
+            crit_of(true, vec![rr(Exists, "")], vec![]),
+            // 入れ子。
+            crit_of(
+                false,
+                vec![rr(Is, "3.5")],
+                vec![
+                    g(true, vec![rr(Gt, "1"), rr(Lte, "2")]),
+                    g(false, vec![rr(IsNot, "4.5"), rr(Is, "5.0")]),
+                ],
+            ),
+        ];
+        let ratings: Vec<Option<i64>> = std::iter::once(None).chain((-5..=105).map(Some)).collect();
+        for original in shapes {
+            let mut migrated = original.clone();
+            migrate_legacy_rating_literals(&mut migrated);
+            for &rating in &ratings {
+                let before = legacy_node(
+                    rating,
+                    original.match_all,
+                    &original.rules,
+                    &original.groups,
+                );
+                let after = matches_lvl(
+                    &track(1, "A", None, rating),
+                    None,
+                    &migrated,
+                    FoldLevel::Standard,
+                );
+                assert_eq!(
+                    after, before,
+                    "rating {rating:?}: {original:?} -> {migrated:?}"
+                );
+            }
+            // 2 回目は何も変えない。
+            let mut again = migrated.clone();
+            assert!(!migrate_legacy_rating_literals(&mut again));
+            assert_eq!(again, migrated);
+        }
+    }
+
+    /// 書き換える形と書き換えない形。
+    #[test]
+    fn legacy_rating_migration_rewrites() {
+        use SmartOp::*;
+        let rr = |op, v: &str| rule("rating", op, v);
+        let mut c = crit_of(
+            true,
+            vec![
+                rr(Gt, "3"),
+                rr(Lte, "4"),
+                rr(Gte, "3"),
+                rr(Lt, "4"),
+                rr(Is, "3"),
+                rr(Is, "3.0"),
+                rr(Is, "3.5"),
+                rule("bpm", Gt, "3"),
+            ],
+            vec![],
+        );
+        assert!(migrate_legacy_rating_literals(&mut c));
+        assert_eq!(
+            c.rules,
+            vec![
+                rr(Gt, "3.0"),
+                rr(Lte, "4.0"),
+                rr(Gte, "3"),
+                rr(Lt, "4"),
+                rr(Is, "3"),
+                rr(Is, "3"),
+                rr(Gte, "3.5"),
+                rr(Lt, "4"),
+                rule("bpm", Gt, "3"),
+            ]
+        );
+        // isNot 3.5 は ANY に。親が ALL なら子グループになる。
+        let mut c = crit_of(true, vec![rr(IsNot, "3.5")], vec![]);
+        assert!(migrate_legacy_rating_literals(&mut c));
+        assert!(c.rules.is_empty());
+        assert_eq!(
+            c.groups,
+            vec![SmartGroup {
+                match_all: false,
+                rules: vec![rr(Lt, "3.5"), rr(Gte, "4"), rr(NotExists, "")],
+                groups: vec![],
+            }]
+        );
+        // 新しい形 (小数点付きの比較・整数の is) は触らない。
+        let mut c = crit_of(
+            true,
+            vec![rr(Gt, "3.0"), rr(Is, "4"), rr(Gte, "2.45")],
+            vec![],
+        );
+        assert!(!migrate_legacy_rating_literals(&mut c));
     }
 
     #[test]

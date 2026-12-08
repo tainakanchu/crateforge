@@ -1,0 +1,32 @@
+---
+// Previous / next as usual, plus the pages on keys that mix with this one
+// (±1 on the same ring, or the relative key on the other ring).
+import Default from "@astrojs/starlight/components/Pagination.astro";
+import { currentLink, harmonicLinks, t } from "../lib/camelot";
+const route = Astro.locals.starlightRoute;
+const cur = currentLink(route.sidebar as any);
+const links = harmonicLinks(route.sidebar as any);
+const s = t(route.lang);
+---
+
+<Default />
+{
+  cur && links.length > 0 && (
+    <nav class="cm-harmonic print:hidden" aria-label={s.harmonic}>
+      <p class="cm-harmonic__head" aria-hidden="true">
+        <span class="cm-keychip" data-key={cur.code}>{cur.code}</span>
+        <span>{s.harmonic}</span>
+      </p>
+      <ul>
+        {links.map((l) => (
+          <li>
+            <a href={l.href} data-key={l.code}>
+              <span class="cm-keychip" translate="no">{l.code}</span>
+              <span>{l.label}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
