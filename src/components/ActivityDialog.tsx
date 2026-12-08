@@ -20,6 +20,7 @@ import {
   formatItemCount,
   listNewestActivity,
   markActivityUndone,
+  mergeReloadedActivity,
   moreChangesLabel,
   staleActivityIds,
   nextBeforeId,
@@ -71,16 +72,19 @@ export function ActivityDialog() {
     const seq = ++reloadSeq.current;
     try {
       // 1 回 200 件までなので、200 件を超えて読んでいたら続けて読む (表示中の件数を減らさない)。
-      const { list, hasMore: more } = await listNewestActivity(
-        countRef.current,
-        activityApi.listActivity,
-      );
+      const fresh = await listNewestActivity(countRef.current, activityApi.listActivity);
       if (seq !== reloadSeq.current) return;
+      // 読み直しの間に「さらに表示」で足した行は残す (読み始めた時点の件数で上書きしない)。
+      const { list, hasMore: more } = mergeReloadedActivity(
+        fresh.list,
+        fresh.hasMore,
+        itemsRef.current,
+      );
       // 記録が変わった行 (合流で変更が増えた・取り消し済みになった) だけ詳細を取り直す。
       // 変わっていない行の詳細は残す (展開中の行を「読み込み中…」でちらつかせない)。
       const stale = staleActivityIds(itemsRef.current, list);
       setItems(list);
-      setHasMore(more);
+      if (more !== undefined) setHasMore(more);
       setLoadError(null);
       setNow(Date.now());
       if (stale.size > 0) {

@@ -346,6 +346,22 @@ export function staleActivityIds(
 }
 
 /**
+ * 読み直した一覧 `fresh` に、読み直しの間に「さらに表示」で足した古い行 (`current` のうち `fresh` の
+ * 最後より古いもの) を残す。足した行があれば `hasMore` は undefined (「さらに表示」の状態はそのまま)。
+ */
+export function mergeReloadedActivity(
+  fresh: readonly ActivitySummary[],
+  freshHasMore: boolean,
+  current: readonly ActivitySummary[],
+): { list: ActivitySummary[]; hasMore: boolean | undefined } {
+  const last = nextBeforeId(fresh);
+  if (!freshHasMore || last === undefined) return { list: [...fresh], hasMore: freshHasMore };
+  const tail = current.filter((a) => a.id < last);
+  if (tail.length === 0) return { list: [...fresh], hasMore: freshHasMore };
+  return { list: appendActivityPage(fresh, tail), hasMore: undefined };
+}
+
+/**
  * 一覧の記録 `id` を取り消したあとの一覧: 元の行は取り消し済みにしてその場に残し
  * (展開状態を保つ)、取り消しの記録を先頭に足す (読み直しで来る形と同じ)。
  */
