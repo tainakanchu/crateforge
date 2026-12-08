@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **USB 書き出しで使う rbx-cli を 0.3.0 に更新**: ダウンロードして使う rbx-cli を 0.2.0 から 0.3.0 に上げた。プロトコルは 2 のままで変更は追加のみのため、書き出しの動作は変わらない。0.3.0 の Windows ARM64 ビルドのチェックサムも固定した。
+
+### English
+
+#### Desktop
+- **rbx-cli used for USB export updated to 0.3.0**: the downloaded rbx-cli is now 0.3.0 (was 0.2.0). The protocol stays at 2 and all changes are additive, so export behavior is unchanged. The checksum for the 0.3.0 Windows ARM64 build is also pinned.
+
 ## [v0.24.0] - 2026-12-07
 
 ### 日本語
