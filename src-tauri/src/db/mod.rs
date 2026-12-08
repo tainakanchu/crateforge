@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod backup;
 pub mod duplicates;
+pub mod generation;
 pub(crate) mod list_cache;
 pub mod playback;
 pub mod playlists;
@@ -10,6 +11,8 @@ pub mod stats;
 pub mod sync;
 pub mod tags;
 pub mod tracks;
+#[cfg(test)]
+mod analysis_cache_tests;
 #[cfg(test)]
 mod windowed_list_tests;
 
@@ -44,6 +47,9 @@ pub fn forget_migrated(app_dir: &Path) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&key);
+    // DB ファイルが差し替わったので、世代カウンタに基づくキャッシュ (解析ベクトル) をすべて無効にする。
+    // 復元後の DB の世代値・uid が差し替え前と一致しうるため (`generation` のモジュール doc)。
+    generation::bump_epoch();
 }
 
 pub struct Database {
@@ -53,6 +59,9 @@ pub struct Database {
     /// 一覧の ID 列キャッシュ ([`list_cache`])。ファイルの DB はパスごとに共有 (どのコネクションからも
     /// 同じ)、テスト用のインメモリ DB は個体ごとに別。
     lists: list_cache::Handle,
+    /// パース済みの解析ベクトルのキャッシュ ([`analysis::AnalysisCache`])。ファイルの DB はパスごとに
+    /// 共有 (どのコネクションからも同じ)、テスト用のインメモリ DB は個体ごとに別。
+    analysis_cache: analysis::AnalysisCache,
 }
 
 impl Database {
@@ -76,6 +85,7 @@ impl Database {
         let mut db = Database {
             conn,
             lists: list_cache::Handle::new(&path_str, Some(&db_path)),
+            analysis_cache: analysis::analysis_cache_for(Some(&path_str)),
             path: path_str,
         };
         db.lists.watch(&mut db.conn)?;
@@ -206,6 +216,7 @@ impl Database {
             conn,
             path: ":memory:".to_string(),
             lists: list_cache::Handle::new(&format!(":memory:{n}"), None),
+            analysis_cache: analysis::analysis_cache_for(None),
         };
         db.lists.watch(&mut db.conn)?;
         register_functions(&db.conn)?;
@@ -255,6 +266,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     migrate_tech_meta(conn)?;
     // 再生キュー / 再生状態の永続化 (#159)。
     playback::migrate_playback_tables(conn)?;
+    // キャッシュ無効化用の世代カウンタとトリガ (#213)。テーブルを作り直すマイグレーション
+    // (migrate_track_analysis など) でトリガが消えるので、それらの後 = 最後に張る。
+    generation::install(conn)?;
     Ok(())
 }
 

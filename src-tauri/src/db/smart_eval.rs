@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::Result;
 
 use super::Database;
-use crate::models::{SmartCriteria, Track, TrackAnalysis};
+use crate::models::{SmartCriteria, Track};
 use crate::smart::{self, EvalContext};
 use crate::text_fold::FoldLevel;
 
@@ -28,7 +28,7 @@ struct PlaylistRow {
 /// 評価パスで共有する全曲 + 解析結果。スマート評価が必要になった時点で一度だけ読む。
 struct Library {
     tracks: Vec<Track>,
-    analysis: HashMap<i64, TrackAnalysis>,
+    analysis: smart::AnalysisMap,
 }
 
 /// 解決済みメンバー。順序付きの列と、参照判定用の集合を両方持つ。
@@ -170,12 +170,9 @@ impl PlaylistResolver<'_> {
     fn ensure_library(&mut self) -> Result<()> {
         if self.library.is_none() {
             let tracks = self.db.get_all_tracks()?;
-            let analysis = self
-                .db
-                .get_all_analysis()?
-                .into_iter()
-                .map(|a| (a.track_id, a))
-                .collect();
+            // 解析はキャッシュ版を複製せずに引く (SQL の読み直しとベクトルの JSON パースを省く。
+            // 行順が同じなので、同じ track_id の行が複数あっても後勝ちは従来どおり。#296)。
+            let analysis = smart::AnalysisMap::from_rows(self.db.get_all_analysis_cached()?);
             self.library = Some(Library {
                 tracks,
                 analysis,

@@ -288,8 +288,31 @@ pub fn effective_bpm(t: &Track, a: Option<&TrackAnalysis>) -> Option<f64> {
         .or_else(|| a.and_then(|x| x.bpm))
 }
 
-/// track_id → 解析結果。並び替えで実効 BPM を引くのに使う。
-pub type AnalysisMap = HashMap<i64, TrackAnalysis>;
+/// track_id → 解析結果。スマートプレイリストの評価 (解析値の条件) と、並び替えで実効 BPM を引くのに使う。
+///
+/// 解析キャッシュ ([`crate::db::Database::get_all_analysis_cached`]) の行を `Arc` のまま握り、
+/// track_id → 行の位置だけを持つ (全行を複製しない。#296)。同じ track_id の行が複数あれば
+/// 後の行が勝つ (以前の `HashMap<i64, TrackAnalysis>` を `collect` していたのと同じ)。
+#[derive(Default)]
+pub struct AnalysisMap {
+    rows: std::sync::Arc<Vec<TrackAnalysis>>,
+    index: HashMap<i64, usize>,
+}
+
+impl AnalysisMap {
+    pub fn from_rows(rows: std::sync::Arc<Vec<TrackAnalysis>>) -> Self {
+        let index = rows
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.track_id, i))
+            .collect();
+        AnalysisMap { rows, index }
+    }
+
+    pub fn get(&self, track_id: &i64) -> Option<&TrackAnalysis> {
+        self.index.get(track_id).map(|&i| &self.rows[i])
+    }
+}
 
 /// 条件で使えるフィールド (フロントの選択肢と一致させる)。
 fn field_value(t: &Track, a: Option<&TrackAnalysis>, field: &str) -> FieldVal {
@@ -977,9 +1000,7 @@ mod tests {
         let exists = crit(true, vec![rule("bpm", SmartOp::Exists, "")], vec![]);
         assert!(matches_lvl(&untagged, Some(&a2), &exists, FoldLevel::Standard));
 
-        let mut an = AnalysisMap::new();
-        an.insert(1, a1);
-        an.insert(2, a2);
+        let an = AnalysisMap::from_rows(std::sync::Arc::new(vec![a1, a2]));
         let mut v = vec![
             tagged.clone(),
             untagged.clone(),

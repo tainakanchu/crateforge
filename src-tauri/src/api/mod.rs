@@ -1587,6 +1587,122 @@ mod tests {
         assert_eq!(body.as_array().unwrap().len(), 0);
     }
 
+    // ===== 追加: similar の結果が導入前の手順・Tauri 側 (similar_hits) と一致する (#213) =====
+    #[tokio::test]
+    async fn case09c_similar_matches_reference_and_tauri() {
+        use crate::analyzer::similarity::{rank_similar, SimilarOpts};
+        let (dir, app) = setup();
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            // 未解析だった 3〜5 も解析 (同距離のタイ・BPM / energy / Key の違い・Key 上書きを含む)。
+            insert_analysis(&db, 3, 130.0, "9A", 0.2, "[0.1, 0.0]");
+            insert_analysis(&db, 4, 90.0, "3B", 0.9, "[0.05, 0.05]");
+            insert_analysis(&db, 5, 127.0, "8B", 0.65, "[0.3, 0.1]");
+            db.conn
+                .execute_batch(
+                    "UPDATE tracks SET key_camelot_user = '2A' WHERE track_id = 5;
+                     UPDATE tracks SET bpm = 125 WHERE track_id = 3;
+                     INSERT INTO track_analysis (persistent_id, track_id, version, analyzed_at,
+                        bpm, key_camelot, energy, vector)
+                     VALUES ('ORPHAN', NULL, 2, 't', 128, '8A', 0.7, '[0.0, 0.01]'),
+                            ('GONE', 77, 2, 't', 128, '8A', 0.7, '[0.0, 0.02]');",
+                )
+                .unwrap();
+        }
+        let reference = |db: &crate::db::Database, tid: i64, opts: &SimilarOpts, limit: usize| {
+            let base = match db.get_analysis(tid).unwrap() {
+                Some(b) if !b.vector.is_empty() => b,
+                _ => return Vec::new(),
+            };
+            let all = db.get_all_analysis().unwrap();
+            let mut out = Vec::new();
+            for (t, d) in rank_similar(&base, &all, opts, limit) {
+                if let Ok(Some(track)) = db.get_track_by_track_id(t) {
+                    out.push((track.track_id, d));
+                }
+            }
+            out
+        };
+        let queries: [(&str, SimilarOpts, usize); 6] = [
+            ("", SimilarOpts::default(), 25),
+            ("?limit=2", SimilarOpts::default(), 2),
+            (
+                "?keyCompatible=true",
+                SimilarOpts { key_compatible: true, ..Default::default() },
+                25,
+            ),
+            (
+                "?bpmTol=0.05&limit=10",
+                SimilarOpts { bpm_tol: Some(0.05), ..Default::default() },
+                10,
+            ),
+            (
+                "?energyTol=0.1",
+                SimilarOpts { energy_tol: Some(0.1), ..Default::default() },
+                25,
+            ),
+            (
+                "?keyCompatible=1&bpmTol=0.1&energyTol=0.3&limit=3",
+                SimilarOpts { bpm_tol: Some(0.1), key_compatible: true, energy_tol: Some(0.3) },
+                3,
+            ),
+        ];
+        for tid in [1, 2, 3, 4, 5, 77, 999] {
+            for (q, opts, limit) in &queries {
+                let db = crate::db::Database::open(dir.path()).unwrap();
+                let want = reference(&db, tid, opts, *limit);
+                // HTTP の JSON を経由した距離と比べるので、参照側も同じ直列化 → 解析を通す
+                // (serde_json の f64 の読み込みは最下位桁がずれうる)。
+                let via_json = |v: &[(i64, f64)]| -> Vec<(i64, f64)> {
+                    v.iter()
+                        .map(|(t, d)| {
+                            (*t, serde_json::from_str(&serde_json::to_string(d).unwrap()).unwrap())
+                        })
+                        .collect()
+                };
+                let tauri: Vec<(i64, f64)> =
+                    crate::library::similar::similar_hits(&db, tid, opts, *limit)
+                        .unwrap()
+                        .iter()
+                        .map(|h| (h.track.track_id, h.distance))
+                        .collect();
+                assert_eq!(tauri, want, "tauri tid={tid} q={q}");
+                // API 経由で 2 回 (2 回目はキャッシュから) 呼んでも同じ。
+                for round in 0..2 {
+                    let (status, body) =
+                        req(app.clone(), "GET", &format!("/api/tracks/{tid}/similar{q}"), None)
+                            .await;
+                    assert_eq!(status, StatusCode::OK);
+                    let got: Vec<(i64, f64)> = body
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|h| {
+                            (
+                                h["track"]["trackId"].as_i64().unwrap(),
+                                h["distance"].as_f64().unwrap(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(got, via_json(&want), "api tid={tid} q={q} round={round}");
+                }
+            }
+        }
+        // 解析を更新すると API の結果も変わる (キャッシュが古いまま残らない)。
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            db.conn
+                .execute(
+                    "UPDATE track_analysis SET vector = '[0.0, 0.0]' WHERE track_id = 5",
+                    [],
+                )
+                .unwrap();
+        }
+        let (_, body) = req(app, "GET", "/api/tracks/1/similar?limit=1", None).await;
+        assert_eq!(body[0]["track"]["trackId"], 5);
+        assert_eq!(body[0]["distance"].as_f64().unwrap(), 0.0);
+    }
+
     // ===== D3: プレイリスト曲 / similar も実効 BPM。ただし同期の取り寄せにはタグ値のまま =====
     #[tokio::test]
     async fn case_playlist_tracks_effective_bpm_is_sync_safe() {
@@ -1951,6 +2067,75 @@ mod tests {
 
         let (_, unanalyzed) = req(app, "GET", "/api/tracks?analyzed=false", None).await;
         assert_eq!(unanalyzed.as_array().unwrap().len(), 3);
+    }
+
+    /// `?analyzed=` の判定は「track_id の付いた解析行があるか」のまま (version・ベクトルの空は見ない)。
+    /// 解析キャッシュ経由になっても、解析の追加・削除がすぐ反映される (#296)。
+    #[tokio::test]
+    async fn case_tracks_analyzed_filter_edge_cases_and_updates() {
+        let (dir, app) = setup();
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            db.conn
+                .execute_batch(
+                    // 3: ベクトル空・旧バージョンでも解析済み扱い。孤児 (track_id NULL) は数えない。
+                    "INSERT INTO track_analysis (persistent_id, track_id, version, analyzed_at, vector)
+                     SELECT persistent_id, 3, 1, 't', '[]' FROM tracks WHERE track_id = 3;
+                     INSERT INTO track_analysis (persistent_id, track_id, version, analyzed_at, vector)
+                     VALUES ('ORPHAN', NULL, 2, 't', '[0.1]');",
+                )
+                .unwrap();
+        }
+        let ids = |v: &Value| {
+            let mut ids: Vec<i64> = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["trackId"].as_i64().unwrap())
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        // 参照: 以前と同じ定義を SQL で直接。
+        let reference = |analyzed: bool| {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            let mut stmt = db
+                .conn
+                .prepare(
+                    "SELECT track_id FROM tracks WHERE (track_id IN
+                       (SELECT track_id FROM track_analysis WHERE track_id IS NOT NULL)) = ?1
+                     ORDER BY track_id",
+                )
+                .unwrap();
+            stmt.query_map([analyzed], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<Result<Vec<i64>, _>>()
+                .unwrap()
+        };
+        for round in 0..2 {
+            let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true", None).await;
+            assert_eq!(ids(&t), vec![1, 2, 3], "round={round}");
+            assert_eq!(ids(&t), reference(true));
+            let (_, f) = req(app.clone(), "GET", "/api/tracks?analyzed=false", None).await;
+            assert_eq!(ids(&f), vec![4, 5], "round={round}");
+            assert_eq!(ids(&f), reference(false));
+        }
+        // 他の絞り込みとの組み合わせ。
+        let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true&ratingMin=80", None).await;
+        assert_eq!(ids(&t), vec![1, 2]);
+        // 解析の追加 / 削除がすぐ反映される。
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            insert_analysis(&db, 4, 120.0, "8A", 0.5, "[0.3, 0.3]");
+            db.conn
+                .execute("DELETE FROM track_analysis WHERE track_id = 1", [])
+                .unwrap();
+        }
+        let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true", None).await;
+        assert_eq!(ids(&t), vec![2, 3, 4]);
+        assert_eq!(ids(&t), reference(true));
+        let (_, f) = req(app, "GET", "/api/tracks?analyzed=false", None).await;
+        assert_eq!(ids(&f), vec![1, 5]);
     }
 
     // ===== ケース 10: stats =====

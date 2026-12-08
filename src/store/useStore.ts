@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { patchAnalysisMap } from "../lib/analysisMap";
 import { LOCAL_CAST_STATUS, type CastDevice, type CastStatus } from "../api/cast";
 import type { SnapshotSyncMode } from "../api/library";
 import { persist, createJSONStorage } from "zustand/middleware";
@@ -15,7 +16,7 @@ import type {
   SortField,
   SortOrder,
   RepeatMode,
-  TrackAnalysis,
+  AnalysisSummary,
   EncodeFormat,
   OriginalAction,
   RipStage,
@@ -292,7 +293,7 @@ interface AppState extends PersistedSettings {
   crateSections: CrateSection[];
 
   // 音声解析 (BPM/key/energy) のキャッシュと進捗 — セッション内のみ、永続化しない
-  analysisByTrack: Map<number, TrackAnalysis>;
+  analysisByTrack: Map<number, AnalysisSummary>;
   analysisActive: { done: number; total: number } | null;
   // Similar タブの基準トラック。null なら再生中の曲を基準にする。
   similarBaseTrackId: number | null;
@@ -408,7 +409,9 @@ interface AppState extends PersistedSettings {
   setLastSyncDestRoot: (dir: string | null) => void;
 
   // Analysis
-  setAnalyses: (list: TrackAnalysis[]) => void;
+  setAnalyses: (list: AnalysisSummary[]) => void;
+  /** `trackIds` の曲だけ解析結果を差し替える (`fresh` に無い曲はマップから外す)。#294 */
+  patchAnalyses: (trackIds: number[], fresh: AnalysisSummary[]) => void;
   setAnalysisActive: (v: { done: number; total: number } | null) => void;
   // USB export
   setUsbExportSettings: (patch: Partial<UsbExportSettings>) => void;
@@ -1031,6 +1034,10 @@ export const useStore = create<AppState>()(
 
       setAnalyses: (list) =>
         set({ analysisByTrack: new Map(list.map((a) => [a.trackId, a])) }),
+      patchAnalyses: (trackIds, fresh) =>
+        set((state) => ({
+          analysisByTrack: patchAnalysisMap(state.analysisByTrack, trackIds, fresh),
+        })),
       setAnalysisActive: (v) => set({ analysisActive: v }),
       setRipStatus: (s) => set({ ripStatus: s }),
       appendRipLog: (line) =>

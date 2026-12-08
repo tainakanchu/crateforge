@@ -351,7 +351,8 @@ pub fn suggest(
     opts: &SuggestOpts,
 ) -> rusqlite::Result<SuggestResult> {
     let base_track = db.get_track_by_track_id(base_id)?;
-    let all = db.get_all_analysis()?;
+    // 母集合はキャッシュ版 (内容・行順は毎回読み直すのと同じ。類似曲検索と共用)。
+    let all = db.get_all_analysis_cached()?;
     let by_id: HashMap<i64, &TrackAnalysis> = all.iter().map(|a| (a.track_id, a)).collect();
     let base_an = by_id.get(&base_id).copied();
     let base = base_track.as_ref().map(|t| TrackBrief::new(t, base_an));
@@ -553,5 +554,44 @@ mod tests {
             .unwrap();
         let r = suggest(&db, 9, &HashSet::new(), &w, &opts).unwrap();
         assert!(r.base_unanalyzed && r.items.is_empty());
+    }
+
+    /// 母集合は解析キャッシュから取るが、解析の追加・更新・Key 上書き・削除はすぐ反映される。
+    #[test]
+    fn suggest_follows_analysis_updates_through_cache() {
+        let db = Database::open_memory().unwrap();
+        seed(&db, 1, "[0.0, 0.0]", 120.0, "8A");
+        seed(&db, 2, "[0.1, 0.0]", 121.0, "8A");
+        seed(&db, 3, "[0.5, 0.5]", 140.0, "3B");
+        let w = SuggestWeights::default();
+        let opts = SuggestOpts::default();
+        let ids = |db: &Database, o: &SuggestOpts| {
+            suggest(db, 1, &HashSet::new(), &w, o)
+                .unwrap()
+                .items
+                .iter()
+                .map(|s| s.track.track_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&db, &opts), vec![2, 3]);
+        assert_eq!(ids(&db, &opts), vec![2, 3], "2 回目 (キャッシュ) も同じ");
+        // 新しく解析された曲 (最も近い) が先頭に出る。
+        seed(&db, 4, "[0.01, 0.0]", 120.0, "8A");
+        assert_eq!(ids(&db, &opts), vec![4, 2, 3]);
+        // 再解析でベクトルが遠くなると順位が下がる。
+        db.conn
+            .execute("UPDATE track_analysis SET vector = '[0.9, 0.9]' WHERE track_id = 4", [])
+            .unwrap();
+        assert_eq!(ids(&db, &opts), vec![2, 3, 4]);
+        // Key 上書きが Key 互換の絞り込みに効く。
+        let keyed = SuggestOpts { key_compatible: true, ..Default::default() };
+        assert_eq!(ids(&db, &keyed), vec![2, 4]);
+        db.conn
+            .execute("UPDATE tracks SET key_camelot_user = '8A' WHERE track_id = 3", [])
+            .unwrap();
+        assert_eq!(ids(&db, &keyed), vec![2, 3, 4]);
+        // 削除した曲は出ない。
+        db.delete_tracks(&[2]).unwrap();
+        assert_eq!(ids(&db, &opts), vec![3, 4]);
     }
 }

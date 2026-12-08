@@ -153,6 +153,34 @@ data_version は変わらないので、**書き込みの直後でも覚えた�
 以前より遅い (約 10 ms → 60 ms)。その代わり、どの位置のページもその後は約 1 ms で、全選択・
 範囲選択・再生で使う ID 列も同じ列をそのまま返す。
 
+#### 解析ベクトルのキャッシュ (list_cache との住み分け)
+
+類似曲検索 (`similar_hits`)・DJ アシスト (`now_playing/suggest.rs`)・スマートプレイリストの評価
+(Energy 条件・UI の BPM 並べ替え)・`get_all_analyses` は、全曲の解析結果 (パース済みの特徴ベクトル) を
+母集合に使う。これは一覧の ID 列とは別に、DB ごとに 1 つだけ覚えておく
+(`Database::get_all_analysis_cached`、`src-tauri/src/db/generation.rs`)。覚えるのはパース済みの
+ベクトルだけで、距離や重みは覚えない (毎回 `rank_similar` で計算する)。
+スマートプレイリストの評価は覚えた行を複製せず `Arc` のまま引く (`smart::AnalysisMap`)。
+フロントの `analysisByTrack` は一覧用の形 (`AnalysisSummary`: ベクトルの代わりに `hasVector`) で持ち、
+Get Info の Key 上書きでは編集した曲だけ `get_analyses_for_tracks` で引き直して差し替える (#294)。
+
+- **無効化は DB 内の世代カウンタ**: `cache_generation` テーブルの `analysis` を SQLite のトリガで進める
+  (`track_analysis` の INSERT / DELETE と、`get_all_analysis` の結果に出る列 (track_id, version,
+  analyzed_at, bpm, key_camelot, key_name, energy, loudness_lufs, replaygain_db, vector) か rowid の
+  値が変わる UPDATE、`tracks` の INSERT / DELETE と `track_id` / `key_camelot_user` の値が変わる UPDATE)。
+  UPDATE トリガは `WHEN OLD.x IS NOT NEW.x` で比べるので、同じ値の書き直し (再インポート後の
+  `finish_import` による track_id の張り直し、同期の再取り寄せでの同値 upsert、同じ Key の保存) や
+  peaks だけの変更、再生回数・レーティングなどの更新では進めない。トリガ定義を変えるときは名前の版
+  (`_v2` …) を上げ、`install` で旧名を DROP する。トリガなので
+  書き込みの経路・コネクション・プロセスによらず必ず進む。キャッシュは世代を **データより先に** 読み、
+  (DB の uid, プロセス内エポック, 世代) が一致するときだけ使う。トランザクションの中で読んだ内容は覚えない。
+- **復元**: DB ファイルを差し替えると世代値・uid が以前と一致しうるので、エポック (`bump_epoch`) を
+  進める (`forget_migrated` と復元の前後)。
+- **list_cache との関係**: list_cache (上記) は commit hook + data_version で一覧の ID 列を無効化し、
+  こちらは世代で解析ベクトルを無効化する。トリガによる `cache_generation` への書き込みは tracks /
+  track_analysis の書き込みと同じトランザクションで起きるので、list_cache の挙動は変わらない。
+  HTTP API の `bypass_list_cache` は解析キャッシュには効かない (デスクトップと LAN API で共用する)。
+
 ### 3.2 複数曲の操作は 1 回の呼び出し
 
 全選択は数万曲になる。trackId だけで済む操作は、曲数ぶん IPC を往復させず 1 回で渡す。

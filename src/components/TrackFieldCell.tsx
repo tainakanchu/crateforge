@@ -7,7 +7,7 @@ import { describeKey, effectiveKeyCamelot, formatKey, isKeyOverridden } from "..
 import type { KeyNotation } from "../lib/keyNotation";
 import { splitGenre } from "../lib/genre";
 import { formatTrackTime } from "../lib/format";
-import type { FieldKey, Track, TrackAnalysis } from "../types";
+import type { AnalysisLike, FieldKey, Track } from "../types";
 
 interface TrackFieldCellProps {
   id: FieldKey;
@@ -15,7 +15,7 @@ interface TrackFieldCellProps {
   /** 現在の表示順での行番号 (0 始まり)。 */
   rowIndex: number;
   /** この曲の解析結果 (BPM / Key / Energy)。未解析なら undefined。 */
-  analysis: TrackAnalysis | undefined;
+  analysis: AnalysisLike | undefined;
   keyNotation: KeyNotation;
   /** ジャンルチップのクリック (そのタグで絞り込む)。 */
   onFilterTag: (tag: string) => void;

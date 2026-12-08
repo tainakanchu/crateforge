@@ -10,6 +10,22 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **類似曲・DJ アシスト・スマートプレイリストの評価を速くした**: 解析結果 (特徴ベクトル) を毎回 DB から読み直して JSON をパースしていたのを、プロセス内に覚えておいて使い回す。ライブラリの解析結果・曲の追加 / 削除・Key の手動上書きが変わると (どの経路の書き込みでも) 読み直すので、結果は変わらない。LAN API の `GET /api/tracks/{id}/similar` も同じキャッシュを使う (レスポンスは変更なし)。`GET /api/tracks?analyzed=` の絞り込みも同じキャッシュを使う (結果は変更なし)。 (#213, Refs #296)
+- **Get Info で Key を上書きしたとき、全曲の解析結果を取り直さない**: 編集した曲の解析結果だけを引き直して差し替える (内部 IPC `get_analyses_for_tracks` を追加)。表示は変わらない。 (#294)
+- DB に `cache_generation` テーブルと、`tracks` / `track_analysis` への書き込みで解析結果に関わる値が変わったときだけ世代を進めるトリガを追加した (キャッシュの無効化用。同じ内容の再インポートや同期では進まない)。旧版のアプリで開いてもそのまま動く。
+- 内部の Tauri IPC `get_all_analyses` は特徴ベクトル (`vector`) を送らず、代わりに `hasVector` (ベクトルが空でないか) を返す。画面は未解析の判定にしかベクトルを使っていないので表示は変わらない。LAN API の解析系レスポンスは変更なし。 (#213, #294)
+
+### English
+
+#### Desktop
+- **Faster similar tracks, DJ assist and smart playlist evaluation**: the analysis results (feature vectors) were re-read from the DB and their JSON re-parsed on every call; they are now kept in memory and reused. Any change to analysis results, added / deleted tracks or manual key overrides (through any write path) triggers a re-read, so results are unchanged. The LAN API `GET /api/tracks/{id}/similar` shares the same cache (response unchanged). The `GET /api/tracks?analyzed=` filter uses the same cache (results unchanged). (#213, Refs #296)
+- **Overriding a key in Get Info no longer reloads every track's analysis**: only the edited tracks' analysis results are re-read and patched in (new internal IPC `get_analyses_for_tracks`). Nothing visible changes. (#294)
+- The DB gains a `cache_generation` table and triggers that bump a generation only when a write to `tracks` / `track_analysis` actually changes analysis-relevant values (for cache invalidation; re-importing or re-syncing unchanged data does not bump it). Older app versions still open the DB as before.
+- The internal Tauri IPC `get_all_analyses` no longer sends the feature `vector`; it returns `hasVector` (whether the vector is non-empty) instead. The UI only used the vector to tell unanalyzed tracks, so nothing visible changes. LAN API analysis responses are unchanged. (#213, #294)
+
 ## [v0.24.0] - 2026-12-07
 
 ### 日本語
