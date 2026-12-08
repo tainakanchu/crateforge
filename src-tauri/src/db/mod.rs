@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod analysis;
 pub mod backup;
 pub mod duplicates;
@@ -255,6 +256,8 @@ fn migrate(conn: &Connection) -> Result<()> {
     migrate_tech_meta(conn)?;
     // 再生キュー / 再生状態の永続化 (#159)。
     playback::migrate_playback_tables(conn)?;
+    // 操作履歴 (#126)。
+    activity::migrate_activity_table(conn)?;
     Ok(())
 }
 

@@ -342,6 +342,9 @@ pub fn run() {
             commands::library::preview_delete_tracks,
             commands::library::reveal_in_file_manager,
             // artwork
+            commands::activity::list_activity,
+            commands::activity::get_activity,
+            commands::activity::undo_activity,
             commands::artwork::set_artwork_from_data,
             commands::artwork::set_artwork_from_file,
             commands::artwork::remove_artwork,

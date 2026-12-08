@@ -1737,6 +1737,9 @@ pub async fn create_playlist(
         ),
     };
     if created {
+        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        journal.created_playlist(&playlist);
+        state.record_activity(&db, journal);
         // 作成成功を WebView へ通知 (起動中アプリの UI に即時反映させる)。
         state.notify_library_changed(Some(playlist.playlist_id));
     }
@@ -1767,7 +1770,9 @@ pub async fn patch_playlist(
         return Err(ApiError::not_found("playlist not found"));
     }
     if let Some(name) = body.name {
-        db.rename_playlist(playlist_id, &name)?;
+        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        journal.rename_playlist(&db, playlist_id, &name)?;
+        state.record_activity(&db, journal);
         state.notify_library_changed(Some(playlist_id));
     }
     Ok(StatusCode::NO_CONTENT)
@@ -1782,7 +1787,9 @@ pub async fn delete_playlist(
     if db.get_playlist(playlist_id)?.is_none() {
         return Err(ApiError::not_found("playlist not found"));
     }
-    db.delete_playlist(playlist_id)?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    journal.delete_playlist(&db, playlist_id, false)?;
+    state.record_activity(&db, journal);
     state.notify_library_changed(Some(playlist_id));
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1799,7 +1806,11 @@ pub async fn add_tracks(
     ExtractJson(body): ExtractJson<ByIdsBody>,
 ) -> Result<Json<Value>, ApiError> {
     let db = state.db()?;
-    let added = crate::library::playlists::add_tracks(&db, playlist_id, &body.track_ids)?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let added = journal.playlist_tracks(&db, playlist_id, || {
+        crate::library::playlists::add_tracks(&db, playlist_id, &body.track_ids)
+    })?;
+    state.record_activity(&db, journal);
     // 追加成功を WebView へ通知 (起動中アプリの UI に即時反映させる)。
     state.notify_library_changed(Some(playlist_id));
     Ok(Json(json!({ "added": added })))
@@ -1811,7 +1822,11 @@ pub async fn remove_track(
     Path((playlist_id, track_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, ApiError> {
     let db = state.db()?;
-    crate::library::playlists::remove_track(&db, playlist_id, track_id)?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    journal.playlist_tracks(&db, playlist_id, || {
+        crate::library::playlists::remove_track(&db, playlist_id, track_id)
+    })?;
+    state.record_activity(&db, journal);
     // 削除成功を WebView へ通知 (起動中アプリの UI に即時反映させる)。
     state.notify_library_changed(Some(playlist_id));
     Ok(StatusCode::NO_CONTENT)
@@ -1825,7 +1840,11 @@ pub async fn replace_playlist_tracks(
     ExtractJson(body): ExtractJson<ByIdsBody>,
 ) -> Result<StatusCode, ApiError> {
     let db = state.db()?;
-    crate::library::playlists::replace_tracks(&db, playlist_id, &body.track_ids)?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    journal.playlist_tracks(&db, playlist_id, || {
+        crate::library::playlists::replace_tracks(&db, playlist_id, &body.track_ids)
+    })?;
+    state.record_activity(&db, journal);
     state.notify_library_changed(Some(playlist_id));
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1856,8 +1875,11 @@ fn edit_genre_tags(
         GenreTagOp::Add => (&tag, &[]),
         GenreTagOp::Remove => (&[], &tag),
     };
-    let outcome = crate::library::genre::edit_genre_tags(&db, &body.track_ids, add, remove)
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let outcome = journal
+        .edit_genre_tags(&db, &body.track_ids, add, remove)
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    state.record_activity(&db, journal);
     if outcome.updated > 0 {
         state.notify_library_changed(None);
     }
@@ -1912,7 +1934,9 @@ pub async fn add_track_tags(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "tag is empty"));
     }
     let db = state.db()?;
-    let updated = db.add_tag_to_tracks(&body.track_ids, tag)?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let updated = journal.add_tag(&db, &body.track_ids, tag)?;
+    state.record_activity(&db, journal);
     if updated > 0 {
         state.notify_library_changed(None);
     }
@@ -1929,7 +1953,9 @@ pub async fn remove_track_tags(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "tag is empty"));
     }
     let db = state.db()?;
-    let updated = db.remove_tag_from_tracks(&body.track_ids, tag)?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let updated = journal.remove_tag(&db, &body.track_ids, tag)?;
+    state.record_activity(&db, journal);
     if updated > 0 {
         state.notify_library_changed(None);
     }
@@ -2030,7 +2056,11 @@ pub async fn set_track_artwork(
             return Err(ApiError::not_found("no file path for this track"));
         }
         crate::artwork::set_picture(path_str, body.to_vec())
-            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        journal.artwork_changed(&db, &[track_id], false);
+        st.record_activity(&db, journal);
+        Ok(())
     })
     .await?;
     state.notify_artwork_changed();
@@ -2060,7 +2090,11 @@ pub async fn delete_track_artwork(
             return Err(ApiError::not_found("no file path for this track"));
         }
         crate::artwork::remove_cover(path_str)
-            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        journal.artwork_changed(&db, &[track_id], true);
+        st.record_activity(&db, journal);
+        Ok(())
     })
     .await?;
     state.notify_artwork_changed();
@@ -3065,7 +3099,10 @@ fn patch_track_blocking(
         check_track_preconditions(&current, if_match.as_deref(), body.expect.as_ref())?;
     }
     let edit = body.edit;
-    let mut r = match crate::library::edit::apply_track_edit(&db, track_id, &edit)? {
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let applied = journal.apply_track_edit(&db, track_id, &edit);
+    state.record_activity(&db, journal);
+    let mut r = match applied? {
         Some(r) => r,
         None => return Err(ApiError::not_found("track not found")),
     };
@@ -3097,7 +3134,9 @@ pub async fn set_track_rating(
     ExtractJson(body): ExtractJson<SetRatingBody>,
 ) -> Result<StatusCode, ApiError> {
     let db = state.db()?;
-    db.set_rating(track_id, crate::rating::clamp_rating(body.rating))?;
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    journal.set_rating(&db, &[track_id], body.rating)?;
+    state.record_activity(&db, journal);
     state.notify_library_changed(None);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -3172,8 +3211,11 @@ fn patch_tracks_bulk_blocking(
     let mut updated = 0_i64;
     let mut file_write_failed: Vec<i64> = Vec::new();
     let mut relocate_failed: Vec<i64> = Vec::new();
+    // 1 リクエスト = 操作履歴 1 件。途中で DB エラーになっても、それまでの変更は記録する。
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let applied = (|| -> Result<(), ApiError> {
     for (id, requested) in targets {
-        match crate::library::edit::apply_checked_edit(&db, id, &edit)? {
+        match journal.edit_track(&db, id, &edit)? {
             Some(r) => {
                 updated += 1;
                 if r.file_write_failed {
@@ -3186,6 +3228,10 @@ fn patch_tracks_bulk_blocking(
             None => not_found.push(requested),
         }
     }
+    Ok(())
+    })();
+    state.record_activity(&db, journal);
+    applied?;
     Ok((
         json!({
             "updated": updated,
@@ -3266,6 +3312,8 @@ fn patch_tracks_batch_blocking(
     let db = state.db()?;
     let mut updated = 0_i64;
     let mut results: Vec<Value> = Vec::with_capacity(items.len());
+    // 1 リクエスト = 操作履歴 1 件。
+    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     for (item, edit) in items.iter().zip(checked.iter()) {
         let id = item.track_id;
         let outcome = (|| -> Result<crate::library::edit::TrackEditOutcome, ApiError> {
@@ -3275,7 +3323,8 @@ fn patch_tracks_batch_blocking(
                     .ok_or_else(|| ApiError::not_found("track not found"))?;
                 check_track_preconditions(&current, None, Some(expect))?;
             }
-            crate::library::edit::apply_checked_edit(&db, id, edit)?
+            journal
+                .edit_track(&db, id, edit)?
                 .ok_or_else(|| ApiError::not_found("track not found"))
         })();
         match outcome {
@@ -3297,6 +3346,7 @@ fn patch_tracks_batch_blocking(
             })),
         }
     }
+    state.record_activity(&db, journal);
     Ok((json!({ "updated": updated, "results": results }), updated))
 }
 
@@ -3833,4 +3883,90 @@ pub async fn import_tracks(
         obj.insert("planSkipped".into(), json!(skipped));
     }
     Ok(Json(out))
+}
+
+// ===== 操作履歴 (#126) =====
+
+/// `GET /api/activity` のクエリ。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityListQuery {
+    pub limit: Option<i64>,
+    pub before_id: Option<i64>,
+}
+
+/// `GET /api/activity?limit=50&beforeId=` — 操作履歴を新しい順に返す → `{ items: [...] }`。
+/// limit は既定 50・最大 200。
+pub async fn list_activity(
+    State(state): State<ApiState>,
+    Query(q): Query<ActivityListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let db = state.db()?;
+    let items = crate::library::activity::list(&db, q.limit.unwrap_or(50), q.before_id)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// `GET /api/activity/{id}` — 1 件の詳細 (変更内容 `changes` つき)。無ければ 404。
+pub async fn get_activity(
+    State(state): State<ApiState>,
+    Path(id): Path<i64>,
+) -> Result<Json<crate::library::activity::ActivityDetail>, ApiError> {
+    let db = state.db()?;
+    crate::library::activity::detail(&db, id)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("activity not found"))
+}
+
+/// `POST /api/activity/{id}/undo` のボディ (任意)。
+#[derive(Debug, Default, Deserialize)]
+pub struct UndoActivityBody {
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// `POST /api/activity/{id}/undo` — 記録を取り消す → 200 `{ status: "undone", activity, reverted, skipped }`。
+/// 記録後に値が変わっていた項目があれば何もせず 409 `{ error, conflicts, revertable }`
+/// (`{ "partial": true }` なら衝突しない分だけ戻す)。見つからない 404、取り消し済み・戻せない記録は 409。
+pub async fn undo_activity(
+    State(state): State<ApiState>,
+    Path(id): Path<i64>,
+    body: Option<ExtractJson<UndoActivityBody>>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::library::activity::{UndoError, UndoOutcome};
+    let partial = body.map(|b| b.0.partial).unwrap_or(false);
+    let st = state.clone();
+    let outcome = super::run_blocking(move || {
+        let db = st.db()?;
+        crate::library::activity::undo(&db, id, partial, crate::library::activity::Source::Api)
+            .map_err(|e| match e {
+                UndoError::NotFound => ApiError::not_found("activity not found"),
+                UndoError::AlreadyUndone | UndoError::NotUndoable(_) => {
+                    ApiError::conflict(e.to_string(), serde_json::Map::new())
+                }
+                UndoError::Db(m) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, m),
+            })
+    })
+    .await?;
+    match outcome {
+        UndoOutcome::Undone { ref activity, .. } => {
+            if let Some(app) = &state.app {
+                use tauri::Emitter;
+                let _ = app.emit(
+                    "activity-recorded",
+                    crate::library::activity::recorded_of(activity),
+                );
+            }
+            state.notify_library_changed(None);
+            Ok(Json(serde_json::to_value(&outcome).unwrap_or(Value::Null)))
+        }
+        UndoOutcome::Conflict {
+            conflicts,
+            revertable,
+        } => {
+            let mut extra = serde_json::Map::new();
+            extra.insert("conflicts".into(), json!(conflicts));
+            extra.insert("revertable".into(), json!(revertable));
+            Err(ApiError::conflict("changed after the recorded activity", extra))
+        }
+    }
 }

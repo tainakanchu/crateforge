@@ -50,7 +50,8 @@ const SETTLE: Duration = Duration::from_millis(250);
 
 /// 触っても一覧 (並び・検索・スマートプレイリストの評価) が変わらないテーブル。
 /// `app_state` の設定のうち一覧に効くもの (検索の字体ゆれ吸収レベル) は、一覧のキーに含める。
-const IRRELEVANT_TABLES: [&str; 7] = [
+const IRRELEVANT_TABLES: [&str; 8] = [
+    "activity_log",
     "app_state",
     "play_queue",
     "playback_state",
