@@ -241,11 +241,16 @@ pub const USES_X11_OR_WAYLAND: bool = cfg!(any(
 ));
 
 /// Windows のリリースビルドは `windows_subsystem = "windows"` (コンソール無し) なので、
-/// そのままでは CLI の出力がどこにも出ない。標準出力が無いときだけ、起動元 (cmd / PowerShell) の
-/// コンソールにつなぐ。リダイレクト (`> out.txt`) で既に標準出力があるときはそれを使う。
-/// windows-sys を直接依存に足さずに済むよう、kernel32 の 2 関数だけを宣言して呼ぶ。
+/// そのままでは CLI の出力がどこにも出ない。標準出力か標準エラーが無いときだけ、起動元
+/// (cmd / PowerShell) のコンソールにつなぐ。リダイレクト (`> out.txt`) で既にあるハンドルは
+/// そのまま使う (標準出力だけリダイレクトしたときも、標準エラーはコンソールに出る)。
+/// コンソールにつないだら `true`。
+///
+/// GUI サブシステムの exe なので、対話シェルは終了を待たない (終了コードを使うときは
+/// `start /wait` や `Start-Process -Wait`、またはバッチ / スクリプトから呼ぶ。ドキュメントに記載)。
+/// windows-sys を直接依存に足さずに済むよう、kernel32 の関数だけを宣言して呼ぶ。
 #[cfg(windows)]
-pub fn attach_parent_console() {
+pub fn attach_parent_console() -> bool {
     #[link(name = "kernel32")]
     extern "system" {
         fn AttachConsole(dw_process_id: u32) -> i32;
@@ -253,17 +258,47 @@ pub fn attach_parent_console() {
     }
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX; // (DWORD)-1
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
-    // SAFETY: どちらも引数に値を渡すだけの Win32 API で、メモリを共有しない。
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    fn missing(h: *mut std::ffi::c_void) -> bool {
+        h.is_null() || h as isize == -1
+    }
+    // SAFETY: どれも引数に値を渡すだけの Win32 API で、メモリを共有しない。
     unsafe {
-        let h = GetStdHandle(STD_OUTPUT_HANDLE);
-        if h.is_null() || h as isize == -1 {
-            AttachConsole(ATTACH_PARENT_PROCESS);
+        if missing(GetStdHandle(STD_OUTPUT_HANDLE)) || missing(GetStdHandle(STD_ERROR_HANDLE)) {
+            AttachConsole(ATTACH_PARENT_PROCESS) != 0
+        } else {
+            false
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn attach_parent_console() {}
+pub fn attach_parent_console() -> bool {
+    false
+}
+
+/// 起動元のコンソールを (シェルと) 共有しているときに、Ctrl+C でサーバーが止まらないようにする。
+/// GUI サブシステムの exe はシェルが終了を待たないので、サーバーの起動後もシェルは次の入力を受け付け、
+/// そのシェルで別のコマンドを止めるつもりの Ctrl+C がサーバーにも届いてしまうため。
+/// 止めるときは Ctrl+Break (`server_mode::wait_for_shutdown_signal` が待つ)・コンソールを閉じる・
+/// `taskkill` / サービスの停止を使う。Ctrl+Break には効かない (Win32 の仕様)。
+#[cfg(windows)]
+fn ignore_console_ctrl_c() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler_routine: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+    // SAFETY: NULL ハンドラと TRUE を渡すと「Ctrl+C を無視する」属性が立つだけ。
+    unsafe {
+        SetConsoleCtrlHandler(None, 1);
+    }
+}
+
+#[cfg(not(windows))]
+fn ignore_console_ctrl_c() {}
 
 /// 起動引数を見て、デスクトップ以外の起動ならその処理を行って終了コードを返す。
 /// デスクトップ起動なら `None` (呼び出し側が従来どおり Tauri を起動する)。
@@ -288,7 +323,7 @@ pub fn dispatch() -> Option<i32> {
             return Some(EXIT_USAGE);
         }
     };
-    attach_parent_console();
+    let attached = attach_parent_console();
     Some(match cmd {
         Command::Desktop => unreachable!("handled above"),
         Command::Help => {
@@ -299,7 +334,12 @@ pub fn dispatch() -> Option<i32> {
             println!("crateforge {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Command::Server(args) => crate::server_mode::run(args),
+        Command::Server(args) => {
+            if attached {
+                ignore_console_ctrl_c();
+            }
+            crate::server_mode::run(args)
+        }
         Command::PairList(args) => pair_list(&args),
         Command::PairApprove { code, role, args } => pair_approve(&code, role, &args),
     })
@@ -311,14 +351,22 @@ pub fn dispatch() -> Option<i32> {
 pub const EXIT_PAIR_NOT_FOUND: i32 = 2;
 pub const EXIT_PAIR_UNREACHABLE: i32 = 3;
 
-/// 接続先ポートを決める: `--port` → 起動中のサーバーが書いた実ポート (`server-port`) →
-/// DB の設定 → 既定 8787。実ポートを優先するのは、設定のポートが使用中でフォールバックした
-/// ときや `--server --port N` で上書きして起動したときに、設定値と実ポートが食い違うため。
-fn resolve_pair_port(explicit: Option<u16>, app_data_dir: &Path) -> u16 {
-    explicit
-        .or_else(|| crate::api::read_server_port(app_data_dir))
-        .or_else(|| read_port_setting_readonly(app_data_dir))
-        .unwrap_or(crate::commands::api::DEFAULT_PORT)
+/// 接続先ポートの候補を、試す順に返す。
+/// - `--port` があればそれだけ。
+/// - 無ければ、ヘッドレスのサーバーが書いた実ポート (`server-port`) → DB の設定 (無ければ既定 8787)。
+///   実ポートを先に試すのは、設定のポートが使用中でフォールバックしたときや `--server --port N` で
+///   上書きして起動したときに、設定値と実ポートが食い違うため。`server-port` はサーバーが強制終了
+///   されると古い値のまま残るので、そこへ繋がらなければ設定のポートへ繋ぎ直す ([`AdminClient::send`])。
+fn pair_ports(explicit: Option<u16>, app_data_dir: &Path) -> Vec<u16> {
+    if let Some(p) = explicit {
+        return vec![p];
+    }
+    let setting =
+        read_port_setting_readonly(app_data_dir).unwrap_or(crate::commands::api::DEFAULT_PORT);
+    match crate::api::read_server_port(app_data_dir) {
+        Some(p) if p != setting => vec![p, setting],
+        _ => vec![setting],
+    }
 }
 
 /// DB の `api_server_port` を読み取り専用で読む。CLI は DB に書かない (マイグレーションも走らせない)
@@ -345,7 +393,8 @@ fn read_port_setting_readonly(app_data_dir: &Path) -> Option<u16> {
 
 /// 管理 API を叩くのに要るもの (接続先と管理用シークレット)。
 struct AdminClient {
-    base: String,
+    /// 接続先の候補 (`http://127.0.0.1:<port>`)。先頭から試し、繋がらなければ次へ ([`pair_ports`])。
+    bases: Vec<String>,
     token: String,
     data_dir: PathBuf,
 }
@@ -367,22 +416,44 @@ impl AdminClient {
         let data_dir = dirs.data;
         let token = crate::api::admin::read_admin_token(&data_dir)
             .ok_or_else(|| AdminError::NoToken(crate::api::admin::admin_token_path(&data_dir)))?;
-        let port = resolve_pair_port(args.port, &data_dir);
+        let bases = pair_ports(args.port, &data_dir)
+            .into_iter()
+            .map(|port| format!("http://127.0.0.1:{port}"))
+            .collect();
         Ok(Self {
-            base: format!("http://127.0.0.1:{port}"),
+            bases,
             token,
             data_dir,
         })
     }
 
-    /// 管理 API を 1 回叩いて (status, JSON) を返す。
+    /// 管理 API を叩いて (status, JSON) を返す。接続先の候補を順に試し、繋がらない (接続を
+    /// 拒否された・タイムアウトした) ときだけ次の候補へ進む。応答があればそこで決まる。
     fn send(
         &self,
         method: reqwest::Method,
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<(u16, serde_json::Value), AdminError> {
-        let url = format!("{}{}", self.base, path);
+        let mut last = AdminError::Other("no port to connect to".into());
+        for base in &self.bases {
+            match self.send_to(base, method.clone(), path, body.clone()) {
+                Err(e @ AdminError::Unreachable(_)) => last = e,
+                other => return other,
+            }
+        }
+        Err(last)
+    }
+
+    /// 管理 API を `base` へ 1 回叩く。
+    fn send_to(
+        &self,
+        base: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), AdminError> {
+        let url = format!("{base}{path}");
         let token = self.token.clone();
         // App を作らなくても crate::rt (デスクトップでは tauri の) グローバルの tokio ランタイムで動く。
         crate::rt::block_on(async move {
@@ -443,7 +514,7 @@ impl AdminClient {
 fn report_early(e: AdminError) -> i32 {
     // AdminClient を作る前のエラー (data dir の解決失敗・シークレットが無い)。
     let tmp = AdminClient {
-        base: String::new(),
+        bases: Vec::new(),
         token: String::new(),
         data_dir: PathBuf::new(),
     };
@@ -681,18 +752,62 @@ mod tests {
     fn pair_port_resolution_order() {
         let dir = tempfile::tempdir().unwrap();
         // 何も無ければ既定。
-        assert_eq!(resolve_pair_port(None, dir.path()), 8787);
+        assert_eq!(pair_ports(None, dir.path()), vec![8787]);
         // DB の設定。
         {
             let db = crate::db::Database::open(dir.path()).unwrap();
             db.set_state(crate::commands::api::KEY_PORT, "9001")
                 .unwrap();
         }
-        assert_eq!(resolve_pair_port(None, dir.path()), 9001);
-        // 起動中のサーバーの実ポートが設定より優先。
+        assert_eq!(pair_ports(None, dir.path()), vec![9001]);
+        // ヘッドレスのサーバーの実ポートを先に試し、繋がらなければ設定のポート。
         std::fs::write(dir.path().join(crate::api::SERVER_PORT_FILE), "9002\n").unwrap();
-        assert_eq!(resolve_pair_port(None, dir.path()), 9002);
-        // --port が最優先。
-        assert_eq!(resolve_pair_port(Some(9003), dir.path()), 9003);
+        assert_eq!(pair_ports(None, dir.path()), vec![9002, 9001]);
+        // 実ポートが設定と同じなら 1 つだけ。
+        std::fs::write(dir.path().join(crate::api::SERVER_PORT_FILE), "9001\n").unwrap();
+        assert_eq!(pair_ports(None, dir.path()), vec![9001]);
+        // --port があればそれだけ。
+        assert_eq!(pair_ports(Some(9003), dir.path()), vec![9003]);
+    }
+
+    /// `server-port` が古い (そのポートでは誰も待ち受けていない) とき、設定のポートで
+    /// 動いているサーバーへ繋ぎ直す。
+    #[test]
+    fn pair_falls_back_when_server_port_file_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::app_ctx::AppCtx::for_test(dir.path());
+        let ctrl = crate::api::start(ctx, 0, false, Default::default()).expect("start");
+        let live = ctrl.addr.port();
+        // 待ち受けていないポートを作る (bind して閉じる)。
+        let stale = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            db.set_state(crate::commands::api::KEY_PORT, &live.to_string())
+                .unwrap();
+        }
+        std::fs::write(
+            dir.path().join(crate::api::SERVER_PORT_FILE),
+            stale.to_string(),
+        )
+        .unwrap();
+        let args = PairArgs {
+            data_dir: Some(dir.path().to_path_buf()),
+            port: None,
+        };
+        let client = match AdminClient::new(&args) {
+            Ok(c) => c,
+            Err(_) => panic!("admin client"),
+        };
+        assert_eq!(client.bases.len(), 2);
+        let (status, _) = match client.send(reqwest::Method::GET, "/api/admin/pair/pending", None) {
+            Ok(r) => r,
+            Err(e) => panic!("send failed: exit {}", client.report(e)),
+        };
+        assert_eq!(status, 200);
+        ctrl.stop();
     }
 }

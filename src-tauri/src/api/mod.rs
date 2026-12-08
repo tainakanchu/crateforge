@@ -1021,12 +1021,17 @@ pub struct ServerControl {
     #[allow(dead_code)]
     mdns: Option<crate::mdns::MdnsAdvertiser>,
     /// 実 bind ポートを書いたファイル (`<app_data_dir>/server-port`)。停止時に消す。
+    /// ヘッドレス (`RunMode::Server`) のときだけ書く (デスクトップは書かない。下の `start` を参照)。
     port_file: Option<PathBuf>,
 }
 
 /// 起動中のサーバーの実 bind ポートを書くファイル名 (`<app_data_dir>/server-port`)。
 /// `crateforge pair` (CLI) が接続先を知るために読む。設定のポートが使用中でフォールバックしたときや、
 /// `--port` で設定を上書きして起動したときは、DB の設定値と実ポートが食い違うため。
+///
+/// ヘッドレスのサーバーだけが書く。デスクトップ版は終了時に `stop` を通らないことがあり
+/// (古い値が残る)、同じデータフォルダでヘッドレスと同時に動くとヘッドレスの値を上書きしてしまうため。
+/// プロセスが強制終了されて古い値が残ったときは、CLI が設定のポートへ繋ぎ直す (`cli::pair_ports`)。
 pub const SERVER_PORT_FILE: &str = "server-port";
 
 /// `server-port` を読む (無い・壊れていれば `None`)。
@@ -1085,6 +1090,7 @@ pub fn start(
     services: ApiServices,
 ) -> Result<ServerControl, String> {
     let app_data_dir = ctx.app_data_dir.clone();
+    let writes_port_file = ctx.mode == crate::app_ctx::RunMode::Server;
     let tokens = services.tokens.clone();
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     // bind は同期的に確定させたいので block_on で待つ (crate::rt。デスクトップでは tauri の tokio)。
@@ -1120,14 +1126,19 @@ pub fn start(
     if let Err(e) = admin::ensure_admin_token(&app_data_dir) {
         crate::logging::write_line("warn", &format!("admin token create failed: {e}"));
     }
-    // CLI が接続先を知るための実ポート。書けなくても致命ではない (CLI は DB の設定を見る)。
-    let port_file = app_data_dir.join(SERVER_PORT_FILE);
-    let port_file = match std::fs::write(&port_file, local.port().to_string()) {
-        Ok(()) => Some(port_file),
-        Err(e) => {
-            crate::logging::write_line("warn", &format!("server-port write failed: {e}"));
-            None
+    // CLI が接続先を知るための実ポート (ヘッドレスのときだけ。SERVER_PORT_FILE を参照)。
+    // 書けなくても致命ではない (CLI は DB の設定を見る)。
+    let port_file = if writes_port_file {
+        let path = app_data_dir.join(SERVER_PORT_FILE);
+        match std::fs::write(&path, local.port().to_string()) {
+            Ok(()) => Some(path),
+            Err(e) => {
+                crate::logging::write_line("warn", &format!("server-port write failed: {e}"));
+                None
+            }
         }
+    } else {
+        None
     };
 
     // Media Ticket は呼び出し側が managed state と共有するものを渡す
@@ -6367,6 +6378,36 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("SSE connection was not closed after stop()");
         client.join().unwrap();
+    }
+
+    /// `server-port` はヘッドレス (`RunMode::Server`) のサーバーだけが書き、`stop` で消す。
+    /// デスクトップ版は書かない (終了時に stop を通らず古い値が残る・ヘッドレスの値を上書きするため)。
+    #[test]
+    fn server_port_file_is_written_only_in_server_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let port_file = dir.path().join(SERVER_PORT_FILE);
+
+        let ctrl = start(
+            crate::app_ctx::AppCtx::for_test(dir.path()),
+            0,
+            false,
+            ApiServices::default(),
+        )
+        .expect("start (server)");
+        assert_eq!(read_server_port(dir.path()), Some(ctrl.addr.port()));
+        ctrl.stop();
+        assert!(!port_file.exists(), "server-port should be removed on stop");
+
+        let ctx = crate::app_ctx::AppCtx::headless(
+            dir.path().to_path_buf(),
+            dir.path().join("local"),
+            dir.path().join("cache"),
+            None,
+            crate::app_ctx::RunMode::Desktop,
+        );
+        let ctrl = start(ctx, 0, false, ApiServices::default()).expect("start (desktop)");
+        assert!(!port_file.exists(), "desktop must not write server-port");
+        ctrl.stop();
     }
 
     #[test]
