@@ -5,13 +5,16 @@
 //! 既存の `commands/*` には手を入れず、必要なロジックだけハンドラ側に複製している。
 //!
 //! ## 構成
-//! - [`ApiState`]   : `app_data_dir` だけを持つ。ハンドラ毎に `Database::open` する。
+//! - [`ApiState`]   : [`AppCtx`] (ディレクトリ・イベントの送り先) と共有物を持つ。
+//!   ハンドラ毎に `Database::open` する。`AppHandle` には直接依存しない (#88)。
+//! - [`events`]     : `GET /api/events` (SSE)。
 //! - [`error`]      : `ApiError` (status + message) と `IntoResponse`。
 //! - [`handlers`]   : 各エンドポイントの実装。
 //! - [`router`]     : ルート定義。
 //! - [`start`] / [`ServerControl`] : bind + serve の spawn とグレースフル停止。
 
 pub mod error;
+pub(crate) mod events;
 pub(crate) mod handlers;
 pub(crate) mod notify;
 
@@ -24,14 +27,43 @@ use axum::Router;
 
 use error::ApiError;
 
-/// ハンドラ間で共有する状態。`app_data_dir` と (アプリ起動時のみ) `AppHandle` を持ち、
-/// リクエスト毎に新しい `Database` を開く (rusqlite + WAL なので接続共有は不要)。
-/// `app` は WebView への通知に使う。API サーバー単体起動 (テスト) では `None`。
+pub use crate::app_ctx::AppCtx;
+
+/// デスクトップ起動のときだけ使えるサービス (#88)。
+/// リモート再生 (`/api/remote/*`) は再生エンジン・Cast の切り替え・キュー操作の Tauri コマンドを
+/// そのまま呼ぶので `AppHandle` と managed state が要る。ヘッドレス (Tauri を起動しない) では
+/// `ApiState::desktop` を `None` にし、これらのエンドポイントは 503 を返す ([`ApiState::desktop`])。
+#[derive(Clone)]
+pub struct DesktopServices {
+    pub app: tauri::AppHandle,
+}
+
+/// [`start`] / [`ApiState::new`] に渡す、コンテキスト以外の共有物。
+/// 承認・失効やチケット発行を即時に反映するため、どれも Tauri コマンド側と Arc を共有する。
+#[derive(Clone, Default)]
+pub struct ApiServices {
+    pub tokens: crate::devices::ValidTokens,
+    pub pairings: crate::pairing::PairingRegistry,
+    pub cast_tickets: crate::cast::media_ticket::MediaTickets,
+    /// `library-changed` の間引きの状態。サーバーを立て直しても引き継ぐので外から渡す。
+    pub library_coalescer: notify::SharedCoalescer,
+    /// 解析ワーカ (`POST /api/tracks/analyze` の投入先)。無ければ 503。
+    pub analyzer: Option<crate::analyzer::Analyzer>,
+    /// DJ アシスト (#280) の今の曲。無ければ `GET /api/now-playing` は「今の曲なし」。
+    pub now_playing: Option<crate::now_playing::NowPlayingService>,
+    /// デスクトップ専用のサービス。ヘッドレスでは `None`。
+    pub desktop: Option<DesktopServices>,
+}
+
+/// ハンドラ間で共有する状態。リクエスト毎に新しい `Database` を開く
+/// (rusqlite + WAL なので接続共有は不要)。
+/// `AppHandle` には直接依存しない (#88)。ディレクトリとイベントの送り先は [`AppCtx`] から取り、
+/// デスクトップ専用の機能だけ [`ApiState::desktop`] 経由で使う。
 #[derive(Clone)]
 pub struct ApiState {
-    pub app_data_dir: PathBuf,
-    /// 書き込み後の通知先。テストでは `None` (emit は no-op)。
-    pub app: Option<tauri::AppHandle>,
+    /// ディレクトリ (DB の置き場など) と、書き込み後の通知の送り先 (`ctx.events`)。
+    /// デスクトップでは通知は WebView と `GET /api/events` の購読者の両方へ届く。
+    pub ctx: AppCtx,
     /// LAN アクセスの有効トークン集合 (legacy 共有トークン + デバイス別トークン)。
     /// `Arc` を Tauri コマンドと共有し、承認/失効は再起動を待たず即時反映される。
     /// 空集合 = LAN 無効またはトークン未生成 (LAN 認証は FORBIDDEN)。
@@ -44,13 +76,63 @@ pub struct ApiState {
     /// `?notify=false` の書き込みで送らずにおいた `library-changed` (まとめた内容)。
     /// `POST /api/library/notify` でまとめて送ってクリアする。
     pub held_changes: notify::HeldChanges,
+    /// `library-changed` の間引きの状態 ([`notify`])。
+    pub library_coalescer: notify::SharedCoalescer,
+    /// 解析ワーカ。テストや解析を持たない構成では `None` (投入 API は 503)。
+    pub analyzer: Option<crate::analyzer::Analyzer>,
+    /// DJ アシストの今の曲。`None` なら `GET /api/now-playing` は「今の曲なし」。
+    pub now_playing: Option<crate::now_playing::NowPlayingService>,
+    /// デスクトップ専用のサービス (リモート再生など)。ヘッドレス / テストでは `None`。
+    pub desktop: Option<DesktopServices>,
 }
 
 impl ApiState {
+    /// コンテキストと共有物から状態を組み立てる。`held_changes` はサーバーごとに空から始める
+    /// (従来どおり)。
+    pub fn new(ctx: AppCtx, services: ApiServices) -> Self {
+        let ApiServices {
+            tokens,
+            pairings,
+            cast_tickets,
+            library_coalescer,
+            analyzer,
+            now_playing,
+            desktop,
+        } = services;
+        ApiState {
+            ctx,
+            tokens,
+            pairings,
+            cast_tickets,
+            held_changes: Default::default(),
+            library_coalescer,
+            analyzer,
+            now_playing,
+            desktop,
+        }
+    }
+
+    /// DB (`library.db`) の置き場。
+    pub(crate) fn app_data_dir(&self) -> &std::path::Path {
+        &self.ctx.app_data_dir
+    }
+
+    /// デスクトップ専用のサービスを取り出す。ヘッドレスでは 503 にする
+    /// (サーバー機に音声出力・再生エンジンが無いのは「一時的に使えない」ではなく構成の問題だが、
+    /// クライアントが「この機能は無い」と判別できるよう 404 ではなく 503 で返す)。
+    pub(crate) fn desktop(&self) -> Result<&DesktopServices, ApiError> {
+        self.desktop.as_ref().ok_or_else(|| {
+            ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "remote playback is not available in server mode",
+            )
+        })
+    }
+
     /// このリクエストのために DB を開く。失敗は 500 にマップする。
     fn db(&self) -> Result<crate::db::Database, ApiError> {
         // 外部クライアントの問い合わせで、デスクトップの一覧の ID 列キャッシュを追い出さない。
-        crate::db::Database::open(&self.app_data_dir)
+        crate::db::Database::open(self.app_data_dir())
             .map(crate::db::Database::bypass_list_cache)
             .map_err(|e| {
                 ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
@@ -59,7 +141,7 @@ impl ApiState {
 
     /// 書き込み後に WebView へ「ライブラリが変わった」と通知する。
     /// 連続した書き込みでは窓の間の通知を 1 回にまとめる ([`notify`] モジュール)。
-    /// API サーバー単体起動 (テスト) では app=None なので何もしない。emit 失敗は無視。
+    /// 送り先は `ctx.events` (WebView が無ければ SSE の購読者にだけ流れる)。emit 失敗は無視。
     /// `?notify=false` のリクエスト中は送らずに [`ApiState::held_changes`] へためる。
     pub(crate) fn notify_library_changed(&self, playlist_id: Option<i64>) {
         self.notify_change(notify::LibraryChange {
@@ -86,24 +168,21 @@ impl ApiState {
             notify::hold(&self.held_changes, change);
             return;
         }
-        if let Some(app) = &self.app {
-            notify::notify(app, change);
-        }
+        notify::notify(&self.ctx.events, &self.library_coalescer, change);
     }
 
     /// ためておいた通知をまとめて 1 回送り、クリアする。ためた分が無ければ何もしない。
     /// 送った (ためた分があった) 内容を返す。
     pub(crate) fn flush_held_changes(&self) -> Option<notify::LibraryChange> {
         let change = notify::take_held(&self.held_changes)?;
-        if let Some(app) = &self.app {
-            notify::notify(app, change);
-        }
+        notify::notify(&self.ctx.events, &self.library_coalescer, change);
         Some(change)
     }
 
     /// ペアリング要求が来たことを WebView へ通知する (承認ポップアップ表示用)。
-    /// `notify_library_changed` と同じ AppHandle 経路で emit する。
-    /// API サーバー単体起動 (テスト) では app=None なので何もしない。emit 失敗は無視。
+    /// `notify_library_changed` と同じ `ctx.events` 経路で送る。emit 失敗は無視。
+    /// SSE (`GET /api/events`) ではセッション ID とコードを含むので、この PC 自身からの
+    /// 接続にだけ流す ([`events::is_loopback_only_event`])。
     pub(crate) fn notify_pairing_requested(
         &self,
         session: &str,
@@ -112,19 +191,16 @@ impl ApiState {
         platform: Option<&str>,
         age_secs: u64,
     ) {
-        if let Some(app) = &self.app {
-            use tauri::Emitter; // v2 では emit は Emitter トレイト経由。
-            let _ = app.emit(
-                "pairing-requested",
-                serde_json::json!({
-                    "session": session,
-                    "code": code,
-                    "deviceName": device_name,
-                    "platform": platform,
-                    "ageSecs": age_secs,
-                }),
-            );
-        }
+        self.ctx.events.emit(
+            "pairing-requested",
+            serde_json::json!({
+                "session": session,
+                "code": code,
+                "deviceName": device_name,
+                "platform": platform,
+                "ageSecs": age_secs,
+            }),
+        );
     }
 }
 
@@ -694,6 +770,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/favicon.ico", get(serve_favicon))
         // 読み取り
         .route("/api/health", get(handlers::health))
+        // EventSink のイベントを SSE で流す (#88)。認証は auth_guard に従う (GET なので
+        // LAN からもトークンがあれば読める)。ペアリング要求だけはループバックにしか流さない。
+        .route("/api/events", get(events::stream_events))
         .route("/api/now-playing", get(handlers::get_now_playing))
         .route(
             "/api/tracks",
@@ -889,14 +968,17 @@ impl ServerControl {
 /// `lan=true` のときは `0.0.0.0` で待受し LAN に公開する (既定は `127.0.0.1`)。
 /// bind 失敗 (ポート使用中など) は同期的にエラーを返すので、呼び出し側で
 /// ユーザーへ通知できる。serve 自体は非同期に走る。
+///
+/// `AppHandle` は受け取らない (#88)。デスクトップ専用の機能は `services.desktop` で渡す
+/// (ヘッドレスでは `None`)。
 pub fn start(
-    app_data_dir: PathBuf,
+    ctx: AppCtx,
     port: u16,
-    app: tauri::AppHandle,
     lan: bool,
-    tokens: crate::devices::ValidTokens,
-    pairings: crate::pairing::PairingRegistry,
+    services: ApiServices,
 ) -> Result<ServerControl, String> {
+    let app_data_dir = ctx.app_data_dir.clone();
+    let tokens = services.tokens.clone();
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     // bind は同期的に確定させたいので block_on で待つ (tauri は内部で tokio を使う)。
     // SO_REUSEADDR (unix では SO_REUSEPORT も) を立てて bind することで、直前の
@@ -927,21 +1009,9 @@ pub fn start(
     }
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    // Media Ticket は managed state と共有する (未登録の構成では空のレジストリ = 全拒否)。
-    let cast_tickets = {
-        use tauri::Manager;
-        app.try_state::<crate::cast::media_ticket::MediaTickets>()
-            .map(|t| t.inner().clone())
-            .unwrap_or_default()
-    };
-    let state = ApiState {
-        app_data_dir,
-        app: Some(app),
-        tokens,
-        pairings,
-        cast_tickets,
-        held_changes: Default::default(),
-    };
+    // Media Ticket は呼び出し側が managed state と共有するものを渡す
+    // (未登録の構成では空のレジストリ = 全拒否)。
+    let state = ApiState::new(ctx, services);
     let svc = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let handle = tauri::async_runtime::spawn(async move {
         let _ = axum::serve(listener, svc)
@@ -1097,8 +1167,11 @@ mod tests {
         let db = crate::db::Database::open(dir.path()).unwrap();
         seed(&db);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: crate::devices::ValidTokens::default(),
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1600,8 +1673,11 @@ mod tests {
         tokens.insert("remote-token".into());
         tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1680,8 +1756,11 @@ mod tests {
         let tokens = crate::devices::ValidTokens::default();
         tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1805,8 +1884,11 @@ mod tests {
             )
             .unwrap();
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: crate::devices::ValidTokens::default(),
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1873,8 +1955,11 @@ mod tests {
             )
             .unwrap();
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: crate::devices::ValidTokens::default(),
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -2464,8 +2549,11 @@ mod tests {
         let db = crate::db::Database::open(dir.path()).unwrap();
         seed(&db);
         let state = ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: crate::devices::ValidTokens::default(),
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -2815,8 +2903,11 @@ mod tests {
             .unwrap();
         assert_ne!(row_id, 900, "fixture: 行 id と trackId は異なる");
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: crate::devices::ValidTokens::default(),
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -3467,8 +3558,11 @@ mod tests {
     }
 
     // ===== ケース: 新規 remote エンドポイント (volume/shuffle/repeat) の登録 =====
-    // テスト用 Router は app=None なので各ハンドラは「no app handle」で 500 を返す。
+    // テスト用 Router はデスクトップのサービス (AppHandle) を持たないので、各ハンドラは
+    // 503 (remote playback is not available in server mode) を返す。
     // ここでは 404 (未登録) ではなく到達できる (登録済み) ことを確認する。
+    // 以前は「no app handle」で 500 だったが、#88 でヘッドレス構成を正式な状態として 503 に
+    // そろえた。本番 (デスクトップ) は常にサービスを持つので、本番で到達する挙動は変わらない。
     #[tokio::test]
     async fn case_remote_volume_shuffle_repeat_registered() {
         let (_dir, app) = setup();
@@ -3480,7 +3574,7 @@ mod tests {
             Some(json!({ "volume": 0.5 })),
         )
         .await;
-        assert_eq!(s1, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(s1, StatusCode::SERVICE_UNAVAILABLE);
 
         let (s2, _) = req(
             app.clone(),
@@ -3489,7 +3583,7 @@ mod tests {
             Some(json!({ "on": true })),
         )
         .await;
-        assert_eq!(s2, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(s2, StatusCode::SERVICE_UNAVAILABLE);
 
         let (s3, _) = req(
             app,
@@ -3498,7 +3592,7 @@ mod tests {
             Some(json!({ "mode": "all" })),
         )
         .await;
-        assert_eq!(s3, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(s3, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     // ===== is_public_path ヘルパのユニットテスト =====
@@ -3617,8 +3711,11 @@ mod tests {
         let tokens = crate::devices::ValidTokens::default();
         tokens.insert("devtok".into());
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -3727,8 +3824,11 @@ mod tests {
         tokens.insert("remote-token".into());
         tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -4260,8 +4360,11 @@ mod tests {
         tokens.insert("remote-token".to_string());
         tokens.insert_with_role("sync-token".to_string(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -4386,7 +4489,7 @@ mod tests {
 
     // ===== 解析キュー投入 / 進捗 =====
 
-    /// app=None (API 単体起動) では解析ワーカに届かないので 503。
+    /// 解析ワーカを持たない ApiState (API 単体起動) では投入先が無いので 503。
     /// 静的ルート `/api/tracks/analyze` が `/api/tracks/{trackId}` に吸われないことも兼ねて確認する。
     #[tokio::test]
     async fn case_analyze_tracks_without_app_is_503() {
@@ -4469,7 +4572,7 @@ mod tests {
     }
 
     /// `GET /api/analysis/status` は get_analysis_status と同じ DB 集計を返す。
-    /// 旧バージョンの解析は未解析扱い、ファイル欠落曲は母数から外れる。app=None なので pending は null。
+    /// 旧バージョンの解析は未解析扱い、ファイル欠落曲は母数から外れる。解析ワーカを持たないので pending は null。
     #[tokio::test]
     async fn case_analysis_status_counts_current_version() {
         let (dir, app) = setup();
@@ -4506,8 +4609,11 @@ mod tests {
         tokens.insert("remote-token".into());
         tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -4565,8 +4671,11 @@ mod tests {
         tokens.insert("remote-token".into());
         let tickets = crate::cast::media_ticket::MediaTickets::default();
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: tickets.clone(),
@@ -4781,8 +4890,11 @@ mod tests {
         let tokens = crate::devices::ValidTokens::default();
         tokens.insert("remote-token".into());
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -4833,7 +4945,8 @@ mod tests {
     }
 
     /// #B3: play-at は /api/remote 配下なので LAN からトークン付きで認証を通る
-    /// (テストの ApiState は AppHandle を持たないので 500 = ハンドラまで到達)。
+    /// (テストの ApiState はデスクトップのサービスを持たないので 503 = ハンドラまで到達。
+    /// 以前は「no app handle」の 500 だった。本番は常にサービスを持つので本番の挙動は変わらない、#88)。
     /// トークン無しは 401、壊れたボディは 4xx。
     #[tokio::test]
     async fn play_at_route_is_remote_allowed() {
@@ -4841,8 +4954,11 @@ mod tests {
         let tokens = crate::devices::ValidTokens::default();
         tokens.insert("remote-token".into());
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -4856,7 +4972,7 @@ mod tests {
             Some(json!({ "index": 1 })),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         let (status, _) = lan_req(
             app.clone(),
             None,
@@ -4884,7 +5000,7 @@ mod tests {
             Some(json!({ "trackIds": [1, 2], "startIndex": 1, "play": true })),
         )
         .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// #B4: プレイリスト一覧・単体のスマートプレイリストの trackCount はライブ評価の件数。
@@ -4903,8 +5019,11 @@ mod tests {
         .unwrap();
         let smart = db.create_smart_playlist("Houseish", &criteria).unwrap();
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: crate::devices::ValidTokens::default(),
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -5064,8 +5183,11 @@ mod tests {
         tokens.insert("remote-token".into());
         tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -5224,8 +5346,11 @@ mod tests {
         tokens.insert("remote-token".into());
         tokens.insert_with_role("sync-token".into(), crate::devices::DeviceRole::Sync);
         let app = router(ApiState {
-            app_data_dir: dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens,
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -5489,5 +5614,266 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, vec!["Keep"]);
+    }
+
+    // ===== #88 P0: AppHandle 無し (AppCtx / EventSink) で動くこと =====
+
+    /// ヘッドレス構成の ApiState。`with_analyzer` なら解析ワーカも持たせる。
+    fn headless_state(dir: &std::path::Path, with_analyzer: bool) -> ApiState {
+        let ctx = crate::app_ctx::AppCtx::for_test(dir);
+        let analyzer = with_analyzer.then(|| crate::analyzer::Analyzer::new(ctx.clone()));
+        ApiState::new(
+            ctx,
+            ApiServices {
+                analyzer,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn seeded_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(dir.path()).unwrap();
+        seed(&db);
+        dir
+    }
+
+    /// SSE の本文から、最初の `event:` を含むフレームを (event 名, data の JSON) で返す。
+    /// keep-alive のコメント行 (`:` 始まり) は読み飛ばす。2 秒で来なければ panic。
+    async fn next_sse_event(
+        stream: &mut (impl futures_util::Stream<Item = Result<bytes::Bytes, axum::Error>> + Unpin),
+    ) -> (String, Value) {
+        use futures_util::StreamExt;
+        let mut buf = String::new();
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                .await
+                .expect("SSE event did not arrive in time")
+                .expect("SSE stream ended")
+                .unwrap();
+            buf.push_str(std::str::from_utf8(&chunk).unwrap());
+            while let Some(end) = buf.find("\n\n") {
+                let frame: String = buf[..end].to_string();
+                buf.drain(..end + 2);
+                let mut name = None;
+                let mut data = String::new();
+                for line in frame.lines() {
+                    if let Some(v) = line.strip_prefix("event:") {
+                        name = Some(v.trim().to_string());
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data.push_str(v.trim());
+                    }
+                }
+                if let Some(name) = name {
+                    return (name, serde_json::from_str(&data).unwrap());
+                }
+            }
+        }
+    }
+
+    /// 一覧 / 検索 / 統計の GET が AppHandle 無しで動く。
+    #[tokio::test]
+    async fn headless_read_endpoints_work() {
+        let dir = seeded_dir();
+        let app = router(headless_state(dir.path(), false));
+        for uri in [
+            "/api/tracks",
+            "/api/tracks?q=Sunrise",
+            "/api/stats",
+            "/api/playlists",
+            "/api/genres",
+            "/api/tracks/1",
+            "/api/analysis/status",
+            "/api/now-playing",
+        ] {
+            let (status, body) = req(app.clone(), "GET", uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        }
+    }
+
+    /// 書き込み (rating) の後、EventSink から `library-changed` が受け取れる。
+    #[tokio::test]
+    async fn headless_write_emits_library_changed() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        let mut rx = state.ctx.events.subscribe();
+        let app = router(state);
+        let (status, _) = req(
+            app,
+            "POST",
+            "/api/tracks/1/rating",
+            Some(json!({ "rating": 60 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        // 間引きの窓に入っても 500ms 後には届く。
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.event, "library-changed");
+        assert_eq!(
+            ev.data,
+            json!({ "playlistId": null, "artworkChanged": false })
+        );
+    }
+
+    /// `/api/health` に mode / pid / capabilities が載り、既存フィールドも残る。
+    #[tokio::test]
+    async fn health_reports_mode_pid_and_capabilities() {
+        let dir = seeded_dir();
+        let (status, body) = req(
+            router(headless_state(dir.path(), false)),
+            "GET",
+            "/api/health",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(body["trackCount"], 5);
+        assert!(body["serverId"].is_string());
+        assert!(body["name"].is_string());
+        assert_eq!(body["mode"], "server");
+        assert_eq!(body["pid"], std::process::id());
+        assert_eq!(body["capabilities"]["remotePlayback"], false);
+        assert_eq!(body["capabilities"]["analysis"], false);
+        assert_eq!(body["capabilities"]["transcode"], true);
+
+        let (_, body) = req(
+            router(headless_state(dir.path(), true)),
+            "GET",
+            "/api/health",
+            None,
+        )
+        .await;
+        assert_eq!(body["capabilities"]["analysis"], true);
+    }
+
+    /// デスクトップのサービスが無いと `/api/remote/*` は 503。
+    #[tokio::test]
+    async fn remote_endpoints_are_503_without_desktop() {
+        let dir = seeded_dir();
+        let app = router(headless_state(dir.path(), false));
+        for (method, uri, body) in [
+            ("GET", "/api/remote/state", None),
+            ("GET", "/api/remote/queue", None),
+            ("POST", "/api/remote/play", Some(json!({ "trackId": 1 }))),
+            ("POST", "/api/remote/pause", None),
+            ("POST", "/api/remote/next", None),
+            (
+                "POST",
+                "/api/remote/set-queue",
+                Some(json!({ "trackIds": [1] })),
+            ),
+        ] {
+            let (status, resp) = req(app.clone(), method, uri, body).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+            assert_eq!(
+                resp["error"], "remote playback is not available in server mode",
+                "{uri}"
+            );
+        }
+    }
+
+    /// 解析ワーカを持つ ApiState では解析の投入を受け付ける (実際の解析は待たない)。
+    #[tokio::test]
+    async fn analyze_is_accepted_with_analyzer() {
+        let dir = seeded_dir();
+        let app = router(headless_state(dir.path(), true));
+        let (status, body) = req(
+            app,
+            "POST",
+            "/api/tracks/analyze",
+            Some(json!({ "trackIds": [3, 4] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        // テストの曲には実ファイルが無いので、投入はされずファイル無しとして返る。
+        assert_eq!(body["missingFileTrackIds"], json!([3, 4]));
+    }
+
+    /// `GET /api/events` は SSE のヘッダで応答し、EventSink のイベントを流す。
+    #[tokio::test]
+    async fn events_endpoint_streams_sse() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        let events = state.ctx.events.clone();
+        let resp = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream"));
+        let mut stream = resp.into_body().into_data_stream();
+        events.emit(
+            "library-changed",
+            json!({ "playlistId": 7, "artworkChanged": false }),
+        );
+        let (name, data) = next_sse_event(&mut stream).await;
+        assert_eq!(name, "library-changed");
+        assert_eq!(data["playlistId"], 7);
+        // ループバックにはペアリング要求も流す。
+        events.emit(
+            "pairing-requested",
+            json!({ "session": "s", "code": "123456" }),
+        );
+        let (name, data) = next_sse_event(&mut stream).await;
+        assert_eq!(name, "pairing-requested");
+        assert_eq!(data["code"], "123456");
+    }
+
+    /// LAN の接続にはペアリング要求 (セッション ID とコードを含む) を流さない。
+    /// トークンが無ければそもそも 401。
+    #[tokio::test]
+    async fn events_endpoint_hides_pairing_from_lan() {
+        use axum::extract::ConnectInfo;
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        state.tokens.insert("lan-token".into());
+        let events = state.ctx.events.clone();
+        let app = router(state);
+
+        let lan_request = |token: Option<&str>| {
+            let mut builder = Request::builder().uri("/api/events");
+            if let Some(t) = token {
+                builder = builder.header("X-API-Token", t);
+            }
+            let mut r = builder.body(Body::empty()).unwrap();
+            r.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 54321))));
+            r
+        };
+        let resp = app.clone().oneshot(lan_request(None)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let resp = app.oneshot(lan_request(Some("lan-token"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut stream = resp.into_body().into_data_stream();
+        events.emit(
+            "pairing-requested",
+            json!({ "session": "s", "code": "123456" }),
+        );
+        events.emit(
+            "library-changed",
+            json!({ "playlistId": null, "artworkChanged": false }),
+        );
+        let (name, _) = next_sse_event(&mut stream).await;
+        assert_eq!(name, "library-changed");
+    }
+
+    #[test]
+    fn pairing_event_is_loopback_only() {
+        assert!(events::is_loopback_only_event("pairing-requested"));
+        assert!(!events::is_loopback_only_event("library-changed"));
+        assert!(!events::is_loopback_only_event("analysis-progress"));
     }
 }

@@ -1213,8 +1213,11 @@ mod tests {
         drop(master);
 
         let app = api::router(ApiState {
-            app_data_dir: master_dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: ValidTokens::default(),
             pairings: PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1356,8 +1359,11 @@ mod tests {
         drop(master);
 
         let app = api::router(ApiState {
-            app_data_dir: master_dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: ValidTokens::default(),
             pairings: PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1498,8 +1504,11 @@ mod tests {
         drop(master);
 
         let app = api::router(ApiState {
-            app_data_dir: master_dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: ValidTokens::default(),
             pairings: PairingRegistry::default(),
             cast_tickets: Default::default(),
@@ -1639,8 +1648,11 @@ mod tests {
         drop(master);
 
         let app = api::router(ApiState {
-            app_data_dir: master_dir.path().to_path_buf(),
-            app: None,
+            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
             tokens: ValidTokens::default(),
             pairings: PairingRegistry::default(),
             cast_tickets: Default::default(),

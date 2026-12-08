@@ -10,6 +10,18 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### API
+- **`GET /api/events`（Server-Sent Events）を追加**: `library-changed`・`analysis-progress`・`now-playing-changed`・`rip-progress` などのイベントを、WebView へ送るのと同じ名前・ペイロードで SSE として流す。認証はほかの GET と同じ（LAN はトークン必須）。`pairing-requested` はセッション ID とコードを含むので、この PC 自身からの接続にだけ流す。`GET /api/health` に `mode`（`desktop` / `server`）・`pid`・`capabilities`（`remotePlayback` / `analysis` / `transcode`）を追加（既存のフィールドは変えていない）。 (#88)
+- 内部: ヘッドレスのサーバー単体起動に向けて、API サーバー・解析ワーカー・CD 取り込み・ffmpeg の解決が `AppHandle` に直接依存しないようにした（`AppCtx` / `EventSink`）。デスクトップの挙動は変えていない。 (#88)
+
+### English
+
+#### API
+- **Added `GET /api/events` (Server-Sent Events)**: streams events such as `library-changed`, `analysis-progress`, `now-playing-changed` and `rip-progress` with the same names and payloads sent to the WebView. Authentication follows the other GET endpoints (LAN requires a token). `pairing-requested` carries the session ID and code, so it is only sent to connections from this PC. `GET /api/health` now also returns `mode` (`desktop` / `server`), `pid` and `capabilities` (`remotePlayback` / `analysis` / `transcode`); existing fields are unchanged. (#88)
+- Internal: the API server, analysis worker, CD ripping and ffmpeg resolution no longer depend on `AppHandle` directly (`AppCtx` / `EventSink`), in preparation for a headless server mode. Desktop behavior is unchanged. (#88)
+
 ## [v0.24.0] - 2026-12-07
 
 ### 日本語

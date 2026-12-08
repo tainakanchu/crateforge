@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Emitter, Manager};
+use crate::app_ctx::AppCtx;
 
 use crate::db::analysis::ANALYSIS_VERSION;
 use crate::db::Database;
@@ -47,21 +47,26 @@ struct Job {
 
 /// バックグラウンド解析ワーカへのハンドル (Tauri managed state)。
 /// `Sender` は `!Sync` なので `Mutex` で包んで Sync 化する。
+/// `Clone` は Arc の複製だけ。API サーバー (`ApiState`) にも同じワーカへのハンドルを渡すため
+/// (AppHandle の managed state を経由せずに投入できるようにする、#88)。
+#[derive(Clone)]
 pub struct Analyzer {
-    tx: Mutex<Sender<Job>>,
+    tx: Arc<Mutex<Sender<Job>>>,
     /// キュー待ち + 処理中の ID 数 (概数)。投入時に加算し、ワーカがスキップ/処理した分を減算する。
     /// ワーカ側の重複排除・解析済みスキップ前の件数を含むので、ジョブ開始までは多めに出ることがある。
     pending: Arc<AtomicUsize>,
 }
 
 impl Analyzer {
-    pub fn new(app: AppHandle) -> Self {
+    /// ワーカを起動する。DB は `ctx.app_data_dir` から開き、進捗は `ctx.events` へ送る
+    /// (デスクトップでは従来どおり WebView に `analysis-progress` が届く)。
+    pub fn new(ctx: AppCtx) -> Self {
         let (tx, rx) = channel::<Job>();
         let pending = Arc::new(AtomicUsize::new(0));
         let worker_pending = Arc::clone(&pending);
-        std::thread::spawn(move || worker(app, rx, worker_pending));
+        std::thread::spawn(move || worker(ctx, rx, worker_pending));
         Analyzer {
-            tx: Mutex::new(tx),
+            tx: Arc::new(Mutex::new(tx)),
             pending,
         }
     }
@@ -99,22 +104,21 @@ fn release(pending: &AtomicUsize, n: usize) {
     });
 }
 
-fn open_db(app: &AppHandle) -> Result<Database, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    Database::open(&dir).map_err(|e| e.to_string())
+fn open_db(ctx: &AppCtx) -> Result<Database, String> {
+    Database::open(&ctx.app_data_dir).map_err(|e| e.to_string())
 }
 
-fn worker(app: AppHandle, rx: Receiver<Job>, pending: Arc<AtomicUsize>) {
+fn worker(ctx: AppCtx, rx: Receiver<Job>, pending: Arc<AtomicUsize>) {
     while let Ok(job) = rx.recv() {
-        process_batch(&app, job.ids, job.force, &pending);
+        process_batch(&ctx, job.ids, job.force, &pending);
     }
 }
 
 /// 1 ジョブを処理する。`pending` はジョブの ID 数ぶん加算済みの前提で、
 /// スキップした分は絞り込み直後に、解析した分は 1 曲ごとに減算する。
-fn process_batch(app: &AppHandle, ids: Vec<i64>, force: bool, pending: &AtomicUsize) {
+fn process_batch(ctx: &AppCtx, ids: Vec<i64>, force: bool, pending: &AtomicUsize) {
     let submitted = ids.len();
-    let db = match open_db(app) {
+    let db = match open_db(ctx) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("analyzer: open db failed: {e}");
@@ -149,7 +153,8 @@ fn process_batch(app: &AppHandle, ids: Vec<i64>, force: bool, pending: &AtomicUs
     if total == 0 {
         return;
     }
-    let _ = app.emit("analysis-progress", AnalysisProgress::Start { total });
+    ctx.events
+        .emit("analysis-progress", AnalysisProgress::Start { total });
 
     let mut analyzed = 0usize;
     let mut failed = 0usize;
@@ -166,7 +171,7 @@ fn process_batch(app: &AppHandle, ids: Vec<i64>, force: bool, pending: &AtomicUs
         } else {
             analyzed += 1;
         }
-        let _ = app.emit(
+        ctx.events.emit(
             "analysis-progress",
             AnalysisProgress::Item {
                 track_id: *id,
@@ -177,7 +182,7 @@ fn process_batch(app: &AppHandle, ids: Vec<i64>, force: bool, pending: &AtomicUs
         );
     }
 
-    let _ = app.emit(
+    ctx.events.emit(
         "analysis-progress",
         AnalysisProgress::Finished { analyzed, failed },
     );
