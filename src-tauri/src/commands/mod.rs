@@ -3,6 +3,8 @@
 //! Tauri コマンドそのものは中で cfg している)。
 
 #[cfg(feature = "desktop")]
+pub mod activity;
+#[cfg(feature = "desktop")]
 pub mod analysis;
 pub mod api;
 #[cfg(feature = "desktop")]

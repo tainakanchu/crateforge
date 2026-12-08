@@ -67,6 +67,7 @@ export const ICON_PATHS: Record<string, string> = {
   // 再生先 (Google Cast)
   cast: '<path d="M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><path d="M2 12a9 9 0 018 8"/><path d="M2 16a5 5 0 014 4"/><path d="M2 20h.01"/>',
   laptop: '<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M2 19h20"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/>',
   refresh: '<path d="M21 12a9 9 0 11-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   // ツールバー (#254): 取り込み (トレイへ入れる) / USB 書き出し / 右ペイン付きウィンドウ。
   // download / upload は別々の操作に使い回さない。

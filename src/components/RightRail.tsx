@@ -9,6 +9,7 @@ import type { BpmTolOpt } from "../store/useStore";
 import * as playbackApi from "../api/playback";
 import * as playlistsApi from "../api/playlists";
 import * as libraryApi from "../api/library";
+import { newActivityGroup } from "../api/activity";
 import * as analysisApi from "../api/analysis";
 import * as audition from "../lib/audition";
 import { isCasting } from "../api/cast";
@@ -734,14 +735,17 @@ export function RightRail({
     if (!name.trim()) return;
     setSaveNameInput(null);
     try {
-      const pl = await playlistsApi.createPlaylist(name.trim(), null, false);
+      // 作成と曲の追加は操作履歴で 1 件にまとめる (#126)。
+      const group = newActivityGroup();
+      const pl = await playlistsApi.createPlaylist(name.trim(), null, false, group);
       await playlistsApi.addTracksToPlaylist(
         pl.playlistId,
         crate.map((t) => t.trackId),
+        group,
       );
       clearCrate();
+      // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
       onPlaylistsChanged();
-      pushToast("success", `「${name.trim()}」として保存しました`);
     } catch (err) {
       pushToast("error", `プレイリストの保存に失敗しました: ${err}`);
     }

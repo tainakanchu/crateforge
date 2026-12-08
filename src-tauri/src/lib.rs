@@ -358,6 +358,7 @@ fn run_desktop() {
             commands::library::search_tracks,
             commands::library::get_library_stats,
             commands::library::update_track,
+            commands::library::update_tracks,
             commands::library::set_track_rating,
             commands::library::set_tracks_rating,
             commands::library::add_genre_tag,
@@ -389,6 +390,10 @@ fn run_desktop() {
             commands::library::preview_delete_tracks,
             commands::library::reveal_in_file_manager,
             // artwork
+            commands::activity::list_activity,
+            commands::activity::latest_undoable_activity,
+            commands::activity::get_activity,
+            commands::activity::undo_activity,
             commands::artwork::set_artwork_from_data,
             commands::artwork::set_artwork_from_file,
             commands::artwork::remove_artwork,

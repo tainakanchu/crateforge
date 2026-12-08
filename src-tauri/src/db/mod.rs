@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod analysis;
 pub mod backup;
 pub mod duplicates;
@@ -126,6 +127,49 @@ impl Database {
     /// 複数の書き込みをまとめるトランザクションを開始する (commit で確定、drop で rollback)。
     pub fn write_txn(&self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
         self.conn.unchecked_transaction()
+    }
+
+    /// 入れ子にできる書き込みトランザクション。まだトランザクションの外なら新しく始め
+    /// (`immediate` なら最初から書き込みロックを取る)、既に外側のトランザクションの中なら
+    /// 何もしない ([`WriteTxn::Nested`]: 確定・取り消しは外側に任せる)。
+    /// 内側の手順がエラーを返したら、外側はそのエラーで全体を取り消す前提 (途中まで書いた分も外側の rollback で消える)。
+    pub(crate) fn nested_txn(&self, immediate: bool) -> rusqlite::Result<WriteTxn<'_>> {
+        if !self.conn.is_autocommit() {
+            return Ok(WriteTxn::Nested(&self.conn));
+        }
+        let behavior = if immediate {
+            rusqlite::TransactionBehavior::Immediate
+        } else {
+            rusqlite::TransactionBehavior::Deferred
+        };
+        Ok(WriteTxn::Own(rusqlite::Transaction::new_unchecked(
+            &self.conn, behavior,
+        )?))
+    }
+}
+
+/// [`Database::nested_txn`] のトランザクション。`Own` は drop で rollback、`Nested` は外側に任せる。
+pub(crate) enum WriteTxn<'a> {
+    Own(rusqlite::Transaction<'a>),
+    Nested(&'a Connection),
+}
+
+impl std::ops::Deref for WriteTxn<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            WriteTxn::Own(t) => t,
+            WriteTxn::Nested(c) => c,
+        }
+    }
+}
+
+impl WriteTxn<'_> {
+    pub(crate) fn commit(self) -> Result<()> {
+        match self {
+            WriteTxn::Own(t) => t.commit(),
+            WriteTxn::Nested(_) => Ok(()),
+        }
     }
 }
 
@@ -298,6 +342,8 @@ fn migrate(conn: &Connection) -> Result<()> {
     migrate_smart_rating_literals(conn)?;
     // 再生キュー / 再生状態の永続化 (#159)。
     playback::migrate_playback_tables(conn)?;
+    // 操作履歴 (#126)。
+    activity::migrate_activity_table(conn)?;
     // キャッシュ無効化用の世代カウンタとトリガ (#213)。テーブルを作り直すマイグレーション
     // (migrate_track_analysis など) でトリガが消えるので、それらの後 = 最後に張る。
     generation::install(conn)?;

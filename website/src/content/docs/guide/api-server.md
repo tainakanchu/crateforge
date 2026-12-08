@@ -279,6 +279,16 @@ API 経由の変更は `library-changed` イベントで起動中アプリの UI
 変更があったことだけを覚えておきます。最後に `POST /api/library/notify` を送ると、覚えておいた分をまとめて 1 回反映します
 （応答 `{ notified, artworkChanged }`。覚えた分が無ければ何もしません）。大量の書き込みをスクリプトで流すときに使います。
 
+### 操作履歴と元に戻す
+
+デスクトップと API の変更は操作履歴に残ります（API は 1 リクエスト = 1 件、出所は `api`）。
+
+- `GET /api/activity`（`?limit=50`（最大 200）、`?beforeId=`） — 新しい順の一覧 `{ items }`。各要素は `id` / `createdAt` / `source`（`desktop` / `api` / `sync`（母艦への書き戻し・送信・退避））/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` など。LAN からもトークン付きで読めます。
+- `GET /api/activity/{id}` — 上記に `changes: [{ target, field, before, after }]` を加えた詳細。無ければ `404`。LAN からも読めます。
+- `POST /api/activity/{id}/undo`（ボディ任意 `{ "partial": true }`） — 現在の状態に逆の変更を適用します。成功は `200 { status: "undone", activity, reverted, skipped }`。
+  対象がその後に変わっていたら何もせず `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }`（`partial: true` なら一致する項目だけ戻す）。
+  取り消し済み・戻せない記録も `409`、無ければ `404`。**ループバック専用**（LAN からは `403`）。
+
 ### AI 選曲（dj-curator）
 
 このリポジトリは Claude Code の **plugin marketplace** にもなっています。

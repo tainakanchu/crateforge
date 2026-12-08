@@ -61,6 +61,8 @@ export type CommandId =
   | "hideRightPane"
   | "openSettings"
   | "openShortcutHelp"
+  | "openActivity"
+  | "undo"
   | "openCommandPalette"
   | "newPlaylist"
   | "newSmartPlaylist"
@@ -107,7 +109,6 @@ export type CommandId =
   // セット
   | "smoothCrate"
   | "gigReadiness";
-// #126 (Activity History + Undo) が入ったら "undo" をここと COMMANDS / actions.ts に 1 つずつ足す。
 
 const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
   importFiles: {
@@ -180,6 +181,20 @@ const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
     keys: ["?"],
     group: "app",
     keywords: ["keyboard shortcuts", "help", "keys"],
+  },
+  openActivity: {
+    label: "履歴",
+    icon: "clock",
+    group: "app",
+    keywords: ["activity", "history", "undo", "操作履歴", "元に戻す"],
+  },
+  // 直近の戻せる操作 (このアプリの操作) を取り消す (#126)。入力欄の中では効かない (文字の取り消しを奪わない)。
+  undo: {
+    label: "元に戻す",
+    icon: "undo",
+    keys: ["Mod", "Z"],
+    group: "app",
+    keywords: ["undo", "revert", "取り消し", "もとにもどす"],
   },
   openCommandPalette: {
     label: "コマンドパレット",

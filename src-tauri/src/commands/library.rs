@@ -158,19 +158,35 @@ pub async fn rescan_file_existence(app: AppHandle) -> Result<FileCheckSummary, S
     Ok(summary)
 }
 
+/// [`relocate_track_file`] の結果。`recorded` が false (同じパスを指定し直した = 変更なし) なら
+/// 操作履歴に記録しておらず記録のトーストも出ないので、画面が成功を知らせる。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocatedTrack {
+    #[serde(flatten)]
+    pub track: Track,
+    pub recorded: bool,
+}
+
 /// 曲の実ファイルの場所を手動で指定し直す (「ファイルの場所を指定…」)。
 /// 指定パスが実在するファイルか検証してから location を書き換え、`file_exists = 1` にする。
 /// 更新後の Track を返し、`library-changed` を送る (一覧・ジャケットを再読み込みさせる)。
 #[tauri::command(async)]
-pub fn relocate_track_file(app: AppHandle, track_id: i64, path: String) -> Result<Track, String> {
+pub fn relocate_track_file(
+    app: AppHandle,
+    track_id: i64,
+    path: String,
+) -> Result<RelocatedTrack, String> {
     let db = open_db(&app)?;
-    let track = importer::relocate_track(&db, track_id, &path)?;
+    let mut journal = crate::commands::activity::journal(None);
+    let track = journal.relink_track(&db, track_id, &path)?;
+    let recorded = crate::commands::activity::commit(&app, &db, journal);
     // 参照先ファイルが変わり埋め込みアートワークも変わりうるので artworkChanged を立てる (#213)。
     let _ = app.emit(
         "library-changed",
         serde_json::json!({ "playlistId": null, "artworkChanged": true }),
     );
-    Ok(track)
+    Ok(RelocatedTrack { track, recorded })
 }
 
 #[tauri::command(async)]
@@ -307,13 +323,44 @@ pub fn get_library_stats(app: AppHandle) -> Result<LibraryStats, String> {
 /// GUI では、対象の曲が無くても、タグ書き戻し・移動に失敗しても成功として返す
 /// (失敗は警告ログに留め、編集自体は確定させる)。
 #[tauri::command]
-pub fn update_track(app: AppHandle, track_id: i64, mut edits: TrackEdit) -> Result<(), String> {
+pub fn update_track(
+    app: AppHandle,
+    track_id: i64,
+    mut edits: TrackEdit,
+    activity_group: Option<String>,
+) -> Result<(), String> {
     let db = open_db(&app)?;
     // rating は星クリック (set_track_rating) と同じく 0..=100 に収める (GUI は範囲外を送らない)。
     edits.rating = edits.rating.map(crate::rating::clamp_rating);
-    crate::library::edit::apply_track_edit(&db, track_id, &edits)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let mut journal = crate::commands::activity::journal(activity_group);
+    let result = journal.apply_track_edit(&db, track_id, &edits);
+    crate::commands::activity::commit(&app, &db, journal);
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// 複数曲に同じ編集を当てる (Get Info の複数曲・単曲の保存)。手順は [`update_track`] と同じで、
+/// 曲ごとに DB 更新 → タグ書き戻し → 整理を行う。操作履歴は 1 回だけ記録する (曲ごとに記録を
+/// 書き直さない)。途中の曲で失敗したらそこで止め、それまでの分を記録してからエラーを返す。
+#[tauri::command(async)]
+pub fn update_tracks(
+    app: AppHandle,
+    track_ids: Vec<i64>,
+    mut edits: TrackEdit,
+    activity_group: Option<String>,
+) -> Result<(), String> {
+    let db = open_db(&app)?;
+    edits.rating = edits.rating.map(crate::rating::clamp_rating);
+    let checked = crate::library::edit::check_edit(&edits).map_err(|e| e.to_string())?;
+    let mut journal = crate::commands::activity::journal(activity_group);
+    let mut result = Ok(());
+    for id in track_ids {
+        if let Err(e) = journal.edit_track(&db, id, &checked) {
+            result = Err(e.to_string());
+            break;
+        }
+    }
+    crate::commands::activity::commit(&app, &db, journal);
+    result
 }
 
 /// 整理先 (ライブラリルート) を取得する。未設定なら `None`。
@@ -364,17 +411,36 @@ pub fn set_search_fold_level(app: AppHandle, level: String) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn set_track_rating(app: AppHandle, track_id: i64, rating: i64) -> Result<(), String> {
+pub fn set_track_rating(
+    app: AppHandle,
+    track_id: i64,
+    rating: i64,
+    activity_group: Option<String>,
+) -> Result<(), String> {
     let db = open_db(&app)?;
-    db.set_rating(track_id, rating).map_err(|e| e.to_string())
+    let mut journal = crate::commands::activity::journal(activity_group);
+    journal
+        .set_rating(&db, &[track_id], rating)
+        .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
+    Ok(())
 }
 
 /// 複数曲に同じ rating を付ける (全選択でも 1 回の呼び出し・1 トランザクション)。
 #[tauri::command(async)]
-pub fn set_tracks_rating(app: AppHandle, track_ids: Vec<i64>, rating: i64) -> Result<(), String> {
+pub fn set_tracks_rating(
+    app: AppHandle,
+    track_ids: Vec<i64>,
+    rating: i64,
+    activity_group: Option<String>,
+) -> Result<(), String> {
     let db = open_db(&app)?;
-    db.set_rating_many(&track_ids, rating)
-        .map_err(|e| e.to_string())
+    let mut journal = crate::commands::activity::journal(activity_group);
+    journal
+        .set_rating(&db, &track_ids, rating)
+        .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
+    Ok(())
 }
 
 /// `add_genre_tag` / `remove_genre_tag` の結果 (`POST /api/tracks/genre-tags/*` と同じ形)。
@@ -395,12 +461,16 @@ fn edit_genre_tags_blocking(
     track_ids: &[i64],
     add: &[String],
     remove: &[String],
+    activity_group: Option<String>,
 ) -> Result<GenreTagResult, String> {
     let db = open_db(app)?;
     let add: Vec<&str> = add.iter().map(String::as_str).collect();
     let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
-    let outcome = crate::library::genre::edit_genre_tags(&db, track_ids, &add, &remove)
+    let mut journal = crate::commands::activity::journal(activity_group);
+    let outcome = journal
+        .edit_genre_tags(&db, track_ids, &add, &remove)
         .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(app, &db, journal);
     if let Some((_, e)) = outcome.db_errors.first() {
         return Err(e.to_string());
     }
@@ -418,8 +488,9 @@ pub fn add_genre_tag(
     app: AppHandle,
     track_ids: Vec<i64>,
     tag: String,
+    activity_group: Option<String>,
 ) -> Result<GenreTagResult, String> {
-    edit_genre_tags_blocking(&app, &track_ids, &[tag], &[])
+    edit_genre_tags_blocking(&app, &track_ids, &[tag], &[], activity_group)
 }
 
 #[tauri::command(async)]
@@ -427,8 +498,9 @@ pub fn remove_genre_tag(
     app: AppHandle,
     track_ids: Vec<i64>,
     tag: String,
+    activity_group: Option<String>,
 ) -> Result<GenreTagResult, String> {
-    edit_genre_tags_blocking(&app, &track_ids, &[], &[tag])
+    edit_genre_tags_blocking(&app, &track_ids, &[], &[tag], activity_group)
 }
 
 /// 複数のジャンルタグの追加・削除をまとめて適用する (Get Info の複数曲編集)。
@@ -439,8 +511,9 @@ pub fn edit_genre_tags(
     track_ids: Vec<i64>,
     add: Vec<String>,
     remove: Vec<String>,
+    activity_group: Option<String>,
 ) -> Result<GenreTagResult, String> {
-    edit_genre_tags_blocking(&app, &track_ids, &add, &remove)
+    edit_genre_tags_blocking(&app, &track_ids, &add, &remove, activity_group)
 }
 
 #[tauri::command]
@@ -465,19 +538,35 @@ pub fn get_track_tags(app: AppHandle, track_id: i64) -> Result<Vec<Tag>, String>
 
 /// 複数曲に同じ first-class Tag を付与 (`mood:dreamy` / free は `bridge`)。
 #[tauri::command]
-pub fn add_track_tags(app: AppHandle, track_ids: Vec<i64>, tag: String) -> Result<(), String> {
+pub fn add_track_tags(
+    app: AppHandle,
+    track_ids: Vec<i64>,
+    tag: String,
+    activity_group: Option<String>,
+) -> Result<(), String> {
     let db = open_db(&app)?;
-    db.add_tag_to_tracks(&track_ids, &tag)
+    let mut journal = crate::commands::activity::journal(activity_group);
+    journal
+        .add_tag(&db, &track_ids, &tag)
         .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
     Ok(())
 }
 
 /// 複数曲から同じ first-class Tag を除去。
 #[tauri::command]
-pub fn remove_track_tags(app: AppHandle, track_ids: Vec<i64>, tag: String) -> Result<(), String> {
+pub fn remove_track_tags(
+    app: AppHandle,
+    track_ids: Vec<i64>,
+    tag: String,
+    activity_group: Option<String>,
+) -> Result<(), String> {
     let db = open_db(&app)?;
-    db.remove_tag_from_tracks(&track_ids, &tag)
+    let mut journal = crate::commands::activity::journal(activity_group);
+    journal
+        .remove_tag(&db, &track_ids, &tag)
         .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
     Ok(())
 }
 
@@ -610,8 +699,11 @@ pub fn delete_tracks(
         return Ok(0);
     }
     let db = open_db(&app)?;
-    let removed = crate::library::delete::remove_tracks(&db, &track_ids, delete_files)
+    let mut journal = crate::commands::activity::journal(None);
+    let removed = journal
+        .remove_tracks(&db, &track_ids, delete_files)
         .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
 
     // 再生中 / キューに残っている曲を落とす。対象は要求された id 全部 (消えた曲 removed を
     // 含む。DB に行が無かった id も、キューに古いまま残っていれば一緒に掃除する: 従来どおり)。
