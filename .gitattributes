@@ -1,0 +1,3 @@
+# ゴールデンテストの期待値はバイト単位で比べるので、改行を変換させない (Windows の autocrlf 対策)。
+src-tauri/src/itunes_xml/testdata/** -text
+src-tauri/src/library_snapshot/testdata/** -text

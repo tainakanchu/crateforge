@@ -81,7 +81,7 @@ description: 欄的新增 / 排序 / 寬度，列高、封面、右側欄的調�
 | `comment:classic` | 註解的部分比對 |
 | `year:2018` / `year:2015-2020` | 發行年（單一 / 範圍） |
 | `rating:5` / `rating:4-5` / `rating:0` | 星等 0〜5（`rating:0` 為未評分；整數 `n` 包含 n〜n.5 星） |
-| `rating:3.5` / `rating:3.5-5` / `rating:>=3.5` / `rating:<3` | 半星（0.5 為單位）與比較運算子 `>=` `>` `<=` `<` |
+| `rating:3.5` / `rating:3.0` / `rating:3.5-5` / `rating:>=3.5` / `rating:<3` | 半星（0.5 為單位）與比較運算子 `>=` `>` `<=` `<`。帶小數點的值只符合該星等（`rating:3.0` 只有 3 星，`rating:3.5` 只有 3.5 星）。整數的比較把 n〜n.5 星視為一組（`rating:>3` 為 4 星以上，`rating:<=3` 為 3.5 星以下，`rating:>3.0` 為 3.5 星以上） |
 | `bpm:128` / `bpm:120-128` | BPM（單一值為 ±2；優先採用解析值） |
 | `key:8A` / `key:1m` / `key:Am` | 鍵的完全比對；Camelot、Open Key、Classic（`F#m`、`Db`，`G#m` = `Abm` 等同音異名也可）皆可，不分大小寫（有手動覆寫時以覆寫值判定） |
 | `key:compat:8A` | 與 8A 和聲相容的鍵（8A / 8B / 7A / 9A） |
