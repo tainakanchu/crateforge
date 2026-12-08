@@ -116,8 +116,9 @@ export async function getPreviewMode(): Promise<boolean> {
   return invoke("get_preview_mode");
 }
 
-/// 起動時に前回の再生キュー / 再生状態を DB から復元したか (#159)。
-/// true ならバックエンドの shuffle / repeat / volume が正。
+/// マウント時の同期の向き。true ならバックエンドの音量・シャッフル・リピートを取り込む
+/// (起動時に再生状態を復元した、またはこのプロセスで既にウィンドウが同期した = トレイ常駐で
+/// あとから開いたウィンドウ)。false (起動して最初のマウントで復元なし) ならストアの値を押し込む。
 export async function getPlaybackRestored(): Promise<boolean> {
   return invoke("get_playback_restored");
 }

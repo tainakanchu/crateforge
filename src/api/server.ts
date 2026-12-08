@@ -2,7 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface ApiServerStatus {
+  /** 実際に使う有効フラグ。サーバーとして起動中 (serverMode) は設定に関係なく true。 */
   enabled: boolean;
+  /** 保存されている設定の「有効」。設定を保存し直すときはこちらを送る (serverMode の true を保存しない)。 */
+  configuredEnabled: boolean;
   running: boolean;
   /** 稼働中は実際に待ち受けているポート (フォールバック後)、停止中は設定値。 */
   port: number;

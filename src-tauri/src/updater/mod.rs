@@ -274,8 +274,10 @@ fn apply_portable_update(zip_bytes: &[u8]) -> Result<String, String> {
         return Err(format!("差し替えに失敗: {e}"));
     }
 
-    // 新しい exe を起動（現プロセスは呼び出し側で終了する）。
+    // 新しい exe を起動（現プロセスは呼び出し側で終了する）。起動したときの引数
+    // (`--server` / `--port` / `--lan` / `--data-dir` など) をそのまま渡す。
     std::process::Command::new(&cur)
+        .args(std::env::args_os().skip(1))
         .spawn()
         .map_err(|e| format!("再起動に失敗: {e}"))?;
     Ok(cur.to_string_lossy().to_string())

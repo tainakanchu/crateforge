@@ -237,13 +237,9 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         .manage(transient::TransientTracks::default());
     // トレイ常駐: API サーバーは設定に関係なく起動し、ポート・LAN 公開は起動引数を優先する。
     // ペアリング要求の OS 通知のプラグインもこのときだけ入れる (通常起動は従来の構成のまま)。
+    // (トレイ常駐かどうか・起動引数は LaunchState::server だけを見る。commands::api::server_args)
     let builder = match &launch_state.server {
-        Some(args) => builder
-            .manage(commands::api::ServerOverride {
-                port: args.port,
-                lan: args.lan,
-            })
-            .plugin(tauri_plugin_notification::init()),
+        Some(_) => builder.plugin(tauri_plugin_notification::init()),
         None => builder,
     };
     builder
@@ -610,6 +606,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             // updater
             commands::updater::check_for_update,
             commands::updater::download_and_run_update,
+            commands::updater::quit_app,
             // smtc
             commands::smtc::update_smtc,
             // 内蔵 API サーバー
@@ -666,9 +663,27 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         .run(move |app, event| {
             // macOS: Finder の「このアプリで開く」/ 既定のプレーヤーで開いたファイルは
             // argv ではなくこのイベントで届く (起動直後はフロントより先に来うる)。
+            // トレイ常駐でウィンドウが無ければ、開いたファイルを受け取るためにウィンドウも開く。
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &event {
+                if app.try_state::<desktop_mode::SetupDone>().is_some()
+                    && app.get_webview_window(desktop_mode::MAIN_WINDOW).is_none()
+                {
+                    desktop_mode::show_main_window(app);
+                }
                 open_with::receive(app, open_with::paths_from_urls(urls));
+            }
+            // macOS: 起動中のアプリをもう一度開いた (Dock のクリック・Finder・Spotlight) ときは
+            // single-instance を通らずこのイベントになる。ウィンドウが無ければ開く (トレイ常駐で閉じたあと)。
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = &event
+            {
+                if !*has_visible_windows && app.try_state::<desktop_mode::SetupDone>().is_some() {
+                    desktop_mode::show_main_window(app);
+                }
             }
             // トレイ常駐: 最後のウィンドウを閉じても終了しない (トレイの「終了」は app.exit なので止めない)。
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
@@ -697,12 +712,14 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 // 実行中の rbx-cli (USB 書き出し) を孤児にしない。
                 commands::usb_export::shutdown(app);
                 // API サーバーを止める (トレイ常駐が書いた server-port も消す。トレイの「終了」で
-                // 既に止めていれば何もしない)。開いている SSE もここで閉じる。
+                // 既に止めていれば何もしない)。開いている SSE もここで閉じる。終了中はメインスレッドを
+                // 長く止めない (次の起動の single-instance の転送を受けられない時間を短くする) ため、
+                // グレースフル停止は短く待って、終わらなければ打ち切る (プロセスがすぐ終わるので十分)。
                 let ctrl = app
                     .try_state::<Mutex<Option<api::ServerControl>>>()
                     .and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
                 if let Some(c) = ctrl {
-                    c.stop();
+                    c.stop_within(std::time::Duration::from_millis(500));
                 }
             }
         });

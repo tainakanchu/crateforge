@@ -465,7 +465,9 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       return;
     }
     try {
-      const next = await serverApi.setApiServerConfig(true, port);
+      // 「有効」は保存されている設定の値を送る。サーバーとして起動中 (serverMode) の enabled は
+      // 起動引数で強制された true なので、それを保存すると次の通常起動で API サーバーが動いてしまう。
+      const next = await serverApi.setApiServerConfig(apiStatus.configuredEnabled, port);
       setApiStatus(next);
       setPortInput(String(next.configuredPort));
     } catch (err) {

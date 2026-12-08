@@ -41,8 +41,11 @@ pub const KEY_TOKEN: &str = "api_token";
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiServerStatus {
-    /// 設定上の有効フラグ (起動失敗していても enabled=true はあり得る)。
+    /// 実際に使う有効フラグ (起動失敗していても enabled=true はあり得る)。トレイ常駐
+    /// (`server_mode`) では設定に関係なく true。保存し直すときは `configured_enabled` を使う。
     pub enabled: bool,
+    /// 保存されている設定の「有効」。トレイ常駐でも設定の値のまま (次の通常起動で使われる値)。
+    pub configured_enabled: bool,
     /// 実際に待受中か (managed state にハンドルがあるか)。
     pub running: bool,
     /// 稼働中は実 bind ポート (フォールバック後の実ポート)、停止中は設定値。
@@ -62,19 +65,19 @@ pub struct ApiServerStatus {
     pub server_mode: bool,
 }
 
-/// トレイ常駐 (`--server`) で起動したときの上書き (managed state、#88)。これがあると
+/// トレイ常駐 (`--server`) で起動したときの引数 (`LaunchState::server`、#88)。これがあると
 /// API サーバーは設定の「有効」に関係なく起動し、ポートと LAN 公開は起動引数を優先する
-/// (ヘッドレスと同じ決め方: `server_mode::resolve_listen`)。通常起動では manage しない。
+/// (ヘッドレスと同じ決め方: `server_mode::resolve_listen`)。通常起動では `None`。
 #[cfg(feature = "desktop")]
-pub struct ServerOverride {
-    pub port: Option<u16>,
-    pub lan: Option<bool>,
+fn server_args(app: &AppHandle) -> Option<crate::cli::ServerArgs> {
+    app.try_state::<crate::desktop_mode::LaunchState>()
+        .and_then(|s| s.server.clone())
 }
 
 /// 設定 (enabled, port, lan_enabled, token) に、トレイ常駐の上書きを反映する。
 #[cfg(feature = "desktop")]
 fn apply_override(
-    ov: Option<&ServerOverride>,
+    ov: Option<&crate::cli::ServerArgs>,
     cfg: (bool, u16, bool, Option<String>),
 ) -> (bool, u16, bool, Option<String>) {
     let (enabled, port, lan, token) = cfg;
@@ -91,10 +94,7 @@ fn apply_override(
 #[cfg(feature = "desktop")]
 fn effective_config(app: &AppHandle) -> Result<(bool, u16, bool, Option<String>), String> {
     let cfg = read_full_config(app)?;
-    Ok(apply_override(
-        app.try_state::<ServerOverride>().as_deref(),
-        cfg,
-    ))
+    Ok(apply_override(server_args(app).as_ref(), cfg))
 }
 
 /// ランダムな 48 文字の hex トークンを生成する。
@@ -186,8 +186,8 @@ pub fn get_api_server_status(
     app: AppHandle,
     server: State<'_, Mutex<Option<api::ServerControl>>>,
 ) -> Result<ApiServerStatus, String> {
-    let server_mode = app.try_state::<ServerOverride>().is_some();
-    let (_, configured_port, _, _) = read_full_config(&app)?;
+    let server_mode = server_args(&app).is_some();
+    let (configured_enabled, configured_port, _, _) = read_full_config(&app)?;
     let (enabled, port, lan_enabled, token) = effective_config(&app)?;
     let guard = server.lock().map_err(|e| e.to_string())?;
     let running = guard.is_some();
@@ -236,6 +236,7 @@ pub fn get_api_server_status(
     let token_out = if lan_enabled { token } else { None };
     Ok(ApiServerStatus {
         enabled,
+        configured_enabled,
         running,
         port: effective_port,
         configured_port,
@@ -262,13 +263,15 @@ pub fn set_api_server_config(
     enabled: bool,
     port: u16,
 ) -> Result<ApiServerStatus, String> {
-    // 1. 設定を永続化。
+    // 1. 設定を永続化 (トレイ常駐では「有効」を書き換えない。persist_server_config を参照)。
     {
         let db = open_db(&app)?;
-        db.set_state(KEY_ENABLED, if enabled { "true" } else { "false" })
-            .map_err(|e| e.to_string())?;
-        db.set_state(KEY_PORT, &port.to_string())
-            .map_err(|e| e.to_string())?;
+        persist_server_config(
+            &db,
+            enabled,
+            port,
+            server_args(&app).is_some(),
+        )?;
     }
 
     // 2. 既存ハンドルがあれば停止する。
@@ -309,6 +312,24 @@ pub fn set_api_server_config(
     // 4. 反映後の状態を返す。
     notify_cast(&app);
     get_api_server_status(app, server)
+}
+
+/// [`set_api_server_config`] の永続化。トレイ常駐 (`server_override`) では、画面の「有効」は
+/// 起動引数で強制された値 (常に true) なので保存しない (保存すると、次に通常起動したときに
+/// 有効にしたつもりの無い API サーバーが起動してしまう)。ポートはユーザーが入力した値なので保存する。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub(crate) fn persist_server_config(
+    db: &crate::db::Database,
+    enabled: bool,
+    port: u16,
+    server_override: bool,
+) -> Result<(), String> {
+    if !server_override {
+        db.set_state(KEY_ENABLED, if enabled { "true" } else { "false" })
+            .map_err(|e| e.to_string())?;
+    }
+    db.set_state(KEY_PORT, &port.to_string())
+        .map_err(|e| e.to_string())
 }
 
 /// アプリ起動時に「前回 enabled」だった場合へ自動起動する (setup から呼ぶ)。
@@ -491,6 +512,30 @@ pub fn lan_qr_svg(data: String) -> Result<String, String> {
     Ok(svg_str)
 }
 
+#[cfg(test)]
+mod persist_tests {
+    use super::*;
+
+    /// トレイ常駐で設定画面からポートを適用しても、保存済みの「有効」(OFF) は変えない。
+    #[test]
+    fn tray_mode_does_not_persist_forced_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(dir.path()).unwrap();
+        persist_server_config(&db, true, 9000, true).unwrap();
+        let (enabled, port, _, _) = read_config_from_db(&db).unwrap();
+        assert!(!enabled, "forced enabled must not be saved in tray mode");
+        assert_eq!(port, 9000);
+        // 既に保存済みの OFF も上書きしない。
+        db.set_state(KEY_ENABLED, "false").unwrap();
+        persist_server_config(&db, true, 9001, true).unwrap();
+        assert!(!read_config_from_db(&db).unwrap().0);
+        // 通常起動では従来どおり保存する。
+        persist_server_config(&db, true, 9002, false).unwrap();
+        assert_eq!(read_config_from_db(&db).unwrap().0, true);
+        assert_eq!(read_config_from_db(&db).unwrap().1, 9002);
+    }
+}
+
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
@@ -501,17 +546,17 @@ mod tests {
         // 通常起動は設定どおり。
         assert_eq!(apply_override(None, cfg()), cfg());
         // トレイ常駐は設定が OFF でも起動し、起動引数がポート・LAN 公開より優先。
-        let ov = ServerOverride {
+        let ov = crate::cli::ServerArgs {
             port: Some(0),
-            lan: None,
+            ..Default::default()
         };
         assert_eq!(
             apply_override(Some(&ov), cfg()),
             (true, 0, false, Some("t".to_string()))
         );
-        let ov = ServerOverride {
-            port: None,
+        let ov = crate::cli::ServerArgs {
             lan: Some(true),
+            ..Default::default()
         };
         assert_eq!(
             apply_override(Some(&ov), cfg()),

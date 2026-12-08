@@ -20,7 +20,8 @@ type BusyTarget = string | null;
 async function enableLanForCast(): Promise<void> {
   let st = await serverApi.getApiServerStatus();
   if (!st.lanEnabled) st = await serverApi.setApiLanEnabled(true);
-  if (!st.running) await serverApi.setApiServerConfig(true, st.port);
+  // port は実際に使っているポート (起動引数の --port やフォールバック後) なので、設定のポートを送る。
+  if (!st.running) await serverApi.setApiServerConfig(true, st.configuredPort);
 }
 
 const LAN_CONFIRM_MESSAGE =

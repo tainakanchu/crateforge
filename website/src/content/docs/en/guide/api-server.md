@@ -43,9 +43,10 @@ crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
 
 How it runs depends on whether there is a display.
 
-- **With a display (Windows / macOS / desktop Linux): it stays in the tray.** No window opens; an icon appears in the tray (notification area / menu bar). Remote playback, casting and the OS media keys keep working.
+- **With a display (Windows / macOS / desktop Linux): it stays in the tray.** No window opens; an icon appears in the tray (notification area / menu bar). Remote playback and casting keep working.
   - Open the window from the tray menu ("ウィンドウを開く" / Open window; on Windows / macOS clicking the icon also works) or by **starting the app again** (a shortcut or the executable). The second start does not create a new process; it opens the window of the running server.
   - Closing the window keeps the server running (the window's memory is released). Quit from the tray menu ("終了" / Quit).
+  - While there is no window, the OS media controls (the Windows media overlay, "Now Playing" on macOS, MPRIS on Linux) are not updated and the media keys do not work (playback itself continues). They come back when you open the window.
   - When a pairing request arrives, the approval dialog appears if the window is open. Without a window you are told through an OS notification and standard output (approve via "Open window" → Settings → "モバイル・API", or with `crateforge pair approve` below).
   - On desktop Linux the tray needs AppIndicator (`libayatana-appindicator3` or similar). If the icon cannot be shown, the server keeps running (it is logged).
 - **Without a display, or with `--headless`: headless.** The GUI (GTK) is not initialized. On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, it runs headless automatically even without the flag.

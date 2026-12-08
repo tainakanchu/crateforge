@@ -78,7 +78,7 @@
 - トレイ常駐では、ウィンドウを作らずトレイアイコン（`tray-icon` feature）を出す。メニューは「ウィンドウを開く」「終了」、
   左クリックでも開く（Linux の AppIndicator はクリックを通知しないのでメニューから）。トレイを作れない
   （Linux で AppIndicator のライブラリが無い → tray-icon が panic する）ときは、ログと stderr に残してサーバーは続ける。
-- API サーバーは設定の「有効」に関係なく起動し、ポート・LAN 公開は起動引数が優先（`commands::api::ServerOverride`。
+- API サーバーは設定の「有効」に関係なく起動し、ポート・LAN 公開は起動引数が優先（`LaunchState::server` を `commands::api::server_args` で読む。
   決め方はヘッドレスと共通の `server_mode::resolve_listen`）。設定画面から LAN・トークン・ポートを変えて再起動しても、
   上書きは続く（`effective_config`）。起動できなければ終了コード 1。
 - `AppCtx` の mode は `Server`。再生エンジン（`DesktopServices`）は生きているので `remotePlayback` は true。
