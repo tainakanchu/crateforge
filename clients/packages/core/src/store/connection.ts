@@ -661,11 +661,27 @@ const removedAtSeq = new Map<string, number>();
 
 function markRemoved(id: string): void {
   removedAtSeq.set(id, ++removalSeq);
+  sessionAltUrls.delete(id);
 }
 
 function removedSince(id: string | null, since: number): boolean {
   return id != null && (removedAtSeq.get(id) ?? -1) > since;
 }
+
+/**
+ * このセッションで分かった、サーバーごとの代替 URL（登録 URL の代わりにつないだ URL）。
+ * connect / recheck がこの URL で入り直しても、登録 URL を代替 URL で上書きしないのに使う。
+ */
+const sessionAltUrls = new Map<string, Set<string>>();
+
+function rememberAltUrl(id: string, url: string): void {
+  let set = sessionAltUrls.get(id);
+  if (!set) sessionAltUrls.set(id, (set = new Set()));
+  set.add(url);
+}
+
+/** connect の世代（後から始まった connect・他の操作が状態を書き換えたかの判定用）。 */
+let connectSeq = 0;
 
 /** 削除したサーバーが端末のデータ（キュー）の持ち主なら、キューを消す（そのダウンロードも消えるため）。 */
 function clearPlayerIfOwnedBy(id: string): void {
@@ -709,6 +725,7 @@ export function resetConnection(): void {
   registryQueue = Promise.resolve();
   removalSeq = 0;
   removedAtSeq.clear();
+  sessionAltUrls.clear();
   opGen++;
   useConnection.setState({
     baseUrl: null,
@@ -776,6 +793,13 @@ export const useConnection = create<ConnectionState>((set, get) => {
     // このサーバーのトークンを送ることになるため。新しいサーバーは TXT に serverId を出す）。
     const urls = (match.known[entry.id] ?? []).filter((u) => u !== entry.baseUrl);
     return urls.slice(0, MAX_ALT_URLS);
+  };
+
+  /** そのサーバーの代替 URL として分かっている URL か（このセッションでつないだ代替 URL・mDNS の候補）。 */
+  const isKnownAltUrl = (entry: ServerEntry, url: string): boolean => {
+    if (sessionAltUrls.get(entry.id)?.has(url)) return true;
+    const { servers, discovered } = get();
+    return discovered.length > 0 && (matchDiscovered(servers, discovered).known[entry.id] ?? []).includes(url);
   };
 
   /**
@@ -864,7 +888,9 @@ export const useConnection = create<ConnectionState>((set, get) => {
    * - health の serverId で既存エントリと突き合わせる（同じ serverId なら URL が変わっても同じサーバー）。
    * - fromId が合成 id で serverId が分かったら付け替える（同じ URL の合成 id エントリも吸収する）。
    * - トークンは対象サーバーの分だけ書く（他サーバーのトークンは触らない）。
-   * - entryUrl は登録に保存する URL（省略時は baseUrl）。今回つなぐ URL（baseUrl）と分けられる。
+   * - entryUrl は登録に保存する URL。今回つなぐ URL（baseUrl）と分けられる。省略時は baseUrl だが、
+   *   既に登録済みのサーバーに、その代替 URL（このセッションで代わりにつないだ URL・mDNS で見つかった URL）で
+   *   つないだだけなら登録 URL を残す（connect の再試行・再認証や recheck で代替 URL を登録しない）。
    * - 登録のロックを取ってから最新の一覧で組み立てる。ロック待ちの間に呼び出し元の操作が古くなった（isStale）、
    *   または操作の開始（since）より後に対象のサーバーが削除されたら何も書かずに false を返す。
    * 書き込み順は「トークン → アクティブ → servers JSON → 吸収した旧 id のトークン削除」。
@@ -889,11 +915,15 @@ export const useConnection = create<ConnectionState>((set, get) => {
     since: number,
   ): Promise<boolean> => {
     const { baseUrl, token, health, fromId } = args;
-    const entryUrl = args.entryUrl ?? baseUrl;
     const realId = serverIdOf(health);
     const targetId = realId ?? fromId ?? syntheticServerId(baseUrl);
     if (args.isStale?.() || removedSince(fromId, since) || removedSince(targetId, since)) return false;
     const cur = get();
+    const existing = realId ? cur.servers[realId] : undefined;
+    const entryUrl =
+      args.entryUrl ??
+      (existing && existing.baseUrl !== baseUrl && isKnownAltUrl(existing, baseUrl) ? existing.baseUrl : baseUrl);
+    if (entryUrl !== baseUrl) rememberAltUrl(targetId, baseUrl);
     const absorbed = new Set<string>();
     if (fromId && fromId !== targetId) absorbed.add(fromId);
     if (realId) {
@@ -1171,9 +1201,20 @@ export const useConnection = create<ConnectionState>((set, get) => {
       }
       const gen = ++opGen;
       const since = removalSeq;
-      // 今のセッション（代替 URL でつないでいることがある）。同じサーバーにその URL で入り直したときは
-      // 登録 URL を代替 URL で上書きしない（再認証画面は今つないでいる URL を出すため）。
-      const prev = { id: get().activeServerId, url: get().baseUrl };
+      const mine = ++connectSeq;
+      // 状態がまだこの connect の "connecting" のままか。他の操作（opGen を進める）に追い越されても、
+      // 誰も状態を書き換えていなければ自分の結果で確定する（"connecting" のまま止まらない）。
+      const owns = () => {
+        const c = get();
+        return (
+          connectSeq === mine &&
+          c.status === "connecting" &&
+          c.activeServerId == null &&
+          c.baseUrl === baseUrl &&
+          c.token === token
+        );
+      };
+      const superseded = () => gen !== opGen && !owns();
       // 接続先が変わり得るので serverId は確認し直すまで不明に戻す。
       // 新しい入力の確認中はアクティブを外す（保存済みのアクティブは成功するまで書き換えない
       // ＝失敗しても再起動すれば前のサーバーに自動再接続する。従来どおり）。
@@ -1189,26 +1230,20 @@ export const useConnection = create<ConnectionState>((set, get) => {
       });
       try {
         const health = await probe(baseUrl, token);
-        if (gen !== opGen) return false;
-        const realId = serverIdOf(health);
-        const registered = realId != null && prev.id === realId && prev.url === baseUrl ? get().servers[realId] : null;
-        return await commit({
-          baseUrl,
-          token,
-          health,
-          fromId: null,
-          entryUrl: registered?.baseUrl,
-          since,
-          isStale: () => gen !== opGen,
-        });
+        if (superseded()) return false;
+        const ok = await commit({ baseUrl, token, health, fromId: null, since, isStale: superseded });
+        // 書けなかった（接続先がその間に削除された等）のに "connecting" のままなら、中断として戻す。
+        if (!ok && owns()) set({ status: "error", error: "別の操作で中断しました", errorKind: null, client: null });
+        return ok;
       } catch (e) {
-        if (gen !== opGen) return false;
+        if (superseded()) return false;
         // 失敗しても入力した接続先は退避して残す（再起動後も接続画面に入力済みで出す。round-3 N3）。
         // 登録・自動再接続の対象にはしない。接続が成功したら commit が消す。
         set({ ...failState(e), lastBaseUrl: baseUrl, lastToken: token });
         try {
           await withRegistryLock(async () => {
-            if (gen !== opGen) return;
+            // 後から別の connect が始まった・他の操作で状態が変わったら退避しない。
+            if (connectSeq !== mine || get().baseUrl !== baseUrl || get().activeServerId != null) return;
             meta = { ...meta, pendingBaseUrl: baseUrl };
             await Promise.all([
               persist(get().servers),
@@ -1294,9 +1329,11 @@ export const useConnection = create<ConnectionState>((set, get) => {
     },
 
     removeServer: async (id) => {
-      if (!get().servers[id]) return;
-      // 進行中の操作（疎通確認中の hydrate / connect 等）と、まだロック待ちの commit を無効にする。
-      opGen++;
+      const cur = get();
+      if (!cur.servers[id]) return;
+      // アクティブ（または切替先）を消すなら進行中の操作を無効にする。それ以外のサーバーの削除は今の接続を
+      // 変えないので進行中の操作は止めず、そのサーバーへの commit だけを削除の印で捨てる。
+      if (cur.activeServerId === id || cur.switchingTo === id) opGen++;
       markRemoved(id);
       await withRegistryLock(() => removeServerLocked(id));
     },
@@ -1387,10 +1424,11 @@ export const useConnection = create<ConnectionState>((set, get) => {
       if (!baseUrl) return Promise.resolve(false);
       const silent = !!opts?.silent;
       const since = removalSeq;
-      const gen = opGen;
+      // 接続先（URL・トークン・アクティブ）が変わったかだけを見る（opGen は見ない: 失敗した追加・切替や
+      // 別サーバーの削除のような、今の接続を変えない操作で結果を捨てない。削除は commit が確かめる）。
       const changed = () => {
         const cur = get();
-        return gen !== opGen || cur.baseUrl !== baseUrl || cur.token !== token || cur.activeServerId !== activeServerId;
+        return cur.baseUrl !== baseUrl || cur.token !== token || cur.activeServerId !== activeServerId;
       };
       const run = async (): Promise<boolean> => {
         if (!silent) set({ checking: true });
@@ -1418,7 +1456,9 @@ export const useConnection = create<ConnectionState>((set, get) => {
             try {
               const ok = await commit({
                 baseUrl,
-                entryUrl: entry?.baseUrl ?? baseUrl,
+                // 未登録扱い（connect の失敗後の復帰等）でも、届いたサーバーが登録済みで今の URL が
+                // その代替 URL なら commit が登録 URL を残す。
+                entryUrl: entry?.baseUrl,
                 token,
                 health,
                 fromId: activeServerId,

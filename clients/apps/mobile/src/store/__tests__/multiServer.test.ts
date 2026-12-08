@@ -884,6 +884,22 @@ describe("登録の書き換えは直列化する", () => {
     return release;
   }
 
+  /** そのキーへの書き込みが、今の回数より 1 回多く始まるまで待つ（hydrate の書き込みと区別する）。 */
+  function writesTo(key: string): () => number {
+    return () => setItem.mock.calls.filter((c) => c[0] === key).length;
+  }
+
+  /** fetch の応答を数える（疎通確認が終わったことを待つため）。 */
+  function countAnswers(): () => number {
+    let answered = 0;
+    global.fetch = (async (...a: Parameters<typeof fetchMock>) => {
+      const r = await fetchMock(...a);
+      answered++;
+      return r;
+    }) as unknown as typeof fetch;
+    return () => answered;
+  }
+
   async function connectedHome() {
     seedTwoServers();
     net[HOME_URL] = { serverId: HOME, token: "home-tok" };
@@ -895,9 +911,11 @@ describe("登録の書き換えは直列化する", () => {
 
   it("recheck の commit の書き込み中に別サーバーを削除しても、消したサーバーを書き戻さない", async () => {
     await connectedHome();
+    const activeWrites = writesTo(SERVERS_STORE_KEYS.activeServerId);
+    const before = activeWrites();
     const release = holdWrites(SERVERS_STORE_KEYS.activeServerId);
     const rechecking = useConnection.getState().recheck();
-    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.activeServerId), "commit writing");
+    await until(() => activeWrites() > before, "recheck commit writing");
     const removing = useConnection.getState().removeServer(PORTABLE);
     release();
     await Promise.all([rechecking, removing]);
@@ -910,9 +928,11 @@ describe("登録の書き換えは直列化する", () => {
 
   it("recheck の commit の書き込み中にアクティブを削除したら、削除が勝つ（登録にもアクティブにも残らない）", async () => {
     await connectedHome();
+    const activeWrites = writesTo(SERVERS_STORE_KEYS.activeServerId);
+    const before = activeWrites();
     const release = holdWrites(SERVERS_STORE_KEYS.activeServerId);
     const rechecking = useConnection.getState().recheck();
-    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.activeServerId), "commit writing");
+    await until(() => activeWrites() > before, "recheck commit writing");
     const removing = useConnection.getState().removeServer(HOME);
     release();
     await Promise.all([rechecking, removing]);
@@ -927,17 +947,14 @@ describe("登録の書き換えは直列化する", () => {
   it("削除より前に始まった commit がロック待ちなら、削除の後に書き戻さない", async () => {
     await connectedHome();
     // 名前の変更の書き込みでロックを塞ぎ、その間に recheck の commit を待たせる。
+    const registryWrites = writesTo(SERVERS_STORE_KEYS.servers);
+    const before = registryWrites();
     const release = holdWrites(SERVERS_STORE_KEYS.servers);
     const renaming = useConnection.getState().renameServer(PORTABLE, "持ち出し");
-    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.servers), "rename writing");
-    let answered = 0;
-    global.fetch = (async (...a: Parameters<typeof fetchMock>) => {
-      const r = await fetchMock(...a);
-      answered++;
-      return r;
-    }) as unknown as typeof fetch;
+    await until(() => registryWrites() > before, "rename writing");
+    const answered = countAnswers();
     const rechecking = useConnection.getState().recheck();
-    await until(() => answered >= 1, "recheck probe answered");
+    await until(() => answered() >= 1, "recheck probe answered");
     await new Promise((r) => setTimeout(r, 0));
     const removing = useConnection.getState().removeServer(HOME);
     release();
@@ -951,21 +968,22 @@ describe("登録の書き換えは直列化する", () => {
     expect(kv.has(SERVERS_STORE_KEYS.activeServerId)).toBe(false);
   });
 
-  it("ロック待ちの commit は、その間に一覧に残す切断をされたら接続し直さない", async () => {
+  it("一覧に残す切断の後にロックを取った commit は、接続し直さない", async () => {
     await connectedHome();
+    const registryWrites = writesTo(SERVERS_STORE_KEYS.servers);
+    const before = registryWrites();
     const release = holdWrites(SERVERS_STORE_KEYS.servers);
     const renaming = useConnection.getState().renameServer(PORTABLE, "持ち出し");
-    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.servers), "rename writing");
-    let answered = 0;
-    global.fetch = (async (...a: Parameters<typeof fetchMock>) => {
-      const r = await fetchMock(...a);
-      answered++;
-      return r;
-    }) as unknown as typeof fetch;
+    await until(() => registryWrites() > before, "rename writing");
+    // recheck の確認中に切断を始める（切断は名前の変更の後、recheck の commit より前にロックを待つ）。
+    const answered = countAnswers();
+    const releaseProbe = gate(HOME_URL);
     const rechecking = useConnection.getState().recheck();
-    await until(() => answered >= 1, "recheck probe answered");
-    await new Promise((r) => setTimeout(r, 0));
+    await until(() => fetchMock.mock.calls.some((c) => String(c[0]).startsWith(HOME_URL)), "recheck probe");
     const disconnecting = useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    releaseProbe();
+    await until(() => answered() >= 1, "recheck probe answered");
+    await new Promise((r) => setTimeout(r, 0));
     release();
     await Promise.all([renaming, disconnecting]);
     await expect(rechecking).resolves.toBe(false);
@@ -978,15 +996,117 @@ describe("登録の書き換えは直列化する", () => {
 
   it("名前の変更と commit が重なっても、どちらの変更も残る", async () => {
     await connectedHome();
+    const activeWrites = writesTo(SERVERS_STORE_KEYS.activeServerId);
+    const before = activeWrites();
     const release = holdWrites(SERVERS_STORE_KEYS.activeServerId);
     const rechecking = useConnection.getState().recheck();
-    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.activeServerId), "commit writing");
+    await until(() => activeWrites() > before, "recheck commit writing");
     const renaming = useConnection.getState().renameServer(PORTABLE, "持ち出し");
     release();
     await Promise.all([rechecking, renaming]);
     expect(useConnection.getState().servers[PORTABLE].alias).toBe("持ち出し");
     expect(registry().servers.find((e) => e.id === PORTABLE)?.alias).toBe("持ち出し");
     expect(useConnection.getState().status).toBe("connected");
+  });
+});
+
+describe("今の接続を変えない操作では、進行中の確認・接続を捨てない", () => {
+  it("オフラインからの recheck の確認中に別サーバーを削除しても、復帰の結果を使う", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState({ status: "error", errorKind: "network", client: null });
+    const homeCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).startsWith(HOME_URL)).length;
+    const before = homeCalls();
+    const release = gate(HOME_URL);
+    const rechecking = useConnection.getState().recheck();
+    await until(() => homeCalls() > before, "recheck probe");
+    await useConnection.getState().removeServer(PORTABLE);
+    release();
+    await expect(rechecking).resolves.toBe(true);
+    expect(useConnection.getState().status).toBe("connected");
+    expect(useConnection.getState().servers[PORTABLE]).toBeUndefined();
+  });
+
+  it("recheck の確認中に追加（addServer）が失敗しても、復帰の結果を使う", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState({ status: "error", errorKind: "network", client: null });
+    const homeCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).startsWith(HOME_URL)).length;
+    const before = homeCalls();
+    const release = gate(HOME_URL);
+    const rechecking = useConnection.getState().recheck();
+    await until(() => homeCalls() > before, "recheck probe");
+    await expect(useConnection.getState().addServer("http://10.0.0.99:8787", "x")).resolves.toMatchObject({ ok: false });
+    release();
+    await expect(rechecking).resolves.toBe(true);
+    expect(useConnection.getState().status).toBe("connected");
+  });
+
+  it("切替の確認中に関係ないサーバーを削除しても、切替は中断しない", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    const THIRD = "CCCCCCCCCCCCCCCC";
+    useConnection.setState((st) => ({ servers: { ...st.servers, [THIRD]: entry(THIRD, "http://10.0.0.3:8787") } }));
+    const release = gate(PORTABLE_URL);
+    const switching = useConnection.getState().switchServer(PORTABLE);
+    await until(() => fetchMock.mock.calls.some((c) => String(c[0]).startsWith(PORTABLE_URL)), "switch probe");
+    await useConnection.getState().removeServer(THIRD);
+    release();
+    await expect(switching).resolves.toEqual({ ok: true });
+    expect(useConnection.getState().activeServerId).toBe(PORTABLE);
+    expect(useConnection.getState().servers[THIRD]).toBeUndefined();
+  });
+
+  it("connect の確認中に切替が失敗しても、connect の結果で確定する（connecting のまま残らない）", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    const release = gate(HOME_URL);
+    const connecting = useConnection.getState().connect(HOME_URL, "home-tok");
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    // PORTABLE は不達 → 切替は失敗（opGen は進む）。
+    await expect(useConnection.getState().switchServer(PORTABLE)).resolves.toMatchObject({ ok: false });
+    release();
+    await expect(connecting).resolves.toBe(true);
+    const st = useConnection.getState();
+    expect(st.status).toBe("connected");
+    expect(st.activeServerId).toBe(HOME);
+  });
+
+  it("connect の確認中に追加が失敗し、connect も届かなければエラーになる（connecting のまま残らない）", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    const release = gate("http://10.0.0.50:8787");
+    const connecting = useConnection.getState().connect("http://10.0.0.50:8787", "t");
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    await expect(useConnection.getState().addServer("http://10.0.0.99:8787", "x")).resolves.toMatchObject({ ok: false });
+    release(); // 10.0.0.50 は不達
+    await expect(connecting).resolves.toBe(false);
+    const st = useConnection.getState();
+    expect(st.status).toBe("error");
+    expect(st.lastBaseUrl).toBe("http://10.0.0.50:8787");
+  });
+
+  it("connect の接続先がその間に削除されたら、中断として connecting から戻す", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    const release = gate(PORTABLE_URL);
+    const connecting = useConnection.getState().connect(PORTABLE_URL, "portable-tok");
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    await useConnection.getState().removeServer(PORTABLE);
+    release();
+    await expect(connecting).resolves.toBe(false);
+    const st = useConnection.getState();
+    expect(st.status).toBe("error");
+    expect(st.servers[PORTABLE]).toBeUndefined();
+    expect(registry().servers.map((e) => e.id)).toEqual([HOME]);
   });
 });
 
@@ -1035,6 +1155,47 @@ describe("代替 URL でつないだ後も登録 URL を残す", () => {
     // その初期値で connect しても登録 URL のまま。
     await expect(useConnection.getState().connect(st.lastBaseUrl as string, "home-tok")).resolves.toBe(true);
     expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+  });
+
+  it("代替 URL への connect が失敗した後の再試行でも、登録 URL を書き換えない", async () => {
+    await onAltSession();
+    useConnection.getState().reportDiscovered([]); // mDNS が消えても、このセッションで使った代替 URL は覚えている
+    const down = net[ALT];
+    delete net[ALT];
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(false);
+    expect(useConnection.getState().activeServerId).toBeNull();
+    net[ALT] = down;
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(true);
+    expect(useConnection.getState().baseUrl).toBe(ALT);
+    expect(useConnection.getState().servers[HOME].baseUrl).toBe(HOME_URL);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+  });
+
+  it("代替 URL への connect が失敗した後、recheck で復帰しても登録 URL を書き換えない", async () => {
+    await onAltSession();
+    useConnection.getState().reportDiscovered([]);
+    const down = net[ALT];
+    delete net[ALT];
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(false);
+    net[ALT] = down;
+    await expect(useConnection.getState().recheck()).resolves.toBe(true);
+    const st = useConnection.getState();
+    expect(st.status).toBe("connected");
+    expect(st.activeServerId).toBe(HOME);
+    expect(st.servers[HOME].baseUrl).toBe(HOME_URL);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+  });
+
+  it("mDNS で見つかった代替 URL を近くのサーバーから選んでペアリングし直しても、登録 URL を残す", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[ALT] = { serverId: HOME, token: "new-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    await expect(useConnection.getState().addServer(ALT, "new-tok")).resolves.toEqual({ ok: true });
+    expect(useConnection.getState().baseUrl).toBe(ALT);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+    expect(kv.get(serverTokenKey(HOME))).toBe("new-tok");
   });
 
   it("利用者が別の URL を入力してつないだら、その URL で登録を更新する", async () => {
