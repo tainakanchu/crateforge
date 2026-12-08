@@ -1,5 +1,6 @@
 use tauri::AppHandle;
 
+use crate::commands::activity;
 use crate::commands::library::open_db;
 use crate::library::playlists as playlist_edit;
 use crate::models::{Playlist, SmartCriteria, Track};
@@ -18,10 +19,16 @@ pub fn create_smart_playlist(
     app: AppHandle,
     name: String,
     criteria: SmartCriteria,
+    activity_group: Option<String>,
 ) -> Result<Playlist, String> {
     let db = open_db(&app)?;
-    db.create_smart_playlist(&name, &criteria)
-        .map_err(|e| e.to_string())
+    let playlist = db
+        .create_smart_playlist(&name, &criteria)
+        .map_err(|e| e.to_string())?;
+    let mut journal = activity::journal(activity_group);
+    journal.created_playlist(&db, &playlist);
+    activity::commit(&app, &db, journal);
+    Ok(playlist)
 }
 
 #[tauri::command]
@@ -29,10 +36,15 @@ pub fn update_smart_criteria(
     app: AppHandle,
     playlist_id: i64,
     criteria: SmartCriteria,
+    activity_group: Option<String>,
 ) -> Result<(), String> {
     let db = open_db(&app)?;
-    db.set_smart_criteria(playlist_id, &criteria)
-        .map_err(|e| e.to_string())
+    let mut journal = activity::journal(activity_group);
+    journal
+        .set_smart_criteria(&db, playlist_id, &criteria)
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(())
 }
 
 #[tauri::command]
@@ -145,21 +157,36 @@ pub fn create_playlist(
     name: String,
     parent_persistent_id: Option<String>,
     is_folder: Option<bool>,
+    activity_group: Option<String>,
 ) -> Result<Playlist, String> {
     let db = open_db(&app)?;
-    db.create_playlist(
-        &name,
-        parent_persistent_id.as_deref(),
-        is_folder.unwrap_or(false),
-    )
-    .map_err(|e| e.to_string())
+    let playlist = db
+        .create_playlist(
+            &name,
+            parent_persistent_id.as_deref(),
+            is_folder.unwrap_or(false),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut journal = activity::journal(activity_group);
+    journal.created_playlist(&db, &playlist);
+    activity::commit(&app, &db, journal);
+    Ok(playlist)
 }
 
 #[tauri::command]
-pub fn rename_playlist(app: AppHandle, playlist_id: i64, name: String) -> Result<(), String> {
+pub fn rename_playlist(
+    app: AppHandle,
+    playlist_id: i64,
+    name: String,
+    activity_group: Option<String>,
+) -> Result<(), String> {
     let db = open_db(&app)?;
-    db.rename_playlist(playlist_id, &name)
-        .map_err(|e| e.to_string())
+    let mut journal = activity::journal(activity_group);
+    journal
+        .rename_playlist(&db, playlist_id, &name)
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(())
 }
 
 /// プレイリストの実際の曲数 (スマートはライブ評価、フォルダは子孫の和集合)。
@@ -194,15 +221,15 @@ pub fn delete_playlist(
     app: AppHandle,
     playlist_id: i64,
     with_contents: Option<bool>,
+    activity_group: Option<String>,
 ) -> Result<(), String> {
     let db = open_db(&app)?;
-    if with_contents.unwrap_or(false) {
-        db.delete_playlist_subtree(playlist_id)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    } else {
-        db.delete_playlist(playlist_id).map_err(|e| e.to_string())
-    }
+    let mut journal = activity::journal(activity_group);
+    journal
+        .delete_playlist(&db, playlist_id, with_contents.unwrap_or(false))
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(())
 }
 
 #[tauri::command]
@@ -210,10 +237,18 @@ pub fn add_tracks_to_playlist(
     app: AppHandle,
     playlist_id: i64,
     track_ids: Vec<i64>,
+    activity_group: Option<String>,
 ) -> Result<usize, String> {
     let db = open_db(&app)?;
+    let mut journal = activity::journal(activity_group);
     // ライブラリ外の一時再生曲 (負の ID) の除外は add_tracks が行う。
-    playlist_edit::add_tracks(&db, playlist_id, &track_ids).map_err(|e| e.to_string())
+    let added = journal
+        .playlist_tracks(&db, playlist_id, || {
+            playlist_edit::add_tracks(&db, playlist_id, &track_ids)
+        })
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(added)
 }
 
 #[tauri::command]
@@ -221,9 +256,17 @@ pub fn remove_track_from_playlist(
     app: AppHandle,
     playlist_id: i64,
     track_id: i64,
+    activity_group: Option<String>,
 ) -> Result<(), String> {
     let db = open_db(&app)?;
-    playlist_edit::remove_track(&db, playlist_id, track_id).map_err(|e| e.to_string())
+    let mut journal = activity::journal(activity_group);
+    journal
+        .playlist_tracks(&db, playlist_id, || {
+            playlist_edit::remove_track(&db, playlist_id, track_id)
+        })
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(())
 }
 
 /// 選択中の複数曲をまとめてプレイリストから外す (1 トランザクション)。外した行数を返す。
@@ -232,9 +275,17 @@ pub fn remove_tracks_from_playlist(
     app: AppHandle,
     playlist_id: i64,
     track_ids: Vec<i64>,
+    activity_group: Option<String>,
 ) -> Result<usize, String> {
     let db = open_db(&app)?;
-    playlist_edit::remove_tracks(&db, playlist_id, &track_ids).map_err(|e| e.to_string())
+    let mut journal = activity::journal(activity_group);
+    let removed = journal
+        .playlist_tracks(&db, playlist_id, || {
+            playlist_edit::remove_tracks(&db, playlist_id, &track_ids)
+        })
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -243,8 +294,15 @@ pub fn reorder_playlist_tracks(
     playlist_id: i64,
     base_track_ids: Vec<i64>,
     ordered_track_ids: Vec<i64>,
+    activity_group: Option<String>,
 ) -> Result<playlist_edit::ReorderOutcome, String> {
     let db = open_db(&app)?;
-    playlist_edit::reorder_tracks_from(&db, playlist_id, &base_track_ids, &ordered_track_ids)
-        .map_err(|e| e.to_string())
+    let mut journal = activity::journal(activity_group);
+    let outcome = journal
+        .playlist_tracks(&db, playlist_id, || {
+            playlist_edit::reorder_tracks_from(&db, playlist_id, &base_track_ids, &ordered_track_ids)
+        })
+        .map_err(|e| e.to_string())?;
+    activity::commit(&app, &db, journal);
+    Ok(outcome)
 }

@@ -7,7 +7,9 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::commands::activity;
 use crate::commands::library::open_db;
+use crate::library::activity::{Journal, Source};
 use crate::db::sync::{SyncSelectionRecord, SyncSource};
 use crate::db::Database;
 use crate::models::Playlist;
@@ -356,12 +358,25 @@ pub async fn sync_writeback_apply(
         .map_err(|error| WritebackApplyError::general(error.to_string()))?
         .ok_or_else(|| WritebackApplyError::general("sync source not found"))?;
     let event_app = app.clone();
-    let summary =
-        crate::sync::writeback::apply(db, source, plan_id, resolutions, move |progress| {
+    // 操作履歴 (#126): 成立した push / pull / プレイリスト操作を 1 件として残す。失敗で抜けても、
+    // それまでに母艦・手元へ反映した分は記録する。
+    let mut journal = Journal::new(Source::Sync, None);
+    let result = crate::sync::writeback::apply_recorded(
+        db,
+        source,
+        plan_id,
+        resolutions,
+        &mut journal,
+        move |progress| {
             let _ = event_app.emit("sync-progress", progress);
-        })
-        .await
-        .map_err(WritebackApplyError::from_sync)?;
+        },
+    )
+    .await;
+    journal.finish_writeback();
+    if let Ok(db) = open_db(&app) {
+        activity::commit(&app, &db, journal);
+    }
+    let summary = result.map_err(WritebackApplyError::from_sync)?;
     let _ = app.emit("writeback-complete", summary.clone());
     let _ = app.emit("library-changed", serde_json::json!({ "playlistId": null, "artworkChanged": true }));
     Ok(summary)
@@ -420,9 +435,23 @@ pub async fn sync_evict(
     persistent_ids: Vec<String>,
 ) -> Result<EvictionSummary, String> {
     let mut db = open_db(&app)?;
+    let candidates = db
+        .get_tracks_by_persistent_ids(&persistent_ids)
+        .unwrap_or_default();
     let summary = crate::sync::evict(&mut db, &persistent_ids)
         .await
         .map_err(|error| error.to_string())?;
+    if !summary.removed.track_ids.is_empty() {
+        let removed: std::collections::HashSet<i64> =
+            summary.removed.track_ids.iter().copied().collect();
+        let evicted: Vec<_> = candidates
+            .into_iter()
+            .filter(|t| removed.contains(&t.track_id))
+            .collect();
+        let mut journal = Journal::new(Source::Sync, None);
+        journal.evicted(&evicted, summary.freed_bytes);
+        activity::commit(&app, &db, journal);
+    }
     // 退避で消えた曲を再生系から落とす (ライブラリからの削除 `delete_tracks` と同じ後始末)。
     // これが無いと、行もファイルも無い曲がキューに残り、再生中なら鳴り続ける。
     if !summary.removed.track_ids.is_empty() {
@@ -470,6 +499,12 @@ pub async fn sync_push_tracks(
     })
     .await
     .map_err(sync_error)?;
+    if !summary.pushed_ids.is_empty() {
+        let db = open_db(&app)?;
+        let mut journal = Journal::new(Source::Sync, None);
+        journal.pushed_tracks(&db, &summary.pushed_ids);
+        activity::commit(&app, &db, journal);
+    }
     let _ = app.emit("push-complete", summary.clone());
     Ok(summary)
 }
@@ -485,9 +520,16 @@ pub async fn sync_push_analyses(
         .get_sync_source(source_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "sync source not found".to_string())?;
-    crate::sync::push_analyses(db, source)
+    let summary = crate::sync::push_analyses(db, source)
         .await
-        .map_err(sync_error)
+        .map_err(sync_error)?;
+    if !summary.pushed_ids.is_empty() {
+        let db = open_db(&app)?;
+        let mut journal = Journal::new(Source::Sync, None);
+        journal.pushed_analyses(&db, &summary.pushed_ids);
+        activity::commit(&app, &db, journal);
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]

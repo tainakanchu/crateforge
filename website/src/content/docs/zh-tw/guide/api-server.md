@@ -303,6 +303,16 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 **延後反映到 UI**：在寫入類請求加上 `?notify=false`，該請求就不會通知 UI，只記下「有變更」。
 最後送出 `POST /api/library/notify`，即可將記下的變更一次反映（回應 `{ notified, artworkChanged }`；沒有記下的變更時不做任何事）。適合以腳本大量寫入時使用。
 
+### 操作歷史與復原
+
+桌面與 API 的變更都會記錄在操作歷史中（API 每個請求為 1 筆，來源為 `api`）。
+
+- `GET /api/activity`（`?limit=50`（上限 200）、`?beforeId=`） — 由新到舊的清單 `{ items }`。每筆含 `id` / `createdAt` / `source`（`desktop` / `api` / `sync`（回寫、傳送至母艦、移出））/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` 等。LAN 也可帶權杖讀取。
+- `GET /api/activity/{id}` — 上述內容加上 `changes: [{ target, field, before, after }]` 的詳細資料。不存在為 `404`。LAN 也可讀取。
+- `POST /api/activity/{id}/undo`（本文可選 `{ "partial": true }`） — 對目前狀態套用相反的變更。成功為 `200 { status: "undone", activity, reverted, skipped }`。
+  若對象之後已被改動，則不寫入任何內容並回傳 `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }`（`partial: true` 時只還原一致的項目）。
+  已復原或無法復原的記錄同為 `409`，不存在為 `404`。**僅限本機迴路**（LAN 為 `403`）。
+
 ### AI 選曲（dj-curator）
 
 此儲存庫同時也是 Claude Code 的 **plugin marketplace**。

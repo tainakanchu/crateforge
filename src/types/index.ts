@@ -12,3 +12,4 @@ export * from "./setWorkspace";
 export * from "./gig";
 export * from "./setHistory";
 export * from "./usbExport";
+export * from "./activity";

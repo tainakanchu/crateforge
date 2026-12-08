@@ -322,7 +322,9 @@ test("二段階: プレイリストに追加… → プレイリストを選ぶ�
   assert.ok(calls.includes("addTracksToPlaylist(1,[7,8])"), calls.join("\n"));
   assert.ok(calls.includes("rememberPlaylist(1)"));
   assert.ok(calls.includes("libraryChanged()"));
-  assert.ok(calls.some((c) => c.startsWith('notify("success"')));
+  // 成功はここでは知らせない: 操作履歴の記録のトーストが出る (戻せないときも要約だけの成功トースト。
+  // lib/activity.ts の activityToastView、#126)。二重に出さない。
+  assert.ok(!calls.some((c) => c.startsWith('notify("success"')));
 });
 
 test("二段階: Backspace (空欄) / Esc で 1 段戻り、元のクエリに戻る。最初の段の Esc で閉じる", () => {
@@ -504,4 +506,17 @@ test("ツールバーの処理 (取り込み等) は登録された実処理を�
   const r = pressKey(state, ctx, keyEv("Enter"));
   await r.run!(ctx);
   assert.deepEqual(calls, ['invokeHandler("importFiles")']);
+});
+
+// ---- 元に戻す (#126) ----
+
+test("undo: パレットから直近の操作を戻す (実処理は ui.undoLatest)、Ctrl/Cmd+Z は一覧に載る", async () => {
+  const { ctx, calls } = fakeContext();
+  assert.ok(paletteCommandIds().includes("undo"));
+  assert.equal(commandEnabled("undo", ctx), true);
+  await runCommand("undo", ctx);
+  assert.deepEqual(calls, ["undoLatest()"]);
+  assert.deepEqual(commandKeyCombos("undo")[0].slice(1), ["Z"]);
+  const helpRows = SHORTCUT_GROUPS.flatMap((g) => g.items);
+  assert.ok(helpRows.some((r) => JSON.stringify(r.keys) === JSON.stringify(commandKeyCombos("undo")[0])));
 });

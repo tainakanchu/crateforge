@@ -213,10 +213,10 @@ export function TracksView({ onTracksChanged, onEditTrack, onConvert }: TracksVi
     const id = contextMenu.track.trackId;
     closeMenu();
     await run("addToPlaylist", async () => {
-      const added = await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, [id]);
+      await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, [id]);
       pushRecentPlaylist(playlistId);
       onTracksChanged();
-      pushToast("success", trackActions.addedToPlaylistMessage(added));
+      // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
     });
   }, [contextMenu, pushRecentPlaylist, onTracksChanged, closeMenu, pushToast, playlists, run]);
 

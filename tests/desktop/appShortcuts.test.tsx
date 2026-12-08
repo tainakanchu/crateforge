@@ -156,6 +156,16 @@ describe("App のキーボードショートカット → コマンド", () => {
     }
   }, 30_000);
 
+  test("Ctrl/Cmd+Z は 1 回押すごとに元に戻す。押しっぱなしの自動リピートでは呼ばない", async () => {
+    await mountApp();
+    await key(document.body, "z", { ctrlKey: true });
+    expect(calls.ids).toEqual(["undo"]);
+    calls.ids.length = 0;
+    await key(document.body, "z", { ctrlKey: true, repeat: true });
+    await key(document.body, "z", { metaKey: true, repeat: true });
+    expect(calls.ids).toEqual([]);
+  }, 30_000);
+
   test("再生系 (Space / Enter / J / K) は Tauri でなければ何も呼ばない", async () => {
     await mountApp();
     for (const k of [" ", "Enter", "j", "k"]) await key(document.body, k);

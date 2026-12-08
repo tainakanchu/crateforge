@@ -168,6 +168,14 @@ export default defineConfig({
               translations: { en: "DJ analysis", "zh-TW": "DJ 解析" },
             },
             {
+              slug: "guide/activity",
+              label: "操作履歴と元に戻す",
+              translations: {
+                en: "Activity history & undo",
+                "zh-TW": "操作歷史與復原",
+              },
+            },
+            {
               slug: "guide/api-server",
               attrs: { "data-key": "5A" },
               label: "内蔵 API サーバー",
