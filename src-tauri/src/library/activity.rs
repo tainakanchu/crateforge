@@ -514,6 +514,9 @@ pub struct Recorded {
     pub source: String,
     pub item_count: i64,
     pub kind: String,
+    /// 解析結果マップに合成している値 (Key の上書き) を変えた曲。取り消しのときだけ入る。
+    /// 画面はこの曲だけ解析結果を引き直す (空なら引き直さない)。
+    pub analysis_track_ids: Vec<i64>,
 }
 
 fn fmt_time(t: DateTime<Utc>) -> String {
@@ -913,17 +916,21 @@ impl Journal {
             }),
             None => None,
         };
-        if with_contents {
-            db.delete_playlist_subtree(playlist_id)?;
+        // 中身ごと消したときの子孫の数 (フォルダ自身を除く)。
+        let descendants = if with_contents {
+            db.delete_playlist_subtree(playlist_id)?.saturating_sub(1)
         } else {
             db.delete_playlist(playlist_id)?;
-        }
+            0
+        };
         if let Some(s) = snapshot {
             if s.is_folder {
-                self.set_kind(
-                    "playlist_folder_delete",
-                    Some(format!("フォルダ「{}」を削除", s.playlist.name)),
-                );
+                let hint = if with_contents && descendants > 0 {
+                    format!("フォルダ「{}」を中身 ({descendants} 件) ごと削除", s.playlist.name)
+                } else {
+                    format!("フォルダ「{}」を削除（中身は残しています）", s.playlist.name)
+                };
+                self.set_kind("playlist_folder_delete", Some(hint));
                 self.not_undoable = Some(REASON_FOLDER);
             } else {
                 self.set_kind(
@@ -1006,6 +1013,7 @@ impl Journal {
                 source: self.source.as_str().to_string(),
                 item_count,
                 kind: kind.to_string(),
+                analysis_track_ids: Vec::new(),
             }
         };
         match self.try_commit(db, now) {
@@ -1212,6 +1220,7 @@ impl Entry {
             source: source.to_string(),
             item_count: self.item_count,
             kind: self.kind.to_string(),
+            analysis_track_ids: Vec::new(),
         }
     }
 }
@@ -1403,6 +1412,9 @@ pub enum UndoOutcome {
         activity: ActivitySummary,
         reverted: usize,
         skipped: usize,
+        /// Key の上書きを戻した曲 (解析結果マップを引き直す対象)。記録通知用で、応答には出さない。
+        #[serde(skip)]
+        analysis_track_ids: Vec<i64>,
     },
     /// 衝突があり何もしなかった。`revertable` は衝突しない項目の数 (partial で戻せる数)。
     Conflict {
@@ -1712,7 +1724,13 @@ const TAG_FIELDS: [&str; 15] = [
 ///
 /// 記録した操作の逆になるように戻す: ジャンルだけの変更はジャンルのタグだけ、rating だけなら DB だけ。
 /// **ファイルの移動 (整理) はしない** (第 1 段の Undo はファイルを動かさない)。
-fn revert(db: &Database, changes: &[&Change]) -> Result<Vec<TagWriteBack>, UndoError> {
+/// 戻した結果: 確定後に書き戻すタグと、Key の上書きを戻した曲。
+struct Reverted {
+    writes: Vec<TagWriteBack>,
+    analysis_track_ids: Vec<i64>,
+}
+
+fn revert(db: &Database, changes: &[&Change]) -> Result<Reverted, UndoError> {
     // 曲の項目は曲ごとにまとめて 1 回で戻す。
     let mut per_track: BTreeMap<i64, BTreeMap<String, Value>> = BTreeMap::new();
     for c in changes {
@@ -1801,7 +1819,11 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<Vec<TagWriteBack>, UndoE
         }
     }
     let mut writes = Vec::new();
+    let mut analysis_track_ids = Vec::new();
     for (track_id, fields) in per_track {
+        if fields.contains_key("keyCamelotUser") {
+            analysis_track_ids.push(track_id);
+        }
         if fields.len() == 1 {
             if let Some(v) = fields.get("rating") {
                 // rating だけなら記録時と同じ DB のみの経路 (ファイルのタグには書かない)。
@@ -1819,7 +1841,10 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<Vec<TagWriteBack>, UndoE
             writes.push(TagWriteBack::All(track_id));
         }
     }
-    Ok(writes)
+    Ok(Reverted {
+        writes,
+        analysis_track_ids,
+    })
 }
 
 /// 戻した曲のファイルのタグを書き戻す (ベストエフォート。失敗はログに残すだけで、DB は戻したまま)。
@@ -1902,7 +1927,7 @@ pub(crate) fn undo_at(
         });
     }
 
-    let writes = revert(db, &ok)?;
+    let reverted = revert(db, &ok)?;
 
     let inverse: Vec<Change> = ok.iter().map(|c| c.inverse()).collect();
     let item_count = inverse
@@ -1935,16 +1960,18 @@ pub(crate) fn undo_at(
         .map(|r| ActivitySummary::from(&r))
         .ok_or(UndoError::NotFound)?;
     tx.commit()?;
-    write_back(db, &writes);
+    write_back(db, &reverted.writes);
     Ok(UndoOutcome::Undone {
         activity,
         reverted: ok.len(),
         skipped: conflicts.len(),
+        analysis_track_ids: reverted.analysis_track_ids,
     })
 }
 
 /// [`undo`] の結果を記録通知の形にする (Undo 自体の記録は Undo 不可)。
-pub fn recorded_of(summary: &ActivitySummary) -> Recorded {
+/// `analysis_track_ids` は [`UndoOutcome::Undone`] のもの (Key の上書きを戻した曲)。
+pub fn recorded_of(summary: &ActivitySummary, analysis_track_ids: &[i64]) -> Recorded {
     Recorded {
         id: summary.id,
         summary: summary.summary.clone(),
@@ -1952,6 +1979,7 @@ pub fn recorded_of(summary: &ActivitySummary) -> Recorded {
         source: summary.source.clone(),
         item_count: summary.item_count,
         kind: summary.kind.clone(),
+        analysis_track_ids: analysis_track_ids.to_vec(),
     }
 }
 

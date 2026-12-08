@@ -3940,10 +3940,14 @@ pub async fn undo_activity(
     })
     .await?;
     match outcome {
-        UndoOutcome::Undone { ref activity, .. } => {
+        UndoOutcome::Undone {
+            ref activity,
+            ref analysis_track_ids,
+            ..
+        } => {
             state.ctx.events.emit(
                 "activity-recorded",
-                crate::library::activity::recorded_of(activity),
+                crate::library::activity::recorded_of(activity, analysis_track_ids),
             );
             state.notify_library_changed(None);
             Ok(Json(serde_json::to_value(&outcome).unwrap_or(Value::Null)))

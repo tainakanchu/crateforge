@@ -1,7 +1,14 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import {
+  ACTIVITY_LIST_MAX,
   ACTIVITY_PAGE_SIZE,
+  ACTIVITY_TOAST_GROUP,
+  ACTIVITY_TOAST_MAX,
+  analysisRefreshIds,
+  listNewestActivity,
+  markActivityUndone,
+  staleActivityIds,
   activityChangeHead,
   activityChangeValues,
   activityFieldLabel,
@@ -54,24 +61,34 @@ test("トーストは desktop の記録すべて (戻せないものも成功の
 });
 
 test("activityToastView: 戻せる記録だけ「元に戻す」付き。戻せない記録・記録失敗 (id 0) は成功トースト", () => {
-  assert.deepEqual(activityToastView({ id: 5, undoable: true }), {
+  assert.deepEqual(activityToastView({ id: 5, undoable: true, kind: "rating" }), {
     kind: "info",
     withUndo: true,
     key: "activity:5",
+    groupKind: "rating",
   });
   // 5000 件超・アートワークなど: 要約だけ。同じ key なので、合流で戻せなくなった記録の
   // 「元に戻す」付きトーストも置き換わる。
-  assert.deepEqual(activityToastView({ id: 5, undoable: false }), {
+  assert.deepEqual(activityToastView({ id: 5, undoable: false, kind: "artwork" }), {
     kind: "success",
     withUndo: false,
     key: "activity:5",
+    groupKind: "artwork",
   });
   // 記録に失敗した (id 0): 操作は成功しているので、要約だけ知らせる。
-  assert.deepEqual(activityToastView({ id: 0, undoable: false }), {
+  assert.deepEqual(activityToastView({ id: 0, undoable: false, kind: "track_edit" }), {
     kind: "success",
     withUndo: false,
     key: undefined,
+    groupKind: "track_edit",
   });
+});
+
+test("analysisRefreshIds: 取り消しで Key の上書きが戻った曲だけ。それ以外は引き直さない", () => {
+  assert.deepEqual(analysisRefreshIds({ kind: "undo", analysisTrackIds: [3, 4] }), [3, 4]);
+  assert.deepEqual(analysisRefreshIds({ kind: "undo", analysisTrackIds: [] }), []);
+  assert.deepEqual(analysisRefreshIds({ kind: "undo" }), []);
+  assert.deepEqual(analysisRefreshIds({ kind: "track_edit", analysisTrackIds: [3] }), []);
 });
 
 test("isUndoRecord: 取り消しの記録だけ", () => {
@@ -109,6 +126,107 @@ test("upsertToastList: key なしは常に足す・同じ key の重複は 1 つ
     upsertToastList(dup, { id: 4, key: "k" }).map((t) => t.id),
     [4, 2],
   );
+});
+
+test("upsertToastList: group の直前と同じ種類なら置き換え、上限を超えたら group の古いものから消す", () => {
+  const g = { group: ACTIVITY_TOAST_GROUP, groupMax: ACTIVITY_TOAST_MAX };
+  const rating = (id: number) => ({ id, key: `activity:${id}`, groupKind: "rating", ...g });
+  const edit = (id: number) => ({ id, key: `activity:${id}`, groupKind: "track_edit", ...g });
+  const plain = { id: 100 };
+  // 評価を続けて変えると 1 枚を置き換える (同じ位置)。
+  let list = upsertToastList([rating(1), plain], rating(2));
+  assert.deepEqual(
+    list.map((t) => t.id),
+    [2, 100],
+  );
+  // 別の種類は足す。その後の評価は直前 (編集) と違うので足す。
+  list = upsertToastList(list, edit(3));
+  list = upsertToastList(list, rating(4));
+  assert.deepEqual(
+    list.map((t) => t.id),
+    [2, 100, 3, 4],
+  );
+  // 上限 3 枚: group の古いもの (2) から消す。group 外のトーストは残す。
+  list = upsertToastList(list, edit(5));
+  assert.deepEqual(
+    list.map((t) => t.id),
+    [100, 3, 4, 5],
+  );
+  // 同じ key (合流の再送) は種類によらずその場で置き換える。
+  list = upsertToastList(list, { ...rating(6), key: "activity:3" });
+  assert.deepEqual(
+    list.map((t) => t.id),
+    [100, 6, 4, 5],
+  );
+  // groupKind の無い group のトースト (取り消しの衝突) は置き換えに使わない。
+  const conflict = { id: 7, key: "activity:9", ...g };
+  list = upsertToastList([rating(1)], conflict);
+  list = upsertToastList(list, rating(8));
+  assert.deepEqual(
+    list.map((t) => t.id),
+    [1, 7, 8],
+  );
+});
+
+// ---- 一覧の読み直し ----
+
+test("listNewestActivity: 200 件を超えて読んでいたら 200 件ずつ続けて読み、件数を減らさない", async () => {
+  const all = Array.from({ length: 450 }, (_, i) => summary(450 - i));
+  const calls: Array<[number, number | undefined]> = [];
+  const fetchPage = async (limit: number, beforeId?: number) => {
+    calls.push([limit, beforeId]);
+    assert.ok(limit <= ACTIVITY_LIST_MAX);
+    const from = beforeId === undefined ? all : all.filter((a) => a.id < beforeId);
+    return from.slice(0, limit);
+  };
+  const r = await listNewestActivity(300, fetchPage);
+  assert.equal(r.list.length, 300);
+  assert.equal(r.list[0].id, 450);
+  assert.equal(r.list[299].id, 151);
+  assert.equal(r.hasMore, true, "続きがあるので「さらに表示」を残す");
+  assert.deepEqual(calls, [
+    [200, undefined],
+    [100, 251],
+  ]);
+
+  // 表示が少なくても最低 1 ページ。全部読めたら続きなし。
+  const short = all.slice(0, 20);
+  const r2 = await listNewestActivity(0, async (limit) => short.slice(0, limit));
+  assert.equal(r2.list.length, 20);
+  assert.equal(r2.hasMore, false);
+  const r3 = await listNewestActivity(0, async (limit) => all.slice(0, limit));
+  assert.equal(r3.list.length, ACTIVITY_PAGE_SIZE);
+  assert.equal(r3.hasMore, true);
+});
+
+test("markActivityUndone: 元の行は取り消し済みにしてその場に残し、取り消しの記録を先頭に足す", () => {
+  const undoRec = summary(9, { kind: "undo", undoState: "unavailable", undoOf: 2, createdAt: "2026-12-09T00:00:00Z" });
+  const items = [summary(3), summary(2), summary(1)];
+  const next = markActivityUndone(items, 2, undoRec);
+  assert.deepEqual(
+    next.map((a) => a.id),
+    [9, 3, 2, 1],
+  );
+  assert.equal(next[2].undoState, "undone");
+  assert.equal(next[2].undoActivityId, 9);
+  assert.equal(next[2].undoneAt, "2026-12-09T00:00:00Z");
+  assert.equal(next[2].summary, "#2", "元の記録の要約のまま");
+  // 読み直しで先に取り消しの記録が入っていても重ねない。
+  assert.deepEqual(
+    markActivityUndone([undoRec, ...items], 2, undoRec).map((a) => a.id),
+    [9, 3, 2, 1],
+  );
+});
+
+test("staleActivityIds: 合流・取り消しで変わった行だけ (詳細を取り直す)", () => {
+  const before = [summary(3), summary(2), summary(1)];
+  const after = [
+    summary(4),
+    summary(3, { updatedAt: "2026-12-08T00:01:00Z" }),
+    summary(2),
+    summary(1, { undoState: "undone" }),
+  ];
+  assert.deepEqual([...staleActivityIds(before, after)].sort(), [1, 3]);
 });
 
 // ---- 値の表示 ----

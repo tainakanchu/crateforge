@@ -105,6 +105,10 @@ export interface Toast {
   key?: string;
   // メッセージの横に出すボタン。押すと onClick してトーストを閉じる。
   action?: ToastAction;
+  // 同時に出す数の上限・同じ種類の置き換えの単位 (toastQueue の upsertToastList)。
+  group?: string;
+  groupKind?: string;
+  groupMax?: number;
 }
 export interface ToastAction {
   label: string;
@@ -115,6 +119,11 @@ export interface ToastOptions {
   durationMs?: number;
   key?: string;
   action?: ToastAction;
+  /** 上限と置き換えの単位。group の直前のトーストと groupKind が同じなら置き換える。 */
+  group?: string;
+  groupKind?: string;
+  /** group のトーストを同時に出す上限 (超えたら古いものから消す)。 */
+  groupMax?: number;
 }
 
 // Similar (dig) タブの絞り込み条件。セッションをまたいで保持する (#151)。
@@ -1126,6 +1135,9 @@ export const useStore = create<AppState>()(
           durationMs: options.durationMs ?? 3200,
           key: options.key,
           action: options.action,
+          group: options.group,
+          groupKind: options.groupKind,
+          groupMax: options.groupMax,
         };
         set((state) => ({ toasts: upsertToastList(state.toasts, toast) }));
         return id;

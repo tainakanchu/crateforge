@@ -81,4 +81,6 @@ export interface ActivityRecordedEvent {
   source: ActivitySource;
   itemCount: number;
   kind: ActivityKind;
+  /** 取り消しで Key の上書きが戻った曲 (解析結果マップを引き直す)。取り消し以外は空。 */
+  analysisTrackIds?: number[];
 }
