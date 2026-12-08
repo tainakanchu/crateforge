@@ -127,6 +127,76 @@ impl PlaylistRef {
     }
 }
 
+/// プレイリストの曲順の 1 曲。persistent ID で識別し、persistent ID の無い曲だけ track_id で引く。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TrackKey {
+    pub pid: Option<String>,
+    pub id: i64,
+}
+
+impl TrackKey {
+    /// 同じ曲か (両方に persistent ID があればそれで、無ければ track_id で比べる)。
+    fn same(&self, other: &TrackKey) -> bool {
+        match (&self.pid, &other.pid) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.id == other.id,
+        }
+    }
+}
+
+/// track_id の列を [`TrackKey`] の列にする (ライブラリに無い id は persistent ID なし)。
+fn track_keys(db: &Database, ids: &[i64]) -> rusqlite::Result<Vec<TrackKey>> {
+    let unique: Vec<i64> = {
+        let mut seen = HashSet::new();
+        ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+    };
+    let pids: std::collections::HashMap<i64, String> = db
+        .get_tracks_by_ids(&unique)?
+        .into_iter()
+        .filter_map(|t| Some((t.track_id, t.persistent_id.filter(|p| !p.is_empty())?)))
+        .collect();
+    Ok(ids
+        .iter()
+        .map(|&id| TrackKey {
+            pid: pids.get(&id).cloned(),
+            id,
+        })
+        .collect())
+}
+
+fn same_order(a: &[TrackKey], b: &[TrackKey]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same(y))
+}
+
+/// [`TrackKey`] の列をいまの track_id の列に解決する。見つからない曲があれば、その数を `Err` で返す。
+fn resolve_keys(db: &Database, keys: &[TrackKey]) -> rusqlite::Result<Result<Vec<i64>, usize>> {
+    let mut cache: std::collections::HashMap<&TrackKey, Option<i64>> = Default::default();
+    let mut out = Vec::with_capacity(keys.len());
+    let mut missing = 0;
+    for k in keys {
+        let found = match cache.get(k) {
+            Some(v) => *v,
+            None => {
+                let v = match &k.pid {
+                    Some(pid) => db
+                        .get_tracks_by_persistent_ids(std::slice::from_ref(pid))?
+                        .into_iter()
+                        .next()
+                        .map(|t| t.track_id),
+                    None => db.get_track_by_track_id(k.id)?.map(|t| t.track_id),
+                };
+                cache.insert(k, v);
+                v
+            }
+        };
+        match found {
+            Some(id) => out.push(id),
+            None => missing += 1,
+        }
+    }
+    Ok(if missing == 0 { Ok(out) } else { Err(missing) })
+}
+
 /// 削除したプレイリストの復元用スナップショット。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +206,7 @@ pub struct PlaylistSnapshot {
     pub is_folder: bool,
     pub sort_order: Option<i64>,
     pub smart_criteria: Option<SmartCriteria>,
-    pub track_ids: Vec<i64>,
+    pub tracks: Vec<TrackKey>,
 }
 
 /// 1 項目の変更 (payload に JSON の配列で入れる)。
@@ -157,8 +227,8 @@ pub enum Change {
     },
     PlaylistTracks {
         playlist: PlaylistRef,
-        before: Vec<i64>,
-        after: Vec<i64>,
+        before: Vec<TrackKey>,
+        after: Vec<TrackKey>,
     },
     PlaylistName {
         playlist: PlaylistRef,
@@ -208,7 +278,7 @@ impl Change {
     fn weight(&self) -> usize {
         match self {
             Change::PlaylistTracks { before, after, .. } => before.len().max(after.len()).max(1),
-            Change::PlaylistDeleted { snapshot } => snapshot.track_ids.len().max(1),
+            Change::PlaylistDeleted { snapshot } => snapshot.tracks.len().max(1),
             _ => 1,
         }
     }
@@ -341,7 +411,7 @@ impl Change {
                     is_folder: false,
                     sort_order: None,
                     smart_criteria: None,
-                    track_ids: Vec::new(),
+                    tracks: Vec::new(),
                 },
             },
             Change::PlaylistDeleted { snapshot } => Change::PlaylistCreated {
@@ -696,12 +766,14 @@ impl Journal {
             if let Ok(after) = db.get_static_playlist_track_ids(playlist_id) {
                 if before != after {
                     let summary = playlist_tracks_summary(&p.name, &before, &after);
-                    self.set_kind("playlist_tracks", Some(summary));
-                    self.changes.push(Change::PlaylistTracks {
-                        playlist: PlaylistRef::of(&p),
-                        before,
-                        after,
-                    });
+                    if let (Ok(before), Ok(after)) = (track_keys(db, &before), track_keys(db, &after)) {
+                        self.set_kind("playlist_tracks", Some(summary));
+                        self.changes.push(Change::PlaylistTracks {
+                            playlist: PlaylistRef::of(&p),
+                            before,
+                            after,
+                        });
+                    }
                 }
             }
         }
@@ -760,10 +832,10 @@ impl Journal {
                 is_folder: p.is_folder,
                 sort_order: db.playlist_sort_order(playlist_id)?,
                 smart_criteria: db.get_smart_criteria(playlist_id)?,
-                track_ids: if p.is_folder {
+                tracks: if p.is_folder {
                     Vec::new()
                 } else {
-                    db.get_static_playlist_track_ids(playlist_id)?
+                    track_keys(db, &db.get_static_playlist_track_ids(playlist_id)?)?
                 },
             }),
             None => None,
@@ -1244,19 +1316,6 @@ fn track_field(track: &Track, field: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn missing_tracks(db: &Database, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
-    let unique: Vec<i64> = {
-        let mut seen = HashSet::new();
-        ids.iter().copied().filter(|id| seen.insert(*id)).collect()
-    };
-    let found: HashSet<i64> = db
-        .get_tracks_by_ids(&unique)?
-        .into_iter()
-        .map(|t| t.track_id)
-        .collect();
-    Ok(unique.into_iter().filter(|id| !found.contains(id)).collect())
-}
-
 /// 1 項目を戻せるか確かめる。戻せないなら衝突を返す。
 ///
 /// `all` は同じ記録の全項目。作成したプレイリストに同じ記録の中で曲を入れていた場合
@@ -1320,8 +1379,8 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                 "missing",
             ),
             Some(p) => {
-                let current = db.get_static_playlist_track_ids(p.playlist_id)?;
-                if &current != after {
+                let current = track_keys(db, &db.get_static_playlist_track_ids(p.playlist_id)?)?;
+                if !same_order(&current, after) {
                     conflict(
                         &playlist.name,
                         "playlistTracks",
@@ -1329,7 +1388,7 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                         current.len().into(),
                         "changed",
                     )
-                } else if !missing_tracks(db, before)?.is_empty() {
+                } else if resolve_keys(db, before)?.is_err() {
                     conflict(
                         &playlist.name,
                         "playlistTracks",
@@ -1364,9 +1423,9 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                 "missing",
             ),
             Some(p) => {
-                let current = db.get_static_playlist_track_ids(p.playlist_id)?;
+                let current = track_keys(db, &db.get_static_playlist_track_ids(p.playlist_id)?)?;
                 let count = current.len();
-                let expected: Vec<i64> = all
+                let expected: Vec<TrackKey> = all
                     .iter()
                     .find_map(|c| match c {
                         Change::PlaylistTracks {
@@ -1379,7 +1438,7 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                     Some(pid) if !pid.is_empty() => db.playlist_has_children(pid)?,
                     _ => false,
                 };
-                if current != expected || has_children {
+                if !same_order(&current, &expected) || has_children {
                     // 空でなくなった (曲や子が入った) ので消さない。
                     conflict(
                         &playlist.name,
@@ -1406,11 +1465,11 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                 .filter(|parent| db.get_playlist_by_persistent_id(parent).ok().flatten().is_none())
             {
                 conflict(name, "parent", parent.clone().into(), Value::Null, "missing")
-            } else if !missing_tracks(db, &snapshot.track_ids)?.is_empty() {
+            } else if resolve_keys(db, &snapshot.tracks)?.is_err() {
                 conflict(
                     name,
                     "playlistTracks",
-                    snapshot.track_ids.len().into(),
+                    snapshot.tracks.len().into(),
                     Value::Null,
                     "missing",
                 )
@@ -1491,7 +1550,10 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                 playlist, before, ..
             } => {
                 if let Some(p) = resolve_playlist(db, playlist)? {
-                    crate::library::playlists::replace_tracks(db, p.playlist_id, before)
+                    // persistent ID → いまの track_id (check で全曲あると確かめ済み)。
+                    let ids = resolve_keys(db, before)?
+                        .map_err(|n| UndoError::Db(format!("{n} tracks not found")))?;
+                    crate::library::playlists::replace_tracks(db, p.playlist_id, &ids)
                         .map_err(|e| UndoError::Db(e.to_string()))?;
                 }
             }
@@ -1511,6 +1573,8 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                 let Some(pid) = &snapshot.playlist.pid else {
                     continue;
                 };
+                let ids = resolve_keys(db, &snapshot.tracks)?
+                    .map_err(|n| UndoError::Db(format!("{n} tracks not found")))?;
                 let tx = db.write_txn()?;
                 let (p, _) = db.create_playlist_with_persistent_id(
                     &snapshot.playlist.name,
@@ -1524,7 +1588,7 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                 if let Some(c) = &snapshot.smart_criteria {
                     db.set_smart_criteria(p.playlist_id, c)?;
                 }
-                db.overwrite_playlist_tracks(p.playlist_id, &snapshot.track_ids)?;
+                db.overwrite_playlist_tracks(p.playlist_id, &ids)?;
                 tx.commit()?;
             }
             Change::SmartCriteria {

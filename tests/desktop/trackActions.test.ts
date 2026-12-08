@@ -2,7 +2,6 @@ import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import {
   addTracksToPlaylist,
-  addedToPlaylistMessage,
   albumLoadFailureMessage,
   enqueueTracks,
   genreFileWriteFailureMessage,
@@ -146,7 +145,6 @@ test("addTracksToPlaylist: 追加数とプレイリスト名を返す", async ()
   const playlists = [{ playlistId: 7, name: "Warm up" }];
   const r = await addTracksToPlaylist(api, playlists, 7, [1, 2, 3]);
   assert.deepEqual(r, { added: 2, name: "Warm up" });
-  assert.equal(addedToPlaylistMessage(r), "「Warm up」に 2 曲を追加しました");
   // 一覧に無いプレイリストは既定の名前
   assert.equal((await addTracksToPlaylist(api, [], 9, [1])).name, "プレイリスト");
 });

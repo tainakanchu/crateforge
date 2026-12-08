@@ -266,10 +266,10 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
       setContextMenu(null);
       if (ids.length === 0) return;
       await run("addToPlaylist", async () => {
-        const added = await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, ids);
+        await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, ids);
         pushRecentPlaylist(playlistId);
         onTracksChanged();
-        pushToast("success", trackActions.addedToPlaylistMessage(added));
+        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
       });
     },
     [ctxIds, pushRecentPlaylist, onTracksChanged, pushToast, playlists, run],
@@ -307,11 +307,11 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
     setContextMenu(null);
     if (viewMode !== "playlist" || selectedPlaylistId === null || ids.length === 0) return;
     await run("removeFromPlaylist", async () => {
-      const removed = await playlistsApi.removeTracksFromPlaylist(selectedPlaylistId, ids);
+      await playlistsApi.removeTracksFromPlaylist(selectedPlaylistId, ids);
       // 外した曲は一覧から消えるので、選択も残さない（見えない曲が選択件数に残らないように）。
       setSelectedTrackIds(new Set());
       onTracksChanged();
-      if (removed > 1) pushToast("success", `${removed} 曲をプレイリストから外しました`);
+      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
     });
   }, [ctxIds, viewMode, selectedPlaylistId, setSelectedTrackIds, onTracksChanged, pushToast, run]);
 

@@ -681,10 +681,10 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
       const ids = contextMenu.trackIds;
       closeMenu();
       await run("addToPlaylist", async () => {
-        const added = await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, ids);
+        await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, ids);
         pushRecentPlaylist(playlistId);
         onTracksChanged();
-        pushToast("success", trackActions.addedToPlaylistMessage(added));
+        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
       });
     },
     [contextMenu, pushRecentPlaylist, onTracksChanged, closeMenu, pushToast, playlists, run],
@@ -696,9 +696,9 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
     closeMenu();
     await run("removeFromPlaylist", async () => {
       // アルバムのカバーから開いた場合は全曲を 1 回の呼び出し (1 トランザクション) で外す。
-      const removed = await playlistsApi.removeTracksFromPlaylist(selectedPlaylistId, ids);
+      await playlistsApi.removeTracksFromPlaylist(selectedPlaylistId, ids);
       onTracksChanged();
-      if (removed > 1) pushToast("success", `${removed} 曲をプレイリストから外しました`);
+      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
     });
   }, [contextMenu, viewMode, selectedPlaylistId, onTracksChanged, closeMenu, pushToast, run]);
 

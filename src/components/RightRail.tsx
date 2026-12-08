@@ -709,8 +709,8 @@ export function RightRail({
         group,
       );
       clearCrate();
+      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
       onPlaylistsChanged();
-      pushToast("success", `「${name.trim()}」として保存しました`);
     } catch (err) {
       pushToast("error", `プレイリストの保存に失敗しました: ${err}`);
     }

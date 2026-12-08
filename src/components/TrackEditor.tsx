@@ -349,7 +349,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
           console.error("Failed to reload analyses:", err);
         }
       }
-      pushToast("success", "保存しました");
+      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
       onSaved();
       onClose();
     } catch (err) {

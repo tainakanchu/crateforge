@@ -463,6 +463,44 @@ fn missing_track_is_a_conflict() {
     }
 }
 
+/// プレイリストの曲順も persistent ID で持つ: track_id が振り直されても (再取り込みなど)
+/// 衝突判定・Undo は同じ曲として扱い、いまの track_id で書き戻す。
+#[test]
+fn playlist_tracks_are_resolved_by_persistent_id() {
+    use crate::library::playlists as pl;
+    let db = db_with_tracks(3);
+    let p = db.create_playlist("Set", None, false).unwrap();
+    pl::add_tracks(&db, p.playlist_id, &[1, 2]).unwrap();
+    let mut j = desktop();
+    j.playlist_tracks(&db, p.playlist_id, || pl::add_tracks(&db, p.playlist_id, &[3]))
+        .unwrap();
+    let add = j.commit(&db).unwrap();
+    let mut j = desktop();
+    j.delete_playlist(&db, p.playlist_id, false).unwrap();
+    let del = j.commit(&db).unwrap();
+
+    // payload は persistent ID を持つ。
+    let payload = row(&db, del.id).payload;
+    assert!(payload.contains(&format!("{:016X}", 3)), "{payload}");
+
+    // 全曲の track_id を振り直す (persistent ID は同じ)。
+    db.conn
+        .execute("UPDATE tracks SET track_id = track_id + 100", [])
+        .unwrap();
+
+    // 削除の Undo: 新しい track_id で復元する。
+    undo_ok(&db, del.id);
+    let restored = db
+        .get_playlist_by_persistent_id(p.persistent_id.as_deref().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(members(&db, restored.playlist_id), vec![101, 102, 103]);
+
+    // 追加の Undo: いまの曲順 (101,102,103) は記録時の after (pid で 1,2,3) と同じとみなす。
+    undo_ok(&db, add.id);
+    assert_eq!(members(&db, restored.playlist_id), vec![101, 102]);
+}
+
 /// 対象は persistent ID で引く: 行 ID が変わっても (再取り込みなど) 同じ曲を戻す。
 #[test]
 fn tracks_are_resolved_by_persistent_id() {

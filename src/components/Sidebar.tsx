@@ -333,8 +333,8 @@ export function Sidebar({
             await playlistsApi.addTracksToPlaylist(created.playlistId, ids, group);
           }
         }
+        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
         onPlaylistsChanged();
-        pushToast("success", `「${pl.name}」を複製しました`);
       } catch (err) {
         pushToast("error", `複製に失敗しました: ${err}`);
       }
@@ -450,10 +450,10 @@ export function Sidebar({
       const ids = getTrackIdsData(e.dataTransfer);
       if (ids.length === 0) return;
       try {
-        const added = await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
+        await playlistsApi.addTracksToPlaylist(pl.playlistId, ids);
         pushRecentPlaylist(pl.playlistId);
+        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
         onPlaylistsChanged();
-        pushToast("success", `「${pl.name}」に ${added} 曲を追加しました`);
       } catch (err) {
         pushToast("error", `追加に失敗しました: ${err}`);
       }
