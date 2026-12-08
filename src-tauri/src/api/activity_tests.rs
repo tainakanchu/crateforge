@@ -23,14 +23,13 @@ fn setup() -> (tempfile::TempDir, Router) {
     }
     let tokens = crate::devices::ValidTokens::default();
     tokens.insert(LAN_TOKEN.to_string());
-    let app = router(ApiState {
-        app_data_dir: dir.path().to_path_buf(),
-        app: None,
-        tokens,
-        pairings: crate::pairing::PairingRegistry::default(),
-        cast_tickets: Default::default(),
-        held_changes: Default::default(),
-    });
+    let app = router(ApiState::new(
+        crate::app_ctx::AppCtx::for_test(dir.path()),
+        ApiServices {
+            tokens,
+            ..Default::default()
+        },
+    ));
     (dir, app)
 }
 

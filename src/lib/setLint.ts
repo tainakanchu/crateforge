@@ -1,6 +1,6 @@
 // Set Lint (#121) — 非破壊のセット構成警告（純関数）。
 
-import type { Track, TrackAnalysis } from "../types";
+import type { AnalysisLike, Track } from "../types";
 import { ratingToStars } from "./rating";
 import type { CrateAnchors, SetMeta } from "../types/setWorkspace";
 import {
@@ -42,7 +42,7 @@ function nameArtistKey(t: Track): string | null {
  */
 export function lintSet(
   crate: Track[],
-  analysis: Map<number, TrackAnalysis> | ReadonlyMap<number, TrackAnalysis>,
+  analysis: Map<number, AnalysisLike> | ReadonlyMap<number, AnalysisLike>,
   meta: SetMeta,
   anchors: CrateAnchors,
   notation: KeyNotation = "camelot",

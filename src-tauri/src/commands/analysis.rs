@@ -1,3 +1,4 @@
+use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::analyzer::similarity::{smooth_order, SimilarOpts};
@@ -5,6 +6,73 @@ use crate::analyzer::Analyzer;
 use crate::commands::library::open_db;
 use crate::library::similar::{similar_hits, DEFAULT_SIMILAR_LIMIT};
 use crate::models::{AnalysisStatus, SimilarHit, TrackAnalysis};
+
+/// `get_all_analyses` の 1 行。[`TrackAnalysis`] から特徴ベクトルだけを除いたもの (#213)。
+/// フロントはベクトルを「空かどうか」(未解析判定) にしか使わないため、全曲分のベクトル
+/// (IPC で十数 MB) を送らず `has_vector` で代替する。類似度計算は Rust 側で完結する。
+/// LAN API の解析系レスポンスはこれとは別 (変えていない)。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSummary {
+    pub track_id: i64,
+    pub version: i64,
+    pub analyzed_at: String,
+    pub bpm: Option<f64>,
+    pub key_camelot: Option<String>,
+    pub key_name: Option<String>,
+    /// [`TrackAnalysis::key_camelot_user`] と同じく、未設定ならフィールドごと省く。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_camelot_user: Option<String>,
+    pub energy: Option<f64>,
+    pub loudness_lufs: Option<f64>,
+    pub replaygain_db: Option<f64>,
+    /// 特徴ベクトルが空でないか (旧 `vector.length > 0`)。
+    pub has_vector: bool,
+    /// 一覧では常に空 (従来どおり)。
+    pub peaks: Vec<f32>,
+}
+
+impl From<&TrackAnalysis> for AnalysisSummary {
+    fn from(a: &TrackAnalysis) -> Self {
+        AnalysisSummary {
+            track_id: a.track_id,
+            version: a.version,
+            analyzed_at: a.analyzed_at.clone(),
+            bpm: a.bpm,
+            key_camelot: a.key_camelot.clone(),
+            key_name: a.key_name.clone(),
+            key_camelot_user: a.key_camelot_user.clone(),
+            energy: a.energy,
+            loudness_lufs: a.loudness_lufs,
+            replaygain_db: a.replaygain_db,
+            has_vector: !a.vector.is_empty(),
+            peaks: a.peaks.clone(),
+        }
+    }
+}
+
+/// [`get_all_analyses`] の本体 (AppHandle 無しでテストできるように分けている)。
+pub(crate) fn all_analysis_summaries(
+    db: &crate::db::Database,
+) -> rusqlite::Result<Vec<AnalysisSummary>> {
+    let all = db.get_all_analysis_cached()?;
+    Ok(all.iter().map(AnalysisSummary::from).collect())
+}
+
+/// [`get_analyses_for_tracks`] の本体。[`all_analysis_summaries`] を `track_ids` の曲に絞ったもの
+/// (行順・同じ track_id の行が複数ある場合の扱いも同じ。解析行の無い曲は含まない)。
+pub(crate) fn analysis_summaries_for(
+    db: &crate::db::Database,
+    track_ids: &[i64],
+) -> rusqlite::Result<Vec<AnalysisSummary>> {
+    let wanted: std::collections::HashSet<i64> = track_ids.iter().copied().collect();
+    let all = db.get_all_analysis_cached()?;
+    Ok(all
+        .iter()
+        .filter(|a| wanted.contains(&a.track_id))
+        .map(AnalysisSummary::from)
+        .collect())
+}
 
 /// 指定トラックの解析をバックグラウンドキューへ投入する。
 /// `force` で解析済みでも再解析する。進捗は `analysis-progress` イベントで届く。
@@ -33,11 +101,23 @@ pub fn get_analysis_status(app: AppHandle) -> Result<AnalysisStatus, String> {
     Ok(AnalysisStatus { analyzed, total })
 }
 
-/// 解析済みの全曲を返す (フロントが key/energy 列をまとめて引く / 類似度の母集合)。
+/// 解析済みの全曲を返す (フロントが key/energy 列をまとめて引く)。
+/// 特徴ベクトルは送らず `hasVector` のみ ([`AnalysisSummary`])。
 #[tauri::command(async)]
-pub fn get_all_analyses(app: AppHandle) -> Result<Vec<TrackAnalysis>, String> {
+pub fn get_all_analyses(app: AppHandle) -> Result<Vec<AnalysisSummary>, String> {
     let db = open_db(&app)?;
-    db.get_all_analysis().map_err(|e| e.to_string())
+    all_analysis_summaries(&db).map_err(|e| e.to_string())
+}
+
+/// 指定した曲だけの一覧用の解析結果 (`get_all_analyses` を絞ったもの)。
+/// 1 曲の Key 上書きなど少数の曲が変わったとき、フロントが解析マップを部分更新するのに使う (#294)。
+#[tauri::command(async)]
+pub fn get_analyses_for_tracks(
+    app: AppHandle,
+    track_ids: Vec<i64>,
+) -> Result<Vec<AnalysisSummary>, String> {
+    let db = open_db(&app)?;
+    analysis_summaries_for(&db, &track_ids).map_err(|e| e.to_string())
 }
 
 /// `track_id` に似た曲を距離昇順で返す。

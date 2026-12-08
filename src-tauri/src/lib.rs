@@ -1,5 +1,6 @@
 mod analyzer;
 mod api;
+mod app_ctx;
 mod artwork;
 mod audio;
 mod cast;
@@ -158,6 +159,8 @@ pub fn run() {
         .manage(valid_tokens)
         // Cast Receiver 用の Media Ticket。API サーバー (起動のたびに取り直す) と共有する。
         .manage(cast::media_ticket::MediaTickets::default())
+        // API の `library-changed` の間引きの状態。API サーバーを立て直しても引き継ぐ。
+        .manage(api::notify::SharedCoalescer::default())
         .manage(commands::sync::SyncRuntime::default())
         .manage(commands::playback::PreviewMode::default())
         .manage(commands::playback_persist::PlaybackPersister::default())
@@ -174,11 +177,18 @@ pub fn run() {
                 logging::install(&dir);
             }
 
+            // AppHandle に依存しない実行コンテキスト (#88)。ディレクトリを 1 回だけ解決し、
+            // イベントは WebView と `GET /api/events` の購読者の両方へ流す。API サーバー・
+            // 解析ワーカ・CD 取り込みなどはこれを使う。app_data_dir が解決できない環境では
+            // DB も開けずアプリとして動かないので、起動を止める。
+            let ctx = app_ctx::AppCtx::from_app(app.handle())?;
+            app.manage(ctx.clone());
+
             // artwork:// サムネイルのディスクキャッシュを容量上限まで掃除する。
             // バックグラウンドスレッドで少し待ってから走るので起動はブロックしない。
-            if let Ok(dir) = app.path().app_cache_dir() {
-                artwork::thumb::spawn_startup_trim(dir.join(artwork::thumb::CACHE_DIR_NAME));
-            }
+            artwork::thumb::spawn_startup_trim(
+                ctx.app_cache_dir.join(artwork::thumb::CACHE_DIR_NAME),
+            );
 
             // zip ドロップ取り込み (整理 ON) の一時展開フォルダの残骸を消す。通常は取り込み後に
             // 消しているが、取り込み中の終了やクラッシュで残った分の保険。ドロップより前に
@@ -188,7 +198,7 @@ pub fn run() {
             }
 
             // バックグラウンド音声解析ワーカを起動して managed state に載せる。
-            app.manage(analyzer::Analyzer::new(app.handle().clone()));
+            app.manage(analyzer::Analyzer::new(ctx.clone()));
 
             // 再生先 (Local / Google Cast) の振り分け窓口。再生系のコマンド・ワーカー・
             // Remote API はすべてこれを経由するので、ワーカー起動より前に manage する。
@@ -262,7 +272,7 @@ pub fn run() {
             // (bind 失敗は非致命、状態に載せてミニ画面・設定に出す)。
             {
                 let svc = now_playing::NowPlayingService::new(std::sync::Arc::new(
-                    now_playing::TauriEnv(app.handle().clone()),
+                    now_playing::AppEnv(ctx.clone()),
                 ));
                 svc.start_from_settings();
                 app.manage(svc);
@@ -440,6 +450,7 @@ pub fn run() {
             commands::analysis::get_analysis,
             commands::analysis::get_analysis_status,
             commands::analysis::get_all_analyses,
+            commands::analysis::get_analyses_for_tracks,
             commands::analysis::get_similar,
             commands::analysis::build_smooth_order,
             // declarative playlist rules

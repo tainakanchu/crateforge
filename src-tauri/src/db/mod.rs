@@ -2,6 +2,7 @@ pub mod activity;
 pub mod analysis;
 pub mod backup;
 pub mod duplicates;
+pub mod generation;
 pub(crate) mod list_cache;
 pub mod playback;
 pub mod playlists;
@@ -11,6 +12,8 @@ pub mod stats;
 pub mod sync;
 pub mod tags;
 pub mod tracks;
+#[cfg(test)]
+mod analysis_cache_tests;
 #[cfg(test)]
 mod windowed_list_tests;
 
@@ -45,6 +48,9 @@ pub fn forget_migrated(app_dir: &Path) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&key);
+    // DB ファイルが差し替わったので、世代カウンタに基づくキャッシュ (解析ベクトル) をすべて無効にする。
+    // 復元後の DB の世代値・uid が差し替え前と一致しうるため (`generation` のモジュール doc)。
+    generation::bump_epoch();
 }
 
 /// ライブラリの版 ([`Database::library_version`])。中身は一覧の ID 列キャッシュと同じ判定用の値。
@@ -58,6 +64,9 @@ pub struct Database {
     /// 一覧の ID 列キャッシュ ([`list_cache`])。ファイルの DB はパスごとに共有 (どのコネクションからも
     /// 同じ)、テスト用のインメモリ DB は個体ごとに別。
     lists: list_cache::Handle,
+    /// パース済みの解析ベクトルのキャッシュ ([`analysis::AnalysisCache`])。ファイルの DB はパスごとに
+    /// 共有 (どのコネクションからも同じ)、テスト用のインメモリ DB は個体ごとに別。
+    analysis_cache: analysis::AnalysisCache,
 }
 
 impl Database {
@@ -81,6 +90,7 @@ impl Database {
         let mut db = Database {
             conn,
             lists: list_cache::Handle::new(&path_str, Some(&db_path)),
+            analysis_cache: analysis::analysis_cache_for(Some(&path_str)),
             path: path_str,
         };
         db.lists.watch(&mut db.conn)?;
@@ -281,6 +291,7 @@ impl Database {
             conn,
             path: ":memory:".to_string(),
             lists: list_cache::Handle::new(&format!(":memory:{n}"), None),
+            analysis_cache: analysis::analysis_cache_for(None),
         };
         db.lists.watch(&mut db.conn)?;
         register_functions(&db.conn)?;
@@ -333,6 +344,9 @@ fn migrate(conn: &Connection) -> Result<()> {
     playback::migrate_playback_tables(conn)?;
     // 操作履歴 (#126)。
     activity::migrate_activity_table(conn)?;
+    // キャッシュ無効化用の世代カウンタとトリガ (#213)。テーブルを作り直すマイグレーション
+    // (migrate_track_analysis など) でトリガが消えるので、それらの後 = 最後に張る。
+    generation::install(conn)?;
     Ok(())
 }
 
@@ -1347,6 +1361,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, ("AAAAAAAAAAAAAAAA".to_string(), 5, 128.5));
+    }
+
+    /// 旧スキーマから migrate した後も、解析キャッシュの世代を進めるトリガが張られていて、
+    /// track_analysis への書き込みで世代が進む (migrate_track_analysis がテーブルを作り直しても消えない)。
+    #[test]
+    fn generation_triggers_exist_after_legacy_migration() {
+        let conn = legacy_analysis_connection();
+        conn.execute_batch(
+            "INSERT INTO tracks (track_id, persistent_id) VALUES (5, 'AAAAAAAAAAAAAAAA');
+             INSERT INTO track_analysis (track_id, version, analyzed_at, bpm)
+             VALUES (5, 2, '2026-01-02T03:04:05Z', 128.5);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let triggers: HashSet<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'cg\\_%' ESCAPE '\\'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for name in [
+            "cg_analysis_insert",
+            "cg_analysis_update_v2",
+            "cg_analysis_delete",
+            "cg_tracks_insert",
+            "cg_tracks_delete",
+            "cg_tracks_update_analysis_v2",
+        ] {
+            assert!(triggers.contains(name), "trigger {name} missing: {triggers:?}");
+        }
+
+        let gen = |conn: &Connection| generation::current(conn, "analysis").unwrap().value;
+        let g0 = gen(&conn);
+        conn.execute(
+            "UPDATE track_analysis SET bpm = 130.0 WHERE persistent_id = 'AAAAAAAAAAAAAAAA'",
+            [],
+        )
+        .unwrap();
+        let g1 = gen(&conn);
+        assert!(g1 > g0, "analysis update");
+        conn.execute(
+            "INSERT INTO tracks (track_id, persistent_id) VALUES (6, 'BBBBBBBBBBBBBBBB')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track_analysis (persistent_id, track_id, version) VALUES ('BBBBBBBBBBBBBBBB', 6, 2)",
+            [],
+        )
+        .unwrap();
+        let g2 = gen(&conn);
+        assert!(g2 > g1, "tracks / analysis insert");
+        conn.execute("DELETE FROM track_analysis WHERE track_id = 6", []).unwrap();
+        assert!(gen(&conn) > g2, "analysis delete");
     }
 
     #[test]

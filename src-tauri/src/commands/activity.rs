@@ -11,9 +11,15 @@ pub(crate) fn journal(group: Option<String>) -> Journal {
 }
 
 /// 記録したことを WebView へ知らせる (`activity-recorded`)。フロントはこれでトーストを出す。
+/// 送り先は `AppCtx` の EventSink (WebView と `GET /api/events` の購読者の両方)。
 pub(crate) fn emit_recorded(app: &AppHandle, recorded: Option<Recorded>) {
     if let Some(r) = recorded {
-        let _ = app.emit("activity-recorded", r);
+        match crate::app_ctx::AppCtx::of(app) {
+            Ok(ctx) => ctx.events.emit("activity-recorded", r),
+            Err(_) => {
+                let _ = app.emit("activity-recorded", r);
+            }
+        }
     }
 }
 
@@ -46,8 +52,15 @@ pub fn undo_activity(app: AppHandle, id: i64, partial: Option<bool>) -> Result<U
         .map_err(|e| e.to_string())?;
     if let UndoOutcome::Undone { activity: a, .. } = &outcome {
         emit_recorded(&app, Some(activity::recorded_of(a)));
+        use tauri::Manager;
+        let ctx = crate::app_ctx::AppCtx::of(&app)?;
+        let coalescer = app
+            .try_state::<crate::api::notify::SharedCoalescer>()
+            .map(|c| c.inner().clone())
+            .unwrap_or_default();
         crate::api::notify::notify(
-            &app,
+            &ctx.events,
+            &coalescer,
             crate::api::notify::LibraryChange {
                 playlist_id: None,
                 artwork_changed: false,

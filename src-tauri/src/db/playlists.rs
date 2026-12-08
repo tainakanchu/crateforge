@@ -998,11 +998,9 @@ impl Database {
             // UI のソート指定があれば表示順だけ並べ替える (どの曲が選ばれるかは変えない)。
             if let Some(field) = sort_field {
                 let mut tracks = self.get_tracks_by_ids(&ids)?;
-                let analysis: crate::smart::AnalysisMap = self
-                    .get_all_analysis()?
-                    .into_iter()
-                    .map(|a| (a.track_id, a))
-                    .collect();
+                // 解析はキャッシュ版を複製せずに引く (行順が同じなので結果は読み直すのと同じ。#296)。
+                let analysis =
+                    crate::smart::AnalysisMap::from_rows(self.get_all_analysis_cached()?);
                 crate::smart::sort_tracks(
                     &mut tracks,
                     field,

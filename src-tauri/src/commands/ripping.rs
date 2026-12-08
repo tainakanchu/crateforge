@@ -69,9 +69,10 @@ pub async fn rip_cd(app: AppHandle, request: RipRequest) -> Result<(), String> {
 
     // CD reading + encoding are blocking. Run in a worker so async commands stay responsive.
     let app2 = app.clone();
+    let events = crate::app_ctx::AppCtx::of(&app)?.events.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = open_db(&app2)?;
-        cd_ripper::rip_cd(&app2, &db, request, ffmpeg)
+        cd_ripper::rip_cd(&events, &db, request, ffmpeg)
     })
     .await
     .map_err(|e| format!("rip task panicked: {}", e))?

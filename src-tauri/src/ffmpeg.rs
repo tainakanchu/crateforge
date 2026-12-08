@@ -14,10 +14,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
-// `Emitter::emit` は自動DL（Windows）でのみ使う。
-#[cfg(target_os = "windows")]
-use tauri::Emitter;
+use tauri::AppHandle;
+
+use crate::app_ctx::AppCtx;
 
 #[cfg(target_os = "windows")]
 pub const EXE: &str = "ffmpeg.exe";
@@ -64,19 +63,15 @@ fn no_window(cmd: &mut Command) {
 fn no_window(_cmd: &mut Command) {}
 
 /// 自動DLの保存先 `<app_local_data>/bin/ffmpeg[.exe]`。
-fn cache_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_local_data_dir()
-        .ok()
-        .map(|d| d.join("bin").join(EXE))
+fn cache_path(ctx: &AppCtx) -> PathBuf {
+    ctx.app_local_data_dir.join("bin").join(EXE)
 }
 
 /// 旧バージョンがインストール先へ展開した resource の ffmpeg.exe。
 #[cfg(target_os = "windows")]
-fn bundled_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .resource_dir()
-        .ok()
+fn bundled_path(ctx: &AppCtx) -> Option<PathBuf> {
+    ctx.resource_dir
+        .as_deref()
         .map(|d| d.join("ffmpeg.exe"))
         .filter(|p| p.exists())
 }
@@ -89,20 +84,21 @@ fn path_has_ffmpeg() -> bool {
     cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-/// AppHandle 無しで (= API サーバー単体起動のテスト等) PATH 上の ffmpeg を使う。
-pub fn resolve_on_path() -> Option<PathBuf> {
-    path_has_ffmpeg().then(|| PathBuf::from("ffmpeg"))
+/// 使用する ffmpeg を解決する（取得元の種別も返す）。
+/// AppHandle 版。managed state の [`AppCtx`] へ委譲する (探索順は [`resolve_ctx`] と同じ)。
+pub fn resolve(app: &AppHandle) -> Option<(PathBuf, &'static str)> {
+    resolve_ctx(&AppCtx::of(app).ok()?)
 }
 
-/// 使用する ffmpeg を解決する（取得元の種別も返す）。
-pub fn resolve(app: &AppHandle) -> Option<(PathBuf, &'static str)> {
-    if let Some(p) = cache_path(app) {
-        if p.exists() {
-            return Some((p, "cache"));
-        }
+/// 使用する ffmpeg を解決する（取得元の種別も返す）。AppHandle 無しで動く版 (#88)。
+/// 探索順: キャッシュ → (Windows のみ) 旧同梱 resource → PATH。
+pub fn resolve_ctx(ctx: &AppCtx) -> Option<(PathBuf, &'static str)> {
+    let p = cache_path(ctx);
+    if p.exists() {
+        return Some((p, "cache"));
     }
     #[cfg(target_os = "windows")]
-    if let Some(p) = bundled_path(app) {
+    if let Some(p) = bundled_path(ctx) {
         return Some((p, "bundled"));
     }
     if path_has_ffmpeg() {
@@ -131,13 +127,20 @@ pub fn status(app: &AppHandle) -> FfmpegStatus {
 }
 
 /// ffmpeg を解決し、見つからなければ（Windows のみ）取得してから返す。
+/// AppHandle 版。managed state の [`AppCtx`] へ委譲する。
 pub async fn ensure(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Some((p, _)) = resolve(app) {
+    let ctx = AppCtx::of(app)?;
+    ensure_ctx(&ctx).await
+}
+
+/// [`ensure`] の AppHandle 無しで動く版 (#88)。取得の進捗 `ffmpeg-progress` は `ctx.events` へ送る。
+pub async fn ensure_ctx(ctx: &AppCtx) -> Result<PathBuf, String> {
+    if let Some((p, _)) = resolve_ctx(ctx) {
         return Ok(p);
     }
     #[cfg(target_os = "windows")]
     {
-        return download(app).await;
+        return download(ctx).await;
     }
     #[allow(unreachable_code)]
     Err("ffmpeg が見つかりません。PATH に ffmpeg を入れてください。".to_string())
@@ -145,13 +148,14 @@ pub async fn ensure(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// BtbN から ffmpeg(GPL) を取得し、キャッシュへ展開する。進捗は `ffmpeg-progress` で配信。
 #[cfg(target_os = "windows")]
-pub async fn download(app: &AppHandle) -> Result<PathBuf, String> {
-    let dest = cache_path(app).ok_or("キャッシュ先を解決できませんでした")?;
+pub async fn download(ctx: &AppCtx) -> Result<PathBuf, String> {
+    let dest = cache_path(ctx);
+    let events = &ctx.events;
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("フォルダ作成に失敗: {e}"))?;
     }
 
-    let _ = app.emit("ffmpeg-progress", FfmpegProgress::Start);
+    events.emit("ffmpeg-progress", FfmpegProgress::Start);
 
     let run = async {
         let client = reqwest::Client::builder()
@@ -176,24 +180,24 @@ pub async fn download(app: &AppHandle) -> Result<PathBuf, String> {
         {
             bytes.extend_from_slice(&chunk);
             received += chunk.len() as u64;
-            let _ = app.emit(
+            events.emit(
                 "ffmpeg-progress",
                 FfmpegProgress::Download { received, total },
             );
         }
 
-        let _ = app.emit("ffmpeg-progress", FfmpegProgress::Extract);
+        events.emit("ffmpeg-progress", FfmpegProgress::Extract);
         extract_ffmpeg(&bytes, &dest)?;
         Ok::<PathBuf, String>(dest.clone())
     };
 
     match run.await {
         Ok(p) => {
-            let _ = app.emit("ffmpeg-progress", FfmpegProgress::Done);
+            events.emit("ffmpeg-progress", FfmpegProgress::Done);
             Ok(p)
         }
         Err(e) => {
-            let _ = app.emit(
+            events.emit(
                 "ffmpeg-progress",
                 FfmpegProgress::Error { message: e.clone() },
             );
