@@ -6,7 +6,7 @@
 // - 近くのサーバーには、ペアリングし直しが要る登録済みサーバー（トークン無し・不一致）も出す。
 // - 削除するとそのサーバーのダウンロードも消える（core）。確認にその容量を出す。
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -74,6 +74,17 @@ export default function ServersScreen() {
     Record<string, { short: string; detail: string; kind: ApiErrorKind | null }>
   >({});
   const [renaming, setRenaming] = useState<ServerEntry | null>(null);
+
+  // つながったサーバー（ペアリングし直し・追加の後で戻ってきた等）の古い失敗表示は消す。
+  useEffect(() => {
+    if (status !== "connected" || !activeServerId) return;
+    setRowErrors((prev) => {
+      if (!prev[activeServerId]) return prev;
+      const next = { ...prev };
+      delete next[activeServerId];
+      return next;
+    });
+  }, [status, activeServerId]);
 
   // 開いている間は近くのサーバーを探す（結果は接続ストアの discovered に入る）。
   useDiscovery(DISCOVERY_AVAILABLE);

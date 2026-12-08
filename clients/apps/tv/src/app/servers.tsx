@@ -5,7 +5,7 @@
 // - 別サーバーへ切り替えると core が再生キューを消すので、キューがあれば確認する。
 // - 近くのサーバーには、ペアリングし直しが要る登録済みサーバー（トークン無し・不一致）も出す。
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -55,6 +55,17 @@ export default function ServersScreen() {
   const [renaming, setRenaming] = useState<ServerEntry | null>(null);
 
   useDiscovery(DISCOVERY_AVAILABLE);
+
+  // つながったサーバー（ペアリングし直し・追加の後で戻ってきた等）の古い失敗表示は消す。
+  useEffect(() => {
+    if (status !== "connected" || !activeServerId) return;
+    setRowErrors((prev) => {
+      if (!prev[activeServerId]) return prev;
+      const next = { ...prev };
+      delete next[activeServerId];
+      return next;
+    });
+  }, [status, activeServerId]);
 
   const list = useMemo(() => sortServers(Object.values(servers)), [servers]);
   // 未登録のものと、ペアリングし直しが要る登録済みのもの（切替がトークン不一致で失敗したものも）。

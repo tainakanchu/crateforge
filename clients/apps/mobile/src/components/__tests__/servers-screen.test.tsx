@@ -240,6 +240,28 @@ it("トークンの無い登録済みサーバーは「近くのサーバー」�
   });
 });
 
+it("トークン不一致で切替に失敗したサーバーは、ペアリングし直してつながったら失敗表示と候補から外す", async () => {
+  stub("switchServer", jest.fn().mockResolvedValue({ ok: false, error: "x", errorKind: "unauthorized" }));
+  await render(<ServersScreen />);
+  await act(async () => {
+    useConnection.setState({
+      discovered: [{ baseUrl: "http://10.0.0.2:8787", serverId: B, serverName: "持ち出し", name: "Crateforge" }],
+    });
+  });
+  await act(async () => {
+    await fireEvent.press(screen.getByLabelText("ノート"));
+  });
+  expect(screen.getByLabelText("持ち出し をペアリングし直す")).toBeTruthy();
+  expect(screen.getByText("トークン不一致")).toBeTruthy();
+  // 接続画面でペアリングし直して戻ってきた（B がアクティブで接続済み）。
+  await act(async () => {
+    useConnection.setState({ activeServerId: B, status: "connected", baseUrl: "http://10.0.0.2:8787" });
+  });
+  expect(screen.queryByLabelText("持ち出し をペアリングし直す")).toBeNull();
+  expect(screen.queryByText("トークン不一致")).toBeNull();
+  expect(screen.getByText("接続中")).toBeTruthy();
+});
+
 it("削除の確認に、そのサーバーのダウンロードの容量を出す", async () => {
   const rm = stub("removeServer", jest.fn().mockResolvedValue(undefined));
   const realServerBytes = useDownloads.getState().serverBytes;

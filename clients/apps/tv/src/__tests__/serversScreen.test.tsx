@@ -212,6 +212,25 @@ test("切替がトークン不一致で失敗したサーバーも「近くの�
   expect(screen.getByLabelText("持ち出し をペアリングし直す")).toBeTruthy();
 });
 
+test("ペアリングし直してつながったら、失敗表示と「近くのサーバー」の候補から外す", async () => {
+  useConnection.setState({
+    switchServer: jest.fn(async () => ({ ok: false as const, error: "x", errorKind: "unauthorized" as const })),
+  });
+  await render(<ServersScreen />);
+  await act(async () => {
+    mockFound.forEach((l) => l({ name: "Crateforge", host: "10.0.0.2", port: 8787, serverId: B, serverName: "持ち出し" }));
+  });
+  await act(async () => {
+    await fireEvent.press(screen.getByLabelText("持ち出し"));
+  });
+  expect(screen.getByLabelText("持ち出し をペアリングし直す")).toBeTruthy();
+  await act(async () => {
+    useConnection.setState({ activeServerId: B, status: "connected" });
+  });
+  expect(screen.queryByLabelText("持ち出し をペアリングし直す")).toBeNull();
+  expect(screen.queryByText("トークン不一致")).toBeNull();
+});
+
 test("「追加」で追加モードの接続画面へ", async () => {
   await render(<ServersScreen />);
   await act(async () => {

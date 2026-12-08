@@ -312,7 +312,7 @@ export default function SettingsScreen() {
               <Text style={styles.navLabel}>ダウンロード管理</Text>
               <Text style={styles.navSub}>
                 {downloadCount}曲 ・ {formatBytes(downloadBytes)}
-                {otherServersDownloads.count > 0
+                {otherServersDownloads.count > 0 || otherServersDownloads.playlists > 0
                   ? `（他のサーバー ${formatBytes(otherServersDownloads.bytes)}）`
                   : ""}
               </Text>

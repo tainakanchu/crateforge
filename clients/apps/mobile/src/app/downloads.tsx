@@ -80,7 +80,7 @@ export default function DownloadsScreen() {
         <Text style={styles.subline}>
           {list.length}曲 ・ {formatBytes(totalBytes)}
         </Text>
-        {otherServers.count > 0 ? (
+        {otherServers.count > 0 || otherServers.playlists > 0 ? (
           <Pressable
             onPress={confirmClearOthers}
             accessibilityRole="button"
