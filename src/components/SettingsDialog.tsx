@@ -787,7 +787,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     try {
       const r = await libraryApi.refreshTechMetadata();
       if (r.total === 0) {
-        pushToast("success", "技術情報: 未取得の曲はありませんでした");
+        pushToast("success", "技術情報: 読み直しが必要な曲はありませんでした");
       } else {
         const extra: string[] = [];
         if (r.missing > 0) extra.push(`ファイルなし ${r.missing} 曲`);
@@ -1155,7 +1155,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
                 <Row
                   title="技術情報を再読み取り"
-                  info="ビットレートなどが未取得の曲だけ、ファイルから読み直します。曲名などの編集内容は変わりません。"
+                  info="ビットレートなどが未取得の曲と、ファイルサイズが変わった曲を読み直します。曲名などの編集内容は変わりません。"
                 >
                   <button className="toolbar-btn" onClick={handleRefreshTechMeta} disabled={techBusy}>
                     <Icon name="waveform" size={14} />{" "}

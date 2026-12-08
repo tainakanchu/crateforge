@@ -90,7 +90,8 @@ impl Drop for RunningGuard {
 }
 
 /// 既存ライブラリの技術メタデータ (bitrate / sample rate / size / codec 等, #171) のうち
-/// 未取得 (NULL) の曲だけをファイルから読み直す。タグ由来のユーザー編集列には触れない。
+/// 未取得 (NULL) の曲と、実ファイルのサイズが記録と違う曲 (#291) をファイルから読み直す。
+/// タグ由来のユーザー編集列には触れない。
 /// ファイル I/O が重いのでワーカースレッドで実行し、進捗は `tech-meta-progress`
 /// イベント (`{done, total}`) で通知する。完了後は `library-changed` を送る。
 #[tauri::command]

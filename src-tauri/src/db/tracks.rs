@@ -1847,13 +1847,15 @@ impl Database {
 
     /// 技術メタデータ列 (#171) だけを更新する。ユーザー編集の対象列 (曲名等) には触れない。
     /// ファイルから読めなかった項目 (None) は既存値を残す (`COALESCE(新, 旧)`)。
+    /// ただし bit_depth はロッシー形式では常に None なので、コーデックが読めたときは
+    /// None でも上書きする (再エンコードで古い bit depth が残らないように)。
     /// 1 行も一致しなければ false。
     pub fn set_track_tech_meta(&self, track_id: i64, meta: &TechMeta) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE tracks SET
                  bitrate_kbps = COALESCE(?1, bitrate_kbps),
                  sample_rate_hz = COALESCE(?2, sample_rate_hz),
-                 bit_depth = COALESCE(?3, bit_depth),
+                 bit_depth = CASE WHEN ?6 IS NULL THEN COALESCE(?3, bit_depth) ELSE ?3 END,
                  channels = COALESCE(?4, channels),
                  file_size_bytes = COALESCE(?5, file_size_bytes),
                  codec = COALESCE(?6, codec)
@@ -1869,6 +1871,25 @@ impl Database {
             ],
         )?;
         Ok(n > 0)
+    }
+
+    /// 技術メタデータ再読み取りの候補 (場所がある全曲) を
+    /// `(track_id, location_path, 未取得の列があるか, 記録済みの file_size_bytes)` で返す。
+    /// 未取得の判定は [`Self::tracks_missing_tech_meta`] と同じ (bit_depth は含めない)。
+    pub fn tech_meta_candidates(&self) -> Result<Vec<(i64, String, bool, Option<i64>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, location_path,
+                    (bitrate_kbps IS NULL OR sample_rate_hz IS NULL OR channels IS NULL
+                     OR file_size_bytes IS NULL OR codec IS NULL),
+                    file_size_bytes
+             FROM tracks
+             WHERE location_path IS NOT NULL AND location_path <> ''
+             ORDER BY track_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?))
+        })?;
+        rows.collect()
     }
 
     /// 技術メタデータが未取得の、実ファイルがある曲 `(track_id, location_path)` を返す。
@@ -4658,6 +4679,14 @@ mod tests {
         assert_eq!(t2.sample_rate_hz, Some(48_000));
         assert_eq!(t2.bitrate_kbps, Some(128));
         assert_eq!(t2.codec.as_deref(), Some("MP3"));
+
+        // コーデックが読めた (= 実際に読み直した) ときは bit_depth の None も反映する
+        // (FLAC → MP3 の再エンコードで 16bit が残らないように)。
+        db.set_track_tech_meta(1, &mp3).unwrap();
+        let t1 = db.get_track_by_track_id(1).unwrap().unwrap();
+        assert_eq!(t1.bit_depth, None);
+        assert_eq!(t1.sample_rate_hz, Some(44_100));
+        assert_eq!(t1.codec.as_deref(), Some("MP3"));
 
         // 昇順でも降順でも NULL (曲 3) は末尾。
         let asc: Vec<i64> = db

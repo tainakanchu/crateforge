@@ -650,7 +650,7 @@ pub struct RipTrackAction {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TechMetaRefreshSummary {
-    /// 対象 (未取得列がある曲) の総数。
+    /// 読み直しの対象 (未取得列がある曲 + ファイルサイズが記録と違う曲) の総数。
     pub total: usize,
     /// ファイルから読み直して更新できた曲数。
     pub updated: usize,

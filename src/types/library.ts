@@ -109,7 +109,7 @@ export interface PreparedDrop {
 
 /** 技術メタデータ一括再読み取り (#171) の結果 (Rust: TechMetaRefreshSummary)。 */
 export interface TechMetaRefreshSummary {
-  /** 対象 (未取得列がある曲) の総数 */
+  /** 読み直しの対象 (未取得列がある曲 + ファイルサイズが記録と違う曲) の総数 */
   total: number;
   /** 読み直して更新できた曲数 */
   updated: number;
