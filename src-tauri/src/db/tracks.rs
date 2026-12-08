@@ -4680,14 +4680,6 @@ mod tests {
         assert_eq!(t2.bitrate_kbps, Some(128));
         assert_eq!(t2.codec.as_deref(), Some("MP3"));
 
-        // コーデックが読めた (= 実際に読み直した) ときは bit_depth の None も反映する
-        // (FLAC → MP3 の再エンコードで 16bit が残らないように)。
-        db.set_track_tech_meta(1, &mp3).unwrap();
-        let t1 = db.get_track_by_track_id(1).unwrap().unwrap();
-        assert_eq!(t1.bit_depth, None);
-        assert_eq!(t1.sample_rate_hz, Some(44_100));
-        assert_eq!(t1.codec.as_deref(), Some("MP3"));
-
         // 昇順でも降順でも NULL (曲 3) は末尾。
         let asc: Vec<i64> = db
             .get_tracks(10, 0, Some("bitrate"), Some("asc"))
@@ -4722,5 +4714,13 @@ mod tests {
             .unwrap();
         assert_eq!(t1.bit_depth, Some(16));
         assert_eq!(t1.file_size_bytes, Some(30_000_000));
+
+        // コーデックが読めた (= 実際に読み直した) ときは bit_depth の None も反映する
+        // (FLAC → MP3 の再エンコードで 16bit が残らないように)。
+        db.set_track_tech_meta(1, &mp3).unwrap();
+        let t1 = db.get_track_by_track_id(1).unwrap().unwrap();
+        assert_eq!(t1.bit_depth, None);
+        assert_eq!(t1.sample_rate_hz, Some(44_100));
+        assert_eq!(t1.codec.as_deref(), Some("MP3"));
     }
 }
