@@ -51,6 +51,16 @@ pub struct ActivityRow {
     pub undo_of: Option<i64>,
 }
 
+/// 記録に要る曲の列 ([`Database::activity_track_rows`])。
+#[derive(Debug, Clone)]
+pub struct ActivityTrackRow {
+    pub track_id: i64,
+    pub persistent_id: Option<String>,
+    pub name: Option<String>,
+    pub rating: Option<i64>,
+    pub genre: Option<String>,
+}
+
 /// 新しく書く行 (id・undone_* を除く)。
 #[derive(Debug, Clone)]
 pub struct NewActivity<'a> {
@@ -68,6 +78,10 @@ pub struct NewActivity<'a> {
 
 const COLUMNS: &str = "id, created_at, updated_at, source, kind, summary, item_count, group_key, \
      undo_state, undo_reason, payload, undone_at, undo_activity_id, undo_of";
+
+/// 一覧用 ([`COLUMNS`] と同じ並びで、payload だけ読まない)。
+const LIST_COLUMNS: &str = "id, created_at, updated_at, source, kind, summary, item_count, group_key, \
+     undo_state, undo_reason, '' AS payload, undone_at, undo_activity_id, undo_of";
 
 fn row_to_activity(r: &rusqlite::Row) -> Result<ActivityRow> {
     Ok(ActivityRow {
@@ -112,11 +126,12 @@ impl Database {
     }
 
     /// group 合流で既存の行を書き換える (created_at・group_key・source は変えない)。
-    pub fn update_merged_activity(&self, id: i64, a: &NewActivity) -> Result<()> {
-        self.conn.execute(
+    /// 取り消し済みの行は書き換えない (合流の途中で Undo された group は閉じる)。書き換えたかを返す。
+    pub fn update_merged_activity(&self, id: i64, a: &NewActivity) -> Result<bool> {
+        let n = self.conn.execute(
             "UPDATE activity_log SET updated_at = ?2, kind = ?3, summary = ?4, item_count = ?5,
                  undo_state = ?6, undo_reason = ?7, payload = ?8
-             WHERE id = ?1",
+             WHERE id = ?1 AND undo_state != 'undone'",
             params![
                 id,
                 a.at,
@@ -128,7 +143,7 @@ impl Database {
                 a.payload
             ],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
     pub fn get_activity(&self, id: i64) -> Result<Option<ActivityRow>> {
@@ -142,9 +157,10 @@ impl Database {
     }
 
     /// 新しい順。`before_id` を渡すとそれより古い (id が小さい) ものだけ。
+    /// 一覧は要約だけ使うので payload は読まない (空文字で返す)。
     pub fn list_activity(&self, limit: i64, before_id: Option<i64>) -> Result<Vec<ActivityRow>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM activity_log
+            "SELECT {LIST_COLUMNS} FROM activity_log
              WHERE (?1 IS NULL OR id < ?1) ORDER BY id DESC LIMIT ?2"
         ))?;
         let rows = stmt.query_map(params![before_id, limit], row_to_activity)?;
@@ -179,18 +195,52 @@ impl Database {
         Ok(n > 0)
     }
 
-    /// 保持上限で刈る: `cutoff` (UTC ISO) より古い行と、新しい順で `max_entries` 件を超えた行を消す。
-    pub fn prune_activity(&self, max_entries: i64, cutoff: &str) -> Result<usize> {
+    /// 保持上限で刈る: `cutoff` (UTC ISO) より古い行と、出所 `source` の行のうち新しい順で
+    /// `max_entries` 件を超えた行を消す。件数の上限は出所ごと (API の大量の記録がデスクトップの
+    /// 履歴を押し出さないように)。
+    pub fn prune_activity(&self, source: &str, max_entries: i64, cutoff: &str) -> Result<usize> {
         let mut n = self.conn.execute(
             "DELETE FROM activity_log WHERE updated_at < ?1",
             params![cutoff],
         )?;
         n += self.conn.execute(
-            "DELETE FROM activity_log WHERE id NOT IN
-                 (SELECT id FROM activity_log ORDER BY id DESC LIMIT ?1)",
-            params![max_entries],
+            "DELETE FROM activity_log WHERE source = ?1 AND id NOT IN
+                 (SELECT id FROM activity_log WHERE source = ?1 ORDER BY id DESC LIMIT ?2)",
+            params![source, max_entries],
         )?;
         Ok(n)
+    }
+
+    /// 操作履歴の記録に要る列だけを読む (曲の行全体は読まない)。存在しない id は返さない。順不同。
+    pub fn activity_track_rows(&self, track_ids: &[i64]) -> Result<Vec<ActivityTrackRow>> {
+        if track_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let json = serde_json::to_string(track_ids)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, persistent_id, name, rating, genre FROM tracks
+             WHERE track_id IN (SELECT DISTINCT value FROM json_each(?1))",
+        )?;
+        let rows = stmt.query_map(params![json], |r| {
+            Ok(ActivityTrackRow {
+                track_id: r.get(0)?,
+                persistent_id: r.get(1)?,
+                name: r.get(2)?,
+                rating: r.get(3)?,
+                genre: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 削除したプレイリストの復元で、元の `is_user_created` に戻す。
+    pub fn set_playlist_user_created(&self, playlist_id: i64, user_created: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET is_user_created = ?2 WHERE playlist_id = ?1",
+            params![playlist_id, user_created as i32],
+        )?;
+        Ok(())
     }
 
     /// `track_ids` のうち、タグ (namespace, value) が付いている曲。

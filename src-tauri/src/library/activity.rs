@@ -15,7 +15,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::db::activity::{ActivityRow, NewActivity};
+use crate::db::activity::{ActivityRow, ActivityTrackRow, NewActivity};
 use crate::db::tags::{format_tag, parse_tag_str};
 use crate::db::tracks::CheckedTrackEdit;
 use crate::db::Database;
@@ -104,16 +104,29 @@ pub struct TrackRef {
 
 impl TrackRef {
     pub(crate) fn of(track: &Track) -> Self {
+        Self::from_parts(track.track_id, track.persistent_id.as_deref(), track.name.as_deref())
+    }
+
+    fn of_row(row: &ActivityTrackRow) -> Self {
+        Self::from_parts(row.track_id, row.persistent_id.as_deref(), row.name.as_deref())
+    }
+
+    fn from_parts(id: i64, pid: Option<&str>, name: Option<&str>) -> Self {
         TrackRef {
-            id: track.track_id,
-            pid: track.persistent_id.clone().filter(|p| !p.is_empty()),
-            name: track
-                .name
-                .clone()
+            id,
+            pid: pid.filter(|p| !p.is_empty()).map(str::to_string),
+            name: name
                 .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| format!("曲 #{}", track.track_id)),
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("曲 #{id}")),
         }
     }
+}
+
+/// 重複を除いた id の列 (最初に出た順)。
+fn unique_ids(ids: &[i64]) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    ids.iter().copied().filter(|id| seen.insert(*id)).collect()
 }
 
 /// 記録時のプレイリストの参照。
@@ -152,13 +165,10 @@ impl TrackKey {
 }
 
 /// track_id の列を [`TrackKey`] の列にする (ライブラリに無い id は persistent ID なし)。
+/// 曲の行全体は読まない ([`Database::activity_track_rows`])。
 fn track_keys(db: &Database, ids: &[i64]) -> rusqlite::Result<Vec<TrackKey>> {
-    let unique: Vec<i64> = {
-        let mut seen = HashSet::new();
-        ids.iter().copied().filter(|id| seen.insert(*id)).collect()
-    };
     let pids: std::collections::HashMap<i64, String> = db
-        .get_tracks_by_ids(&unique)?
+        .activity_track_rows(&unique_ids(ids))?
         .into_iter()
         .filter_map(|t| Some((t.track_id, t.persistent_id.filter(|p| !p.is_empty())?)))
         .collect();
@@ -214,6 +224,10 @@ pub struct PlaylistSnapshot {
     pub sort_order: Option<i64>,
     pub smart_criteria: Option<SmartCriteria>,
     pub tracks: Vec<TrackKey>,
+    /// 削除前の `is_user_created` (iTunes 取り込み・同期で来たプレイリストは false)。
+    /// 復元でこれに戻す (同期の作成判定と XML 再取り込みの名前照合が変わらないように)。
+    #[serde(default)]
+    pub is_user_created: Option<bool>,
 }
 
 /// 1 項目の変更 (payload に JSON の配列で入れる)。
@@ -244,6 +258,9 @@ pub enum Change {
     },
     PlaylistCreated {
         playlist: PlaylistRef,
+        /// 作成時のスマート条件 (Undo 前に、その後で条件が変わっていないか確かめる)。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        criteria: Option<SmartCriteria>,
     },
     PlaylistDeleted {
         snapshot: PlaylistSnapshot,
@@ -303,7 +320,7 @@ impl Change {
             Change::MasterPlaylist { pid, .. } => format!("mp:{pid}"),
             Change::PlaylistTracks { playlist, .. }
             | Change::PlaylistName { playlist, .. }
-            | Change::PlaylistCreated { playlist }
+            | Change::PlaylistCreated { playlist, .. }
             | Change::SmartCriteria { playlist, .. } => format!("p:{}", playlist.id),
             Change::PlaylistDeleted { snapshot } => format!("p:{}", snapshot.playlist.id),
         }
@@ -390,7 +407,7 @@ impl Change {
                 before: before.clone().into(),
                 after: after.clone().into(),
             },
-            Change::PlaylistCreated { playlist } => ChangeView {
+            Change::PlaylistCreated { playlist, .. } => ChangeView {
                 target: playlist.name.clone(),
                 field: "playlistCreated".into(),
                 before: Value::Null,
@@ -499,18 +516,20 @@ impl Change {
                 before: after,
                 after: before,
             },
-            Change::PlaylistCreated { playlist } => Change::PlaylistDeleted {
+            Change::PlaylistCreated { playlist, criteria } => Change::PlaylistDeleted {
                 snapshot: PlaylistSnapshot {
                     playlist,
                     parent_pid: None,
                     is_folder: false,
                     sort_order: None,
-                    smart_criteria: None,
+                    smart_criteria: criteria,
                     tracks: Vec::new(),
+                    is_user_created: None,
                 },
             },
             Change::PlaylistDeleted { snapshot } => Change::PlaylistCreated {
                 playlist: snapshot.playlist,
+                criteria: snapshot.smart_criteria,
             },
             Change::SmartCriteria {
                 playlist,
@@ -662,6 +681,9 @@ pub struct Journal {
     hint: Option<String>,
     changes: Vec<Change>,
     not_undoable: Option<&'static str>,
+    /// before / after を集めずに記録する操作の対象数 (対象が [`MAX_UNDO_ITEMS`] を超えるとき)。
+    /// 曲の行を読まずに済ませ、Undo 不可として件数だけ残す。
+    oversize: Option<i64>,
 }
 
 impl Journal {
@@ -673,7 +695,15 @@ impl Journal {
             hint: None,
             changes: Vec::new(),
             not_undoable: None,
+            oversize: None,
         }
+    }
+
+    /// 対象が多すぎて before / after を持たない操作として記録する。
+    fn mark_oversize(&mut self, count: usize) {
+        let count = count as i64;
+        self.oversize = Some(self.oversize.map_or(count, |c| c.max(count)));
+        self.not_undoable = Some(REASON_TOO_LARGE);
     }
 
     fn set_kind(&mut self, kind: &'static str, hint: Option<String>) {
@@ -757,19 +787,23 @@ impl Journal {
     /// rating を付ける (単曲・複数とも。DB のみ)。
     pub fn set_rating(&mut self, db: &Database, track_ids: &[i64], rating: i64) -> rusqlite::Result<()> {
         let rating = crate::rating::clamp_rating(rating);
-        let before = db.get_tracks_by_ids(track_ids).unwrap_or_default();
+        let ids = unique_ids(track_ids);
+        if ids.len() > MAX_UNDO_ITEMS {
+            // 大量の選択 (全曲など) は id だけで処理する経路を保つ: 曲の行を読まずに件数だけ記録する。
+            db.set_rating_many(track_ids, rating)?;
+            self.set_kind("rating", None);
+            self.mark_oversize(ids.len());
+            return Ok(());
+        }
+        let before = db.activity_track_rows(&ids).unwrap_or_default();
         db.set_rating_many(track_ids, rating)?;
         self.set_kind("rating", None);
         let after = Value::from(rating);
-        let mut seen = HashSet::new();
         for t in &before {
-            if !seen.insert(t.track_id) {
-                continue;
-            }
             let bv = t.rating.map(Value::from).unwrap_or(Value::Null);
             if !same_value("rating", &bv, &after) {
                 self.changes.push(Change::TrackField {
-                    track: TrackRef::of(t),
+                    track: TrackRef::of_row(t),
                     field: "rating".into(),
                     before: bv,
                     after: after.clone(),
@@ -787,7 +821,14 @@ impl Journal {
         add: &[&str],
         remove: &[&str],
     ) -> Result<GenreTagOutcome, GenreTagError> {
-        let before = db.get_tracks_by_ids(track_ids).unwrap_or_default();
+        let ids = unique_ids(track_ids);
+        let oversize = ids.len() > MAX_UNDO_ITEMS;
+        // 大量の選択では曲の行を読まない (件数だけ記録する)。
+        let before = if oversize {
+            Vec::new()
+        } else {
+            db.activity_track_rows(&ids).unwrap_or_default()
+        };
         let out = crate::library::genre::edit_genre_tags(db, track_ids, add, remove)?;
         if out.updated > 0 {
             let quote = |tags: &[&str]| {
@@ -802,18 +843,26 @@ impl Journal {
                 _ => "ジャンルを編集".to_string(),
             };
             self.set_kind("genre_tags", Some(hint));
-            let ids: Vec<i64> = before.iter().map(|t| t.track_id).collect();
-            let after = db.get_tracks_by_ids(&ids).unwrap_or_default();
-            let mut seen = HashSet::new();
-            for (b, a) in before.iter().zip(after.iter()) {
-                if b.track_id != a.track_id || !seen.insert(b.track_id) {
+            if oversize {
+                self.mark_oversize(out.updated);
+                return Ok(out);
+            }
+            let before_ids: Vec<i64> = before.iter().map(|t| t.track_id).collect();
+            let after: std::collections::HashMap<i64, ActivityTrackRow> = db
+                .activity_track_rows(&before_ids)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| (t.track_id, t))
+                .collect();
+            for b in &before {
+                let Some(a) = after.get(&b.track_id) else {
                     continue;
-                }
+                };
                 let bv = Value::from(b.genre.clone());
                 let av = Value::from(a.genre.clone());
                 if !same_value("genre", &bv, &av) {
                     self.changes.push(Change::TrackField {
-                        track: TrackRef::of(a),
+                        track: TrackRef::of_row(a),
                         field: "genre".into(),
                         before: bv,
                         after: av,
@@ -832,6 +881,21 @@ impl Journal {
         add: bool,
     ) -> rusqlite::Result<i64> {
         let (ns, val) = parse_tag_str(tag);
+        if unique_ids(track_ids).len() > MAX_UNDO_ITEMS {
+            // 大量の選択では付いていたかを曲ごとに調べない (件数だけ記録する)。
+            let n = if add {
+                db.add_tag_to_tracks(track_ids, tag)?
+            } else {
+                db.remove_tag_from_tracks(track_ids, tag)?
+            };
+            if n > 0 {
+                let name = format_tag(&ns, &val);
+                let verb = if add { "追加" } else { "削除" };
+                self.set_kind("tags", Some(format!("タグ「{name}」を{verb}")));
+                self.mark_oversize(n as usize);
+            }
+            return Ok(n);
+        }
         let had = if val.is_empty() {
             HashSet::new()
         } else {
@@ -859,9 +923,9 @@ impl Journal {
                     .filter(|id| had.contains(id) != has.contains(id) && seen.insert(*id))
                     .collect()
             };
-            for t in db.get_tracks_by_ids(&changed).unwrap_or_default() {
+            for t in db.activity_track_rows(&changed).unwrap_or_default() {
                 self.changes.push(Change::TrackTag {
-                    track: TrackRef::of(&t),
+                    track: TrackRef::of_row(&t),
                     tag: name.clone(),
                     before: had.contains(&t.track_id),
                     after: has.contains(&t.track_id),
@@ -895,7 +959,13 @@ impl Journal {
             if let Ok(after) = db.get_static_playlist_track_ids(playlist_id) {
                 if before != after {
                     let summary = playlist_tracks_summary(&p.name, &before, &after);
-                    if let (Ok(before), Ok(after)) = (track_keys(db, &before), track_keys(db, &after)) {
+                    if before.len().max(after.len()) > MAX_UNDO_ITEMS {
+                        // 大きなプレイリストは曲順を保存しない (曲の persistent ID も引かない)。
+                        self.set_kind("playlist_tracks", Some(summary));
+                        self.mark_oversize(1);
+                    } else if let (Ok(before), Ok(after)) =
+                        (track_keys(db, &before), track_keys(db, &after))
+                    {
                         self.set_kind("playlist_tracks", Some(summary));
                         self.changes.push(Change::PlaylistTracks {
                             playlist: PlaylistRef::of(&p),
@@ -932,8 +1002,9 @@ impl Journal {
         Ok(())
     }
 
-    /// 作成したプレイリスト (作成はアダプタが行う)。
-    pub fn created_playlist(&mut self, playlist: &Playlist) {
+    /// 作成したプレイリスト (作成はアダプタが行う)。作成時のスマート条件も残す。
+    pub fn created_playlist(&mut self, db: &Database, playlist: &Playlist) {
+        let criteria = db.get_smart_criteria(playlist.playlist_id).ok().flatten();
         let what = if playlist.is_folder { "フォルダ" } else { "プレイリスト" };
         self.set_kind(
             "playlist_create",
@@ -941,6 +1012,7 @@ impl Journal {
         );
         self.changes.push(Change::PlaylistCreated {
             playlist: PlaylistRef::of(playlist),
+            criteria,
         });
     }
 
@@ -966,6 +1038,7 @@ impl Journal {
                 } else {
                     track_keys(db, &db.get_static_playlist_track_ids(playlist_id)?)?
                 },
+                is_user_created: Some(p.is_user_created),
             }),
             None => None,
         };
@@ -1033,9 +1106,9 @@ impl Journal {
         };
         self.set_kind("artwork", Some(hint.to_string()));
         self.not_undoable = Some(REASON_ARTWORK);
-        for t in db.get_tracks_by_ids(track_ids).unwrap_or_default() {
+        for t in db.activity_track_rows(track_ids).unwrap_or_default() {
             self.changes.push(Change::Artwork {
-                track: TrackRef::of(&t),
+                track: TrackRef::of_row(&t),
                 removed,
             });
         }
@@ -1189,31 +1262,56 @@ impl Journal {
         }
     }
 
-    /// 記録する。何も変わっていなければ記録しない (`None`)。記録の失敗は操作の失敗にしない
-    /// (ログに残して `None`)。
+    /// 記録する。何も変わっていなければ記録しない (`None`)。記録の失敗は操作の失敗にしない:
+    /// エラーをログに残し、id 0 の「記録できなかった」通知を返す (フロントは成功のトーストだけ出す)。
     pub fn commit(self, db: &Database) -> Option<Recorded> {
         self.commit_at(db, Utc::now())
     }
 
     pub(crate) fn commit_at(self, db: &Database, now: DateTime<Utc>) -> Option<Recorded> {
+        if self.changes.is_empty() && self.oversize.is_none() {
+            return None;
+        }
+        // 書き込みに失敗したとき用の通知 (変更の内容から要約だけ作る)。
+        let fallback = {
+            let kind = self.kind.unwrap_or("track_edit");
+            let item_count = self.item_count();
+            Recorded {
+                id: 0,
+                summary: summarize(kind, self.hint.as_deref(), &self.changes, item_count),
+                undoable: false,
+                source: self.source.as_str().to_string(),
+                item_count,
+                kind: kind.to_string(),
+            }
+        };
         match self.try_commit(db, now) {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("activity: failed to record: {e}");
-                None
+                let msg = format!("activity: failed to record: {e}");
+                eprintln!("{msg}");
+                crate::logging::write_line("error", &msg);
+                Some(fallback)
             }
         }
     }
 
+    /// 対象の数 (曲・プレイリスト)。
+    fn item_count(&self) -> i64 {
+        let targets: HashSet<String> = self.changes.iter().map(Change::target_key).collect();
+        (targets.len() as i64).max(self.oversize.unwrap_or(0))
+    }
+
+    /// 記録する。合流先の読み取りから書き込みまでを 1 つの書き込みトランザクション (BEGIN IMMEDIATE)
+    /// で行い、同時に走る Undo ([`undo_at`]) と互いに割り込まないようにする。
     fn try_commit(self, db: &Database, now: DateTime<Utc>) -> rusqlite::Result<Option<Recorded>> {
-        if self.changes.is_empty() {
-            return Ok(None);
-        }
+        let tx = db.nested_txn(true)?;
         let at = fmt_time(now);
         let source = self.source.as_str();
         let kind = self.kind.unwrap_or("track_edit");
+        let oversize = self.oversize.unwrap_or(0);
 
-        // group 合流先を探す。
+        // group 合流先を探す。取り消し済みの行には合流しない (group はそこで閉じ、新しい記録になる)。
         if let Some(group) = &self.group {
             if let Some(row) = db.latest_activity_in_group(group, source)? {
                 let fresh = parse_time(&row.updated_at)
@@ -1238,12 +1336,25 @@ impl Journal {
                         None
                     };
                     let reason = prev_reason.or(self.not_undoable.map(str::to_string));
-                    let mut entry =
-                        Entry::build(merged_kind, merged_hint, changes, reason, prev_too_large);
+                    // 既に巨大で payload を捨てた行には、これまでの変更が残っていない。
+                    // 件数は記録済みの値を下回らないようにする (最後のコマンドの件数で上書きしない)。
+                    let min_items = if prev_too_large {
+                        row.item_count.max(oversize)
+                    } else {
+                        oversize
+                    };
+                    let mut entry = Entry::build(
+                        merged_kind,
+                        merged_hint,
+                        changes,
+                        reason,
+                        prev_too_large || self.oversize.is_some(),
+                        min_items,
+                    );
                     if let Some(summary) = keep_summary {
                         entry.summary = summary;
                     }
-                    db.update_merged_activity(
+                    let merged = db.update_merged_activity(
                         row.id,
                         &NewActivity {
                             at: &at,
@@ -1258,7 +1369,12 @@ impl Journal {
                             undo_of: None,
                         },
                     )?;
-                    return Ok(Some(entry.recorded(row.id, source)));
+                    if merged {
+                        tx.commit()?;
+                        return Ok(Some(entry.recorded(row.id, source)));
+                    }
+                    // 同じトランザクション内なので起きないはずだが、取り消し済みなら合流しない。
+                    return Ok(None);
                 }
             }
         }
@@ -1268,7 +1384,8 @@ impl Journal {
             self.hint.clone(),
             self.changes,
             self.not_undoable.map(str::to_string),
-            false,
+            self.oversize.is_some(),
+            oversize,
         );
         let id = db.insert_activity(&NewActivity {
             at: &at,
@@ -1282,7 +1399,8 @@ impl Journal {
             payload: &entry.payload,
             undo_of: None,
         })?;
-        prune(db, now)?;
+        prune(db, source, now)?;
+        tx.commit()?;
         Ok(Some(entry.recorded(id, source)))
     }
 }
@@ -1328,9 +1446,10 @@ impl Entry {
         changes: Vec<Change>,
         reason: Option<String>,
         force_too_large: bool,
+        min_items: i64,
     ) -> Entry {
         let targets: HashSet<String> = changes.iter().map(Change::target_key).collect();
-        let item_count = targets.len() as i64;
+        let item_count = (targets.len() as i64).max(min_items);
         let kind = if kind == "track_edit"
             && changes
                 .iter()
@@ -1547,10 +1666,10 @@ fn is_subsequence(small: &[i64], big: &[i64]) -> bool {
     small.iter().all(|x| it.any(|y| y == x))
 }
 
-/// 保持上限で刈る。
-fn prune(db: &Database, now: DateTime<Utc>) -> rusqlite::Result<()> {
+/// 保持上限で刈る (件数の上限は出所ごと)。
+fn prune(db: &Database, source: &str, now: DateTime<Utc>) -> rusqlite::Result<()> {
     let cutoff = fmt_time(now - Duration::days(MAX_AGE_DAYS));
-    db.prune_activity(MAX_ENTRIES, &cutoff)?;
+    db.prune_activity(source, MAX_ENTRIES, &cutoff)?;
     Ok(())
 }
 
@@ -1757,7 +1876,7 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
             ),
             Some(_) => None,
         },
-        Change::PlaylistCreated { playlist } => match resolve_playlist(db, playlist)? {
+        Change::PlaylistCreated { playlist, criteria } => match resolve_playlist(db, playlist)? {
             None => conflict(
                 &playlist.name,
                 "playlistCreated",
@@ -1781,6 +1900,33 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                     Some(pid) if !pid.is_empty() => db.playlist_has_children(pid)?,
                     _ => false,
                 };
+                // 作成後のスマート条件: 同じ記録の中で変えていればその後の値、無ければ作成時の値。
+                let expected_criteria = all
+                    .iter()
+                    .rev()
+                    .find_map(|c| match c {
+                        Change::SmartCriteria {
+                            playlist: q, after, ..
+                        } if q.id == playlist.id => Some(after.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| criteria.clone());
+                let expected_name = all
+                    .iter()
+                    .rev()
+                    .find_map(|c| match c {
+                        Change::PlaylistName {
+                            playlist: q, after, ..
+                        } if q.id == playlist.id => Some(after.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| playlist.name.clone());
+                let rules = |c: &Option<SmartCriteria>| -> Value {
+                    c.as_ref()
+                        .map(|c| Value::from(c.rules.len() + c.groups.len()))
+                        .unwrap_or(Value::Null)
+                };
+                let current_criteria = db.get_smart_criteria(p.playlist_id)?;
                 if !same_order(&current, &expected) || has_children {
                     // 空でなくなった (曲や子が入った) ので消さない。
                     conflict(
@@ -1788,6 +1934,23 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                         "playlistTracks",
                         0.into(),
                         count.into(),
+                        "changed",
+                    )
+                } else if current_criteria != expected_criteria {
+                    // 作成後にスマート条件を変えていたら消さない (消すと条件ごと戻せなくなる)。
+                    conflict(
+                        &playlist.name,
+                        "smartCriteria",
+                        rules(&expected_criteria),
+                        rules(&current_criteria),
+                        "changed",
+                    )
+                } else if p.name != expected_name {
+                    conflict(
+                        &playlist.name,
+                        "playlistName",
+                        expected_name.into(),
+                        p.name.into(),
                         "changed",
                     )
                 } else {
@@ -1920,6 +2083,18 @@ fn move_file_back(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
     Ok(())
 }
 
+/// DB の取り消しに合わせて、[`revert`] が元のパスへ戻したファイルを移動先へ戻す (逆順)。
+/// 失敗はログに残す (DB は記録時の移動先を指したまま)。
+fn undo_moved_files(moved: &[(String, String)]) {
+    for (to, from) in moved.iter().rev() {
+        if let Err(e) = move_file_back(std::path::Path::new(from), std::path::Path::new(to)) {
+            let msg = format!("activity undo: failed to restore {from} -> {to} after rollback: {e}");
+            eprintln!("{msg}");
+            crate::logging::write_line("error", &msg);
+        }
+    }
+}
+
 /// 戻す値から TrackEdit を作る。
 fn edit_from_values(fields: &BTreeMap<String, Value>) -> Option<TrackEdit> {
     let mut obj = serde_json::Map::new();
@@ -1935,12 +2110,49 @@ fn edit_from_values(fields: &BTreeMap<String, Value>) -> Option<TrackEdit> {
     serde_json::from_value(Value::Object(obj)).ok()
 }
 
-/// 戻す (検査済みの項目だけ)。
-fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
+/// DB を戻したあと (トランザクションの確定後) に行うファイルのタグの書き戻し。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagWriteBack {
+    /// genre だけ ([`crate::library::genre::write_genre_tag`]。記録時のジャンルタグ操作と同じ)。
+    Genre(i64),
+    /// 全項目 ([`crate::library::edit::write_back_tags`]。記録時の曲の編集と同じ)。
+    All(i64),
+}
+
+/// ファイルのタグに書く項目 (rating・disabled・再生回数はタグに書かない)。
+const TAG_FIELDS: [&str; 15] = [
+    "name",
+    "artist",
+    "albumArtist",
+    "composer",
+    "album",
+    "genre",
+    "comments",
+    "year",
+    "bpm",
+    "trackNumber",
+    "trackCount",
+    "discNumber",
+    "discCount",
+    "compilation",
+    "keyCamelotUser",
+];
+
+/// 戻す (検査済みの項目だけ)。DB だけを書き換え、ファイルのタグの書き戻しは返す
+/// (呼び出し側がトランザクションを確定してから行う)。
+///
+/// 記録した操作の逆になるように戻す: ジャンルだけの変更はジャンルのタグだけ、rating だけなら DB だけ。
+/// **ファイルの移動 (整理) はしない** (第 1 段の Undo はファイルを動かさない)。
+///
+/// 記録した移動を元のパスへ戻したファイルは `moved_files` に (今の場所, 元の場所) で足す。DB 側が失敗して
+/// トランザクションを取り消すとき、呼び出し側はこれを逆順に戻す ([`undo_moved_files`])。
+fn revert(
+    db: &Database,
+    changes: &[&Change],
+    moved_files: &mut Vec<(String, String)>,
+) -> Result<Vec<TagWriteBack>, UndoError> {
     // 曲の項目は曲ごとにまとめて 1 回で戻す。
     let mut per_track: BTreeMap<i64, BTreeMap<String, Value>> = BTreeMap::new();
-    // ファイルの場所を戻した曲。メタデータを戻すときに整理で動かし直さない。
-    let mut relocated: HashSet<i64> = HashSet::new();
     // 場所はメタデータより先に戻す (タグは戻した先のファイルへ書く)。
     for c in changes {
         if let Change::TrackLocation {
@@ -1957,12 +2169,12 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
             if *moved {
                 move_file_back(std::path::Path::new(to), std::path::Path::new(from))
                     .map_err(|e| UndoError::Db(format!("ファイルを戻せませんでした: {e}")))?;
+                moved_files.push((to.clone(), from.clone()));
                 let url = crate::itunes_xml::writer::path_to_file_url(from);
                 db.set_track_location(t.track_id, from, &url)?;
             } else {
                 crate::importer::relocate_track(db, t.track_id, from).map_err(UndoError::Db)?;
             }
-            relocated.insert(t.track_id);
         }
     }
     for c in changes {
@@ -2009,7 +2221,7 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                     db.rename_playlist(p.playlist_id, before)?;
                 }
             }
-            Change::PlaylistCreated { playlist } => {
+            Change::PlaylistCreated { playlist, .. } => {
                 if let Some(p) = resolve_playlist(db, playlist)? {
                     db.delete_playlist(p.playlist_id)?;
                 }
@@ -2020,7 +2232,6 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                 };
                 let ids = resolve_keys(db, &snapshot.tracks)?
                     .map_err(|n| UndoError::Db(format!("{n} tracks not found")))?;
-                let tx = db.write_txn()?;
                 let (p, _) = db.create_playlist_with_persistent_id(
                     &snapshot.playlist.name,
                     snapshot.parent_pid.as_deref(),
@@ -2033,8 +2244,10 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                 if let Some(c) = &snapshot.smart_criteria {
                     db.set_smart_criteria(p.playlist_id, c)?;
                 }
+                if let Some(user_created) = snapshot.is_user_created {
+                    db.set_playlist_user_created(p.playlist_id, user_created)?;
+                }
                 db.overwrite_playlist_tracks(p.playlist_id, &ids)?;
-                tx.commit()?;
             }
             Change::SmartCriteria {
                 playlist, before, ..
@@ -2053,6 +2266,7 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
             | Change::TrackEvent { .. } => {}
         }
     }
+    let mut writes = Vec::new();
     for (track_id, fields) in per_track {
         if fields.len() == 1 {
             if let Some(v) = fields.get("rating") {
@@ -2064,20 +2278,43 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
         let Some(edit) = edit_from_values(&fields) else {
             return Err(UndoError::Db("invalid recorded values".into()));
         };
-        let checked = crate::library::edit::check_edit(&edit)?;
-        crate::library::edit::apply_checked_edit_with(
-            db,
-            track_id,
-            &checked,
-            !relocated.contains(&track_id),
-        )?;
+        db.update_track(track_id, &crate::library::edit::check_edit(&edit)?)?;
+        if fields.keys().all(|f| f == "genre") {
+            writes.push(TagWriteBack::Genre(track_id));
+        } else if fields.keys().any(|f| TAG_FIELDS.contains(&f.as_str())) {
+            writes.push(TagWriteBack::All(track_id));
+        }
     }
-    Ok(())
+    Ok(writes)
+}
+
+/// 戻した曲のファイルのタグを書き戻す (ベストエフォート。失敗はログに残すだけで、DB は戻したまま)。
+fn write_back(db: &Database, writes: &[TagWriteBack]) {
+    for w in writes {
+        let failed = match *w {
+            TagWriteBack::Genre(id) => {
+                let genre = db.get_track_by_track_id(id).ok().flatten().and_then(|t| t.genre);
+                crate::library::genre::write_genre_tag(db, id, genre.as_deref())
+            }
+            TagWriteBack::All(id) => match db.get_track_by_track_id(id).ok().flatten() {
+                Some(t) => crate::library::edit::write_back_tags(db, &t),
+                None => false,
+            },
+        };
+        if failed {
+            crate::logging::write_line("warn", &format!("activity undo: tag write-back failed ({w:?})"));
+        }
+    }
 }
 
 /// 記録 `id` を取り消す。現在値が記録時の「変更後」と食い違う項目があれば、既定では何もせず
 /// [`UndoOutcome::Conflict`]。`partial` なら食い違わない項目だけ戻す (戻せる項目が無ければ Conflict)。
 /// 戻したら取り消しの記録 (kind = `undo`) を新しく作り、元の記録を `undone` にする。
+///
+/// DB 側 (記録の読み取り・衝突の確認・戻す・取り消しの記録・元の記録を `undone` に) は
+/// 1 つの書き込みトランザクション (BEGIN IMMEDIATE) で行う。途中で失敗したら何も変わらない。
+/// ファイルのタグはトランザクションにできないので、**確定した後で** 書き戻す
+/// (失敗しても DB は戻したまま。通常の編集のタグ書き戻しと同じ扱い)。
 pub fn undo(db: &Database, id: i64, partial: bool, source: Source) -> Result<UndoOutcome, UndoError> {
     undo_at(db, id, partial, source, Utc::now())
 }
@@ -2089,6 +2326,7 @@ pub(crate) fn undo_at(
     source: Source,
     now: DateTime<Utc>,
 ) -> Result<UndoOutcome, UndoError> {
+    let tx = db.nested_txn(true)?;
     let row = db.get_activity(id)?.ok_or(UndoError::NotFound)?;
     match row.undo_state.as_str() {
         "available" => {}
@@ -2106,7 +2344,7 @@ pub(crate) fn undo_at(
     let created: HashSet<i64> = changes
         .iter()
         .filter_map(|c| match c {
-            Change::PlaylistCreated { playlist } => Some(playlist.id),
+            Change::PlaylistCreated { playlist, .. } => Some(playlist.id),
             _ => None,
         })
         .collect();
@@ -2151,35 +2389,53 @@ pub(crate) fn undo_at(
         });
     }
 
-    revert(db, &ok)?;
+    // DB 側は tx の中。途中で失敗したら tx は取り消され、元のパスへ戻したファイルも戻す
+    // (ファイルの移動はトランザクションにできないので、DB の取り消しと揃えて補償する)。
+    let mut moved: Vec<(String, String)> = Vec::new();
+    let result = (|| -> Result<(Vec<TagWriteBack>, ActivitySummary), UndoError> {
+        let writes = revert(db, &ok, &mut moved)?;
 
-    let inverse: Vec<Change> = ok.iter().map(|c| c.inverse()).collect();
-    let item_count = inverse
-        .iter()
-        .map(Change::target_key)
-        .collect::<HashSet<_>>()
-        .len() as i64;
-    let at = fmt_time(now);
-    let summary = format!("取り消し: {}", row.summary);
-    let payload = serde_json::to_string(&inverse).unwrap_or_else(|_| "[]".into());
-    let undo_id = db.insert_activity(&NewActivity {
-        at: &at,
-        source: source.as_str(),
-        kind: "undo",
-        summary: &summary,
-        item_count,
-        group_key: None,
-        undo_state: "unavailable",
-        undo_reason: Some(REASON_UNDO),
-        payload: &payload,
-        undo_of: Some(id),
-    })?;
-    db.mark_activity_undone(id, undo_id, &at)?;
-    prune(db, now)?;
-    let activity = db
-        .get_activity(undo_id)?
-        .map(|r| ActivitySummary::from(&r))
-        .ok_or(UndoError::NotFound)?;
+        let inverse: Vec<Change> = ok.iter().map(|c| c.inverse()).collect();
+        let item_count = inverse
+            .iter()
+            .map(Change::target_key)
+            .collect::<HashSet<_>>()
+            .len() as i64;
+        let at = fmt_time(now);
+        let summary = format!("取り消し: {}", row.summary);
+        let payload = serde_json::to_string(&inverse).unwrap_or_else(|_| "[]".into());
+        let undo_id = db.insert_activity(&NewActivity {
+            at: &at,
+            source: source.as_str(),
+            kind: "undo",
+            summary: &summary,
+            item_count,
+            group_key: None,
+            undo_state: "unavailable",
+            undo_reason: Some(REASON_UNDO),
+            payload: &payload,
+            undo_of: Some(id),
+        })?;
+        if !db.mark_activity_undone(id, undo_id, &at)? {
+            // 同じトランザクションの中で確かめているので起きないはずだが、起きたら何も確定させない。
+            return Err(UndoError::AlreadyUndone);
+        }
+        prune(db, source.as_str(), now)?;
+        let activity = db
+            .get_activity(undo_id)?
+            .map(|r| ActivitySummary::from(&r))
+            .ok_or(UndoError::NotFound)?;
+        tx.commit()?;
+        Ok((writes, activity))
+    })();
+    let (writes, activity) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            undo_moved_files(&moved);
+            return Err(e);
+        }
+    };
+    write_back(db, &writes);
     Ok(UndoOutcome::Undone {
         activity,
         reverted: ok.len(),

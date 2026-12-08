@@ -704,7 +704,7 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
         await trackActions.addTracksToPlaylist(trackApi, playlists, playlistId, ids);
         pushRecentPlaylist(playlistId);
         onTracksChanged();
-        // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+        // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
       });
     },
     [contextMenu, pushRecentPlaylist, onTracksChanged, closeMenu, pushToast, playlists, run],
@@ -718,7 +718,7 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
       // アルバムのカバーから開いた場合は全曲を 1 回の呼び出し (1 トランザクション) で外す。
       await playlistsApi.removeTracksFromPlaylist(selectedPlaylistId, ids);
       onTracksChanged();
-      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+      // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
     });
   }, [contextMenu, viewMode, selectedPlaylistId, onTracksChanged, closeMenu, pushToast, run]);
 

@@ -316,9 +316,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
 
       // 1 回の保存で呼ぶコマンドは同じ group にして、操作履歴では 1 件にまとめる (#126)。
       const group = newActivityGroup();
-      for (const id of trackIds) {
-        await libraryApi.updateTrack(id, e, group);
-      }
+      await libraryApi.updateTracks(trackIds, e, group);
       // 複数曲のジャンルは初期セットとの差分を add/remove で各曲にマージ（既存タグを保持）。
       if (!single && dirty.has("genre")) {
         const splitTags = splitGenre;
@@ -350,7 +348,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
           console.error("Failed to reload analyses:", err);
         }
       }
-      // 成功は操作履歴の「元に戻す」付きトーストで知らせる (#126)。
+      // 成功は操作履歴の記録のトーストで知らせる (戻せないときも要約を出す。#126)。
       onSaved();
       onClose();
     } catch (err) {

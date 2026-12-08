@@ -1738,7 +1738,7 @@ pub async fn create_playlist(
     };
     if created {
         let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
-        journal.created_playlist(&playlist);
+        journal.created_playlist(&db, &playlist);
         state.record_activity(&db, journal);
         // 作成成功を WebView へ通知 (起動中アプリの UI に即時反映させる)。
         state.notify_library_changed(Some(playlist.playlist_id));

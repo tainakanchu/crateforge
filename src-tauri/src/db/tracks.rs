@@ -1661,7 +1661,8 @@ impl Database {
 
         // Key の UPDATE と本体の UPDATE (+ search_text の再計算) は 1 トランザクションにまとめる。
         // 本体が失敗したのに Key だけ書き換わった、という中途半端な状態を残さないため。
-        let tx = self.conn.unchecked_transaction()?;
+        // 外側のトランザクション (操作履歴の Undo) の中ではそれに含める。
+        let tx = self.nested_txn(false)?;
         if let Some(value) = key_override {
             tx.execute(
                 "UPDATE tracks SET key_camelot_user = ?1 WHERE track_id = ?2",
@@ -1779,7 +1780,7 @@ impl Database {
     /// 途中で失敗したらどの曲も変わらない。存在しない id は無視する。
     pub fn set_rating_many(&self, track_ids: &[i64], rating: i64) -> Result<()> {
         let rating = crate::rating::clamp_rating(rating);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.nested_txn(false)?;
         {
             let mut stmt = tx.prepare("UPDATE tracks SET rating = ?1 WHERE track_id = ?2")?;
             for &track_id in track_ids {

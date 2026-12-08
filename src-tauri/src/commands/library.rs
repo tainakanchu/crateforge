@@ -324,6 +324,31 @@ pub fn update_track(
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// 複数曲に同じ編集を当てる (Get Info の複数曲・単曲の保存)。手順は [`update_track`] と同じで、
+/// 曲ごとに DB 更新 → タグ書き戻し → 整理を行う。操作履歴は 1 回だけ記録する (曲ごとに記録を
+/// 書き直さない)。途中の曲で失敗したらそこで止め、それまでの分を記録してからエラーを返す。
+#[tauri::command(async)]
+pub fn update_tracks(
+    app: AppHandle,
+    track_ids: Vec<i64>,
+    mut edits: TrackEdit,
+    activity_group: Option<String>,
+) -> Result<(), String> {
+    let db = open_db(&app)?;
+    edits.rating = edits.rating.map(crate::rating::clamp_rating);
+    let checked = crate::library::edit::check_edit(&edits).map_err(|e| e.to_string())?;
+    let mut journal = crate::commands::activity::journal(activity_group);
+    let mut result = Ok(());
+    for id in track_ids {
+        if let Err(e) = journal.edit_track(&db, id, &checked) {
+            result = Err(e.to_string());
+            break;
+        }
+    }
+    crate::commands::activity::commit(&app, &db, journal);
+    result
+}
+
 /// 整理先 (ライブラリルート) を取得する。未設定なら `None`。
 #[tauri::command]
 pub fn get_library_root(app: AppHandle) -> Result<Option<String>, String> {

@@ -7,6 +7,7 @@ import {
   activityFieldLabel,
   activitySourceLabel,
   activityToastKey,
+  activityToastView,
   appendActivityPage,
   canPartialUndo,
   conflictView,
@@ -16,6 +17,7 @@ import {
   formatConflict,
   formatItemCount,
   latestUndoableActivity,
+  isUndoRecord,
   moreChangesLabel,
   NOTHING_TO_UNDO,
   nextBeforeId,
@@ -48,11 +50,36 @@ function summary(id: number, over: Partial<ActivitySummary> = {}): ActivitySumma
 
 // ---- トースト ----
 
-test("トーストは desktop かつ undoable のときだけ", () => {
-  assert.equal(shouldToastActivity({ source: "desktop", undoable: true }), true);
-  assert.equal(shouldToastActivity({ source: "desktop", undoable: false }), false);
-  assert.equal(shouldToastActivity({ source: "api", undoable: true }), false);
+test("トーストは desktop の記録すべて (戻せないものも成功の知らせとして出す)、API は出さない", () => {
+  assert.equal(shouldToastActivity({ source: "desktop" }), true);
+  assert.equal(shouldToastActivity({ source: "api" }), false);
   assert.equal(activityToastKey(12), "activity:12");
+});
+
+test("activityToastView: 戻せる記録だけ「元に戻す」付き。戻せない記録・記録失敗 (id 0) は成功トースト", () => {
+  assert.deepEqual(activityToastView({ id: 5, undoable: true }), {
+    kind: "info",
+    withUndo: true,
+    key: "activity:5",
+  });
+  // 5000 件超・アートワークなど: 要約だけ。同じ key なので、合流で戻せなくなった記録の
+  // 「元に戻す」付きトーストも置き換わる。
+  assert.deepEqual(activityToastView({ id: 5, undoable: false }), {
+    kind: "success",
+    withUndo: false,
+    key: "activity:5",
+  });
+  // 記録に失敗した (id 0): 操作は成功しているので、要約だけ知らせる。
+  assert.deepEqual(activityToastView({ id: 0, undoable: false }), {
+    kind: "success",
+    withUndo: false,
+    key: undefined,
+  });
+});
+
+test("isUndoRecord: 取り消しの記録だけ", () => {
+  assert.equal(isUndoRecord({ kind: "undo" }), true);
+  assert.equal(isUndoRecord({ kind: "track_edit" }), false);
 });
 
 test("upsertToastList: 同じ key は同じ位置で置き換え、無ければ末尾に足す", () => {

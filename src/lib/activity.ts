@@ -26,9 +26,29 @@ export function activityToastKey(id: number): string {
   return `activity:${id}`;
 }
 
-/** `activity-recorded` で「元に戻す」トーストを出すか。このアプリの操作で戻せるものだけ。 */
-export function shouldToastActivity(event: Pick<ActivityRecordedEvent, "source" | "undoable">): boolean {
-  return event.source === "desktop" && event.undoable;
+/** `activity-recorded` でトーストを出すか。このアプリ (desktop) の操作だけ (API 経由は出さない)。 */
+export function shouldToastActivity(event: Pick<ActivityRecordedEvent, "source">): boolean {
+  return event.source === "desktop";
+}
+
+/**
+ * 記録のトーストの出し方。戻せる記録は「{要約} [元に戻す]」、戻せない記録 (5000 件超・アートワークなど) と
+ * 記録に失敗したとき (id 0) は要約だけの成功トースト。group 合流で戻せなくなったら同じトーストを置き換える。
+ */
+export function activityToastView(
+  event: Pick<ActivityRecordedEvent, "id" | "undoable">,
+): { kind: "info" | "success"; withUndo: boolean; key: string | undefined } {
+  const withUndo = event.undoable && event.id > 0;
+  return {
+    kind: withUndo ? "info" : "success",
+    withUndo,
+    key: event.id > 0 ? activityToastKey(event.id) : undefined,
+  };
+}
+
+/** 取り消しの記録か (Key の上書きなど、解析結果マップに合成している値を読み直すため)。 */
+export function isUndoRecord(event: Pick<ActivityRecordedEvent, "kind">): boolean {
+  return event.kind === "undo";
 }
 
 const FIELD_LABELS: Record<string, string> = {
