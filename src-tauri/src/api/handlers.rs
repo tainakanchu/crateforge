@@ -390,9 +390,10 @@ fn list_tracks_blocking(
     }
     // analyzed: 解析済み track_id 集合との包含で絞り込む。
     if let Some(want_analyzed) = q.analyzed {
+        // 解析キャッシュ (Tauri と共用) から track_id だけ取る。
         let analyzed_ids: std::collections::HashSet<i64> = db
-            .get_all_analysis()?
-            .into_iter()
+            .get_all_analysis_cached()?
+            .iter()
             .map(|a| a.track_id)
             .collect();
         tracks.retain(|t| analyzed_ids.contains(&t.track_id) == want_analyzed);

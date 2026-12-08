@@ -3,11 +3,13 @@ import { ratingToStars } from "../lib/rating";
 import { bpmColor } from "../lib/art";
 import { ANALYZED_BPM_TITLE, effectiveBpm } from "../lib/bpm";
 import { formatChannels, formatFileSize, formatSampleRate } from "../lib/techMeta";
-import { describeKey, effectiveKeyCamelot, formatKey, isKeyOverridden } from "../lib/keyNotation";
+import { effectiveKeyCamelot, isKeyOverridden } from "../lib/keyNotation";
+import { isHarmonicMatch } from "../lib/camelotColor";
+import { KeyChip } from "./KeyChip";
 import type { KeyNotation } from "../lib/keyNotation";
 import { splitGenre } from "../lib/genre";
 import { formatTrackTime } from "../lib/format";
-import type { FieldKey, Track, TrackAnalysis } from "../types";
+import type { AnalysisLike, FieldKey, Track } from "../types";
 
 interface TrackFieldCellProps {
   id: FieldKey;
@@ -15,8 +17,10 @@ interface TrackFieldCellProps {
   /** 現在の表示順での行番号 (0 始まり)。 */
   rowIndex: number;
   /** この曲の解析結果 (BPM / Key / Energy)。未解析なら undefined。 */
-  analysis: TrackAnalysis | undefined;
+  analysis: AnalysisLike | undefined;
   keyNotation: KeyNotation;
+  /** 再生中の曲の実効キー (Camelot)。相性の良いキーのチップをうっすら強調する (#321)。 */
+  playingKey?: string | null;
   /** ジャンルチップのクリック (そのタグで絞り込む)。 */
   onFilterTag: (tag: string) => void;
   onEditGenre: (e: React.MouseEvent, track: Track) => void;
@@ -30,6 +34,7 @@ export function TrackFieldCell({
   rowIndex,
   analysis,
   keyNotation,
+  playingKey,
   onFilterTag,
   onEditGenre,
   onSetRating,
@@ -123,19 +128,16 @@ export function TrackFieldCell({
       return <span className="cb-fmono cb-dim">{formatFileSize(t.fileSizeBytes)}</span>;
     case "key": {
       // 実効キー (手動上書き ?? 解析値) を設定の表記で出す (#172)。
+      // Camelot の色のチップにし、再生中の曲と相性の良いキーはうっすら強調する (#321)。
       const k = effectiveKeyCamelot(t, analysis);
       if (!k) return null;
-      const overridden = isKeyOverridden(t, analysis);
-      const desc = describeKey(k) ?? k;
       return (
-        <span
-          className="cb-fmono"
-          style={{ color: "var(--ac)", fontWeight: 600 }}
-          title={overridden ? `${desc}（手動設定）` : desc}
-        >
-          {formatKey(k, keyNotation)}
-          {overridden && "*"}
-        </span>
+        <KeyChip
+          camelot={k}
+          notation={keyNotation}
+          overridden={isKeyOverridden(t, analysis)}
+          match={isHarmonicMatch(playingKey, k)}
+        />
       );
     }
     case "energy": {

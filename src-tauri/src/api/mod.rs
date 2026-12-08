@@ -134,6 +134,11 @@ pub struct ApiState {
     pub now_playing: Option<crate::now_playing::NowPlayingService>,
     /// デスクトップ専用のサービス (リモート再生など)。ヘッドレス / テストでは `None`。
     pub desktop: Option<DesktopServices>,
+    /// このサーバー (1 回の [`start`]) の停止合図。[`ServerControl::stop`] が cancel し、
+    /// axum のグレースフル停止と、開いている `GET /api/events` (SSE) の終了の両方に使う。
+    /// SSE は送り手 (EventSink) がプロセスと同じだけ生きるので、これで閉じないと
+    /// グレースフル停止が応答ボディの終わりを待ち続ける。
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl ApiState {
@@ -155,6 +160,7 @@ impl ApiState {
             pairings,
             cast_tickets,
             held_changes: Default::default(),
+            shutdown: Default::default(),
             library_coalescer,
             analyzer,
             now_playing,
@@ -587,6 +593,29 @@ pub(crate) async fn pair_poll(
 /// - remote は従来どおり GET、lookup POST (lookup / analysis lookup / by-ids)、/api/remote/*、
 ///   rating/artwork のみ許可。
 /// - sync は同期に必要な曲メタデータ・プレイリスト書き込みも追加で許可。
+/// リクエストが提示した LAN トークン (`?token=` を優先し、無ければ `X-API-Token` ヘッダ)。
+/// `auth_guard` と、接続中にトークンの失効を確かめ直す SSE (`events`) が使う。
+pub(crate) fn provided_token<B>(req: &axum::http::Request<B>) -> Option<String> {
+    let query_token = req.uri().query().and_then(|q| {
+        q.split('&').find_map(|part| {
+            let mut kv = part.splitn(2, '=');
+            let key = kv.next()?;
+            let val = kv.next()?;
+            if key == "token" {
+                Some(val.to_string())
+            } else {
+                None
+            }
+        })
+    });
+    query_token.or_else(|| {
+        req.headers()
+            .get("X-API-Token")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    })
+}
+
 async fn auth_guard(
     axum::extract::State(state): axum::extract::State<ApiState>,
     req: axum::http::Request<axum::body::Body>,
@@ -638,29 +667,9 @@ async fn auth_guard(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    // クエリパラメータまたはヘッダからトークンを取り出す。
-    let query_token = uri.query().and_then(|q| {
-        q.split('&').find_map(|part| {
-            let mut kv = part.splitn(2, '=');
-            let key = kv.next()?;
-            let val = kv.next()?;
-            if key == "token" {
-                Some(val.to_string())
-            } else {
-                None
-            }
-        })
-    });
-
-    let header_token = req
-        .headers()
-        .get("X-API-Token")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
     // 提示されたトークンが有効集合に含まれるか。これにより共有トークンと
     // デバイス別トークンのどちらでも認証できる (後方互換)。
-    let provided = query_token.or(header_token);
+    let provided = provided_token(&req);
     let role = provided.as_deref().and_then(|t| state.tokens.role_for(t));
 
     if role.is_none() {
@@ -1001,7 +1010,9 @@ pub struct ServerControl {
     /// `get_api_server_status` がここから実 bind ポートを読み出し、url / lan_urls /
     /// port 表示を実際のポートに合わせる (フォールバックしても QR が正しいポートを指す)。
     pub addr: SocketAddr,
-    shutdown: tokio::sync::oneshot::Sender<()>,
+    /// 停止合図 ([`ApiState::shutdown`] と同じもの)。cancel でグレースフル停止を始め、
+    /// 開いている SSE も閉じる。
+    shutdown: tokio_util::sync::CancellationToken,
     /// serve タスクのハンドル。`stop` でタスク終了を待ち合わせる (ポート解放の同期)。
     handle: crate::rt::JoinHandle<()>,
     /// LAN 公開時の mDNS 広告 (None = LAN 無効 / 広告失敗)。
@@ -1033,7 +1044,6 @@ impl ServerControl {
     /// 直後の `start()` が "address in use" で race しなくなる。
     /// 最大 3 秒待ち、終わらなければ abort して即座に解放する。
     pub fn stop(self) {
-        // グレースフル停止を要求する (送信失敗 = 既にタスク終了済みは無視)。
         // 実ポートのファイルは、自分が書いた値のままのときだけ消す (後から起動した別の
         // サーバーが書き換えていたら残す)。
         if let Some(path) = &self.port_file {
@@ -1042,7 +1052,9 @@ impl ServerControl {
                 let _ = std::fs::remove_file(path);
             }
         }
-        let _ = self.shutdown.send(());
+        // グレースフル停止を要求する。同じ合図で SSE (`/api/events`) のストリームも終わるので、
+        // 購読中のクライアントがいてもグレースフル停止が応答ボディを待って詰まらない。
+        self.shutdown.cancel();
         // serve タスクの終了を待つ。タイムアウトしたら abort して即解放する。
         // JoinHandle は Unpin かつ Future なので `&mut handle` を await でき、
         // タイムアウト時 (Err) にも handle 本体が残るので abort を呼べる。
@@ -1118,16 +1130,15 @@ pub fn start(
         }
     };
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     // Media Ticket は呼び出し側が managed state と共有するものを渡す
     // (未登録の構成では空のレジストリ = 全拒否)。
     let state = ApiState::new(ctx, services);
+    let shutdown = state.shutdown.clone();
+    let graceful = shutdown.clone();
     let svc = router(state).into_make_service_with_connect_info::<SocketAddr>();
     let handle = crate::rt::spawn(async move {
         let _ = axum::serve(listener, svc)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
+            .with_graceful_shutdown(graceful.cancelled_owned())
             .await;
     });
 
@@ -1151,7 +1162,7 @@ pub fn start(
 
     Ok(ServerControl {
         addr: local,
-        shutdown: tx,
+        shutdown,
         handle,
         mdns,
         port_file,
@@ -1287,6 +1298,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         (dir, app)
     }
@@ -1771,6 +1783,122 @@ mod tests {
         assert_eq!(body.as_array().unwrap().len(), 0);
     }
 
+    // ===== 追加: similar の結果が導入前の手順・Tauri 側 (similar_hits) と一致する (#213) =====
+    #[tokio::test]
+    async fn case09c_similar_matches_reference_and_tauri() {
+        use crate::analyzer::similarity::{rank_similar, SimilarOpts};
+        let (dir, app) = setup();
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            // 未解析だった 3〜5 も解析 (同距離のタイ・BPM / energy / Key の違い・Key 上書きを含む)。
+            insert_analysis(&db, 3, 130.0, "9A", 0.2, "[0.1, 0.0]");
+            insert_analysis(&db, 4, 90.0, "3B", 0.9, "[0.05, 0.05]");
+            insert_analysis(&db, 5, 127.0, "8B", 0.65, "[0.3, 0.1]");
+            db.conn
+                .execute_batch(
+                    "UPDATE tracks SET key_camelot_user = '2A' WHERE track_id = 5;
+                     UPDATE tracks SET bpm = 125 WHERE track_id = 3;
+                     INSERT INTO track_analysis (persistent_id, track_id, version, analyzed_at,
+                        bpm, key_camelot, energy, vector)
+                     VALUES ('ORPHAN', NULL, 2, 't', 128, '8A', 0.7, '[0.0, 0.01]'),
+                            ('GONE', 77, 2, 't', 128, '8A', 0.7, '[0.0, 0.02]');",
+                )
+                .unwrap();
+        }
+        let reference = |db: &crate::db::Database, tid: i64, opts: &SimilarOpts, limit: usize| {
+            let base = match db.get_analysis(tid).unwrap() {
+                Some(b) if !b.vector.is_empty() => b,
+                _ => return Vec::new(),
+            };
+            let all = db.get_all_analysis().unwrap();
+            let mut out = Vec::new();
+            for (t, d) in rank_similar(&base, &all, opts, limit) {
+                if let Ok(Some(track)) = db.get_track_by_track_id(t) {
+                    out.push((track.track_id, d));
+                }
+            }
+            out
+        };
+        let queries: [(&str, SimilarOpts, usize); 6] = [
+            ("", SimilarOpts::default(), 25),
+            ("?limit=2", SimilarOpts::default(), 2),
+            (
+                "?keyCompatible=true",
+                SimilarOpts { key_compatible: true, ..Default::default() },
+                25,
+            ),
+            (
+                "?bpmTol=0.05&limit=10",
+                SimilarOpts { bpm_tol: Some(0.05), ..Default::default() },
+                10,
+            ),
+            (
+                "?energyTol=0.1",
+                SimilarOpts { energy_tol: Some(0.1), ..Default::default() },
+                25,
+            ),
+            (
+                "?keyCompatible=1&bpmTol=0.1&energyTol=0.3&limit=3",
+                SimilarOpts { bpm_tol: Some(0.1), key_compatible: true, energy_tol: Some(0.3) },
+                3,
+            ),
+        ];
+        for tid in [1, 2, 3, 4, 5, 77, 999] {
+            for (q, opts, limit) in &queries {
+                let db = crate::db::Database::open(dir.path()).unwrap();
+                let want = reference(&db, tid, opts, *limit);
+                // HTTP の JSON を経由した距離と比べるので、参照側も同じ直列化 → 解析を通す
+                // (serde_json の f64 の読み込みは最下位桁がずれうる)。
+                let via_json = |v: &[(i64, f64)]| -> Vec<(i64, f64)> {
+                    v.iter()
+                        .map(|(t, d)| {
+                            (*t, serde_json::from_str(&serde_json::to_string(d).unwrap()).unwrap())
+                        })
+                        .collect()
+                };
+                let tauri: Vec<(i64, f64)> =
+                    crate::library::similar::similar_hits(&db, tid, opts, *limit)
+                        .unwrap()
+                        .iter()
+                        .map(|h| (h.track.track_id, h.distance))
+                        .collect();
+                assert_eq!(tauri, want, "tauri tid={tid} q={q}");
+                // API 経由で 2 回 (2 回目はキャッシュから) 呼んでも同じ。
+                for round in 0..2 {
+                    let (status, body) =
+                        req(app.clone(), "GET", &format!("/api/tracks/{tid}/similar{q}"), None)
+                            .await;
+                    assert_eq!(status, StatusCode::OK);
+                    let got: Vec<(i64, f64)> = body
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|h| {
+                            (
+                                h["track"]["trackId"].as_i64().unwrap(),
+                                h["distance"].as_f64().unwrap(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(got, via_json(&want), "api tid={tid} q={q} round={round}");
+                }
+            }
+        }
+        // 解析を更新すると API の結果も変わる (キャッシュが古いまま残らない)。
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            db.conn
+                .execute(
+                    "UPDATE track_analysis SET vector = '[0.0, 0.0]' WHERE track_id = 5",
+                    [],
+                )
+                .unwrap();
+        }
+        let (_, body) = req(app, "GET", "/api/tracks/1/similar?limit=1", None).await;
+        assert_eq!(body[0]["track"]["trackId"], 5);
+        assert_eq!(body[0]["distance"].as_f64().unwrap(), 0.0);
+    }
+
     // ===== D3: プレイリスト曲 / similar も実効 BPM。ただし同期の取り寄せにはタグ値のまま =====
     #[tokio::test]
     async fn case_playlist_tracks_effective_bpm_is_sync_safe() {
@@ -1793,6 +1921,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         // (uri, user-agent, LAN トークン) → 1 曲目の bpm
@@ -1876,6 +2005,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         // UA も付けない素の要求 (User-Agent では判定しないことの確認を兼ねる)。
@@ -2004,6 +2134,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         // /api/artists: 不明は artist: "" の 1 件で末尾 ("Unknown Artist" などの文字列は埋めない)。
@@ -2075,6 +2206,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let ids = |body: &Value| -> Vec<i64> {
             let mut ids: Vec<i64> = body
@@ -2147,6 +2279,75 @@ mod tests {
 
         let (_, unanalyzed) = req(app, "GET", "/api/tracks?analyzed=false", None).await;
         assert_eq!(unanalyzed.as_array().unwrap().len(), 3);
+    }
+
+    /// `?analyzed=` の判定は「track_id の付いた解析行があるか」のまま (version・ベクトルの空は見ない)。
+    /// 解析キャッシュ経由になっても、解析の追加・削除がすぐ反映される (#296)。
+    #[tokio::test]
+    async fn case_tracks_analyzed_filter_edge_cases_and_updates() {
+        let (dir, app) = setup();
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            db.conn
+                .execute_batch(
+                    // 3: ベクトル空・旧バージョンでも解析済み扱い。孤児 (track_id NULL) は数えない。
+                    "INSERT INTO track_analysis (persistent_id, track_id, version, analyzed_at, vector)
+                     SELECT persistent_id, 3, 1, 't', '[]' FROM tracks WHERE track_id = 3;
+                     INSERT INTO track_analysis (persistent_id, track_id, version, analyzed_at, vector)
+                     VALUES ('ORPHAN', NULL, 2, 't', '[0.1]');",
+                )
+                .unwrap();
+        }
+        let ids = |v: &Value| {
+            let mut ids: Vec<i64> = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["trackId"].as_i64().unwrap())
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        // 参照: 以前と同じ定義を SQL で直接。
+        let reference = |analyzed: bool| {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            let mut stmt = db
+                .conn
+                .prepare(
+                    "SELECT track_id FROM tracks WHERE (track_id IN
+                       (SELECT track_id FROM track_analysis WHERE track_id IS NOT NULL)) = ?1
+                     ORDER BY track_id",
+                )
+                .unwrap();
+            stmt.query_map([analyzed], |r| r.get::<_, i64>(0))
+                .unwrap()
+                .collect::<Result<Vec<i64>, _>>()
+                .unwrap()
+        };
+        for round in 0..2 {
+            let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true", None).await;
+            assert_eq!(ids(&t), vec![1, 2, 3], "round={round}");
+            assert_eq!(ids(&t), reference(true));
+            let (_, f) = req(app.clone(), "GET", "/api/tracks?analyzed=false", None).await;
+            assert_eq!(ids(&f), vec![4, 5], "round={round}");
+            assert_eq!(ids(&f), reference(false));
+        }
+        // 他の絞り込みとの組み合わせ。
+        let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true&ratingMin=80", None).await;
+        assert_eq!(ids(&t), vec![1, 2]);
+        // 解析の追加 / 削除がすぐ反映される。
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            insert_analysis(&db, 4, 120.0, "8A", 0.5, "[0.3, 0.3]");
+            db.conn
+                .execute("DELETE FROM track_analysis WHERE track_id = 1", [])
+                .unwrap();
+        }
+        let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true", None).await;
+        assert_eq!(ids(&t), vec![2, 3, 4]);
+        assert_eq!(ids(&t), reference(true));
+        let (_, f) = req(app, "GET", "/api/tracks?analyzed=false", None).await;
+        assert_eq!(ids(&f), vec![1, 5]);
     }
 
     // ===== ケース 10: stats =====
@@ -2669,6 +2870,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         };
         (dir, router(state.clone()), state)
     }
@@ -3023,6 +3225,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         (dir, app, row_id)
     }
@@ -3831,6 +4034,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         let lan_ip = SocketAddr::from(([192, 168, 1, 50], 54321));
@@ -3944,6 +4148,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         // remote は rating・first-class tags・artwork に到達できる。
@@ -4480,6 +4685,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let body = Some(upload_metadata("1111222233334444", 1));
         let (status, _) = lan_req(
@@ -4729,6 +4935,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         for token in ["remote-token", "sync-token"] {
@@ -4791,6 +4998,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: tickets.clone(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         async fn send(
@@ -5010,6 +5218,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let (status, body) = lan_req(
             app.clone(),
@@ -5075,6 +5284,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let (status, _) = lan_req(
             app.clone(),
@@ -5144,6 +5354,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
 
         let (status, body) = req(app.clone(), "GET", "/api/playlists", None).await;
@@ -5308,6 +5519,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let body = json!({ "trackIds": [1], "format": "mp3", "bitrateKbps": 320, "original": "trash" });
         for token in [None, Some("remote-token"), Some("sync-token"), Some("bogus")] {
@@ -5471,6 +5683,7 @@ mod tests {
             pairings: crate::pairing::PairingRegistry::default(),
             cast_tickets: Default::default(),
             held_changes: Default::default(),
+            shutdown: Default::default(),
         });
         let body = json!({ "paths": [dir.path().to_string_lossy()] });
         for token in [None, Some("remote-token"), Some("sync-token"), Some("bogus")] {
@@ -5984,6 +6197,176 @@ mod tests {
         );
         let (name, _) = next_sse_event(&mut stream).await;
         assert_eq!(name, "library-changed");
+    }
+
+    /// SSE の本文が `within` のうちに終わることを確かめる。終わるまでに `event:` を含む
+    /// フレームが来たら (= 閉じるべき接続にイベントを送った) panic。keep-alive は読み飛ばす。
+    async fn expect_sse_end(
+        stream: &mut (impl futures_util::Stream<Item = Result<bytes::Bytes, axum::Error>> + Unpin),
+        within: Duration,
+    ) {
+        use futures_util::StreamExt;
+        loop {
+            match tokio::time::timeout(within, stream.next()).await {
+                Ok(None) => return,
+                Ok(Some(Ok(chunk))) => {
+                    let text = std::str::from_utf8(&chunk).unwrap();
+                    assert!(!text.contains("event:"), "unexpected SSE event: {text}");
+                }
+                Ok(Some(Err(e))) => panic!("SSE body error: {e}"),
+                Err(_) => panic!("SSE stream did not end in time"),
+            }
+        }
+    }
+
+    /// サーバーの停止合図 (`ApiState::shutdown`) で開いている SSE が終わる。
+    #[tokio::test]
+    async fn events_stream_ends_on_shutdown() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        let events = state.ctx.events.clone();
+        let shutdown = state.shutdown.clone();
+        let resp = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut stream = resp.into_body().into_data_stream();
+        events.emit("library-changed", json!({ "playlistId": 1 }));
+        let (name, _) = next_sse_event(&mut stream).await;
+        assert_eq!(name, "library-changed");
+
+        shutdown.cancel();
+        expect_sse_end(&mut stream, Duration::from_secs(1)).await;
+    }
+
+    fn lan_events_request(token: &str) -> Request<Body> {
+        use axum::extract::ConnectInfo;
+        let mut r = Request::builder()
+            .uri("/api/events")
+            .header("X-API-Token", token)
+            .body(Body::empty())
+            .unwrap();
+        r.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 168, 1, 50], 54321))));
+        r
+    }
+
+    /// LAN の接続は、トークンが失効した (端末の失効・トークンの再生成) 後のイベントを受け取らず、
+    /// そこでストリームが終わる。ほかのトークンの接続は続く。
+    #[tokio::test]
+    async fn events_stream_ends_when_lan_token_revoked() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        state.tokens.insert("revoked".into());
+        state.tokens.insert("kept".into());
+        let tokens = state.tokens.clone();
+        let events = state.ctx.events.clone();
+        let app = router(state);
+
+        let resp = app.clone().oneshot(lan_events_request("revoked")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut revoked = resp.into_body().into_data_stream();
+        let resp = app.oneshot(lan_events_request("kept")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut kept = resp.into_body().into_data_stream();
+
+        tokens.remove("revoked");
+        events.emit("library-changed", json!({ "playlistId": 2 }));
+        expect_sse_end(&mut revoked, Duration::from_secs(1)).await;
+        let (name, data) = next_sse_event(&mut kept).await;
+        assert_eq!(name, "library-changed");
+        assert_eq!(data["playlistId"], 2);
+    }
+
+    /// イベントが流れなくても、失効した LAN トークンの接続は定期の確認で閉じる。
+    #[tokio::test(start_paused = true)]
+    async fn events_stream_ends_on_recheck_after_revoke() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        state.tokens.insert("revoked".into());
+        let tokens = state.tokens.clone();
+        let resp = router(state)
+            .oneshot(lan_events_request("revoked"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut stream = resp.into_body().into_data_stream();
+        tokens.remove("revoked");
+        // 時計は止めてあり、待つ間だけ自動で進む (確認の間隔より長く待つ)。
+        expect_sse_end(&mut stream, Duration::from_secs(30)).await;
+    }
+
+    /// SSE の購読者がいても `ServerControl::stop` はすぐ戻り (グレースフル停止のタイムアウト
+    /// 3 秒を待たない)、クライアント側の接続も閉じる。
+    #[test]
+    fn stop_returns_promptly_with_sse_client_connected() {
+        use std::io::{Read, Write};
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let dir = seeded_dir();
+        let ctx = crate::app_ctx::AppCtx::for_test(dir.path());
+        let events = ctx.events.clone();
+        let ctrl = start(ctx, 0, false, ApiServices::default()).expect("start");
+        let addr = ctrl.addr;
+
+        // ブロッキングの TCP で SSE を読み続けるクライアント。最初のイベントを受け取ったら
+        // `got_event`、接続が閉じたら (EOF / エラー) `closed` を送る。
+        let (got_event_tx, got_event_rx) = mpsc::channel::<()>();
+        let (closed_tx, closed_rx) = mpsc::channel::<()>();
+        let client = std::thread::spawn(move || {
+            let mut sock = std::net::TcpStream::connect(addr).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            write!(
+                sock,
+                "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: text/event-stream\r\n\r\n",
+                addr.port()
+            )
+            .unwrap();
+            let mut seen = String::new();
+            let mut notified = false;
+            let mut buf = [0u8; 4096];
+            loop {
+                match sock.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        if !notified && seen.contains("event: library-changed") {
+                            notified = true;
+                            let _ = got_event_tx.send(());
+                        }
+                    }
+                }
+            }
+            let _ = closed_tx.send(());
+        });
+
+        // 購読が始まるまではイベントが捨てられるので、届くまで送り直す。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            events.emit("library-changed", json!({ "playlistId": null }));
+            if got_event_rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "SSE client never received an event");
+        }
+
+        let started = Instant::now();
+        ctrl.stop();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "stop() took {elapsed:?} with an SSE client connected"
+        );
+        closed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("SSE connection was not closed after stop()");
+        client.join().unwrap();
     }
 
     #[test]

@@ -224,6 +224,7 @@ viewMode により切替:
 - `playing` — 現在再生中 (緑系強調 + 行頭 `▶`)
 - `selected` — 選択中 (青背景)
 - `missing` — ファイル不在 (薄文字 + 行頭 `⚠`)
+- Key 列はキーの色のチップ。再生中の曲と相性の良いキーの行はチップをうっすら強調する (6.5)
 
 **インタラクション** (読み込んでいない行をまたいでも結果は同じ。選択は track_id の集合、範囲選択の起点と
 カーソルは行番号で持ち、必要なときだけ一覧の全 track_id (`get_track_ids` / `get_playlist_track_ids`) を取る。
@@ -733,6 +734,24 @@ TrackTable / TracksView (カード表示) / AlbumsView / ArtistsView に共通�
 ### 6.4 アイコン
 - 絵文字を多用 (📥 🎵 💿 ⚙️ 📤 🎶 🎤 🕐 ▶ ⏸ ⏹ ⏮ ⏭ 🔀 🔁 🔂 🔊 ★ ☆)。
 - カスタム SVG は使っていない (置換余地あり)。
+- アプリアイコン (#321): 黒い角丸の下地に、Camelot ホイールを 12 分割の輪に簡略化したもの (各スロットは
+  その番号の色、B 輪の明るさ)。原本は `src-tauri/icons/icon.svg` で、`node scripts/gen-icon-svg.mjs` が
+  `site/camelot-tokens.css` から作る。PNG / ico / icns は `pnpm tauri icon` で原本から作る。LP の
+  `site/assets/icon.png` / `logo.png` とドキュメントの favicon (`website/public/favicon.svg`) も同じ原本。
+
+### 6.5 キーの色分け (Camelot、#321)
+- **キーを出す場所はキーの色のチップにする**: 一覧の Key 列、トラック編集の「解析値」、右レールの
+  Crate・似た曲 (基準の曲と候補)・再生中。
+- **色はキーだけで決まる**: Camelot 番号 → 色相、A (マイナー) は暗め・B (メジャー) は明るめ。Key 表記の
+  設定 (Camelot / Open Key / Classic) を変えても色は変わらない。解釈できないキーは色なしのチップ。
+- 色の値は `site/camelot-tokens.css` (LP とドキュメント) と同じ (`--ck-h-N` など)。アプリ側の定義は
+  `src/styles/camelot-keys.css`、どのキーがどの値を使うかは `src/lib/camelotColor.ts`。ライト用の値も
+  サイトと同じものを持つ (アプリは今はダーク固定)。チップの文字はライト / ダークとも 4.5:1 以上。
+- 手動上書きの `*` とツールチップ (3 表記と「手動設定」) は従来どおり。
+- **相性キーの強調**: 一覧の Key 列で、再生中の曲のキーと相性の良いキー (同じキー・同じ輪の ±1 (12 と 1 は隣)・
+  同じ番号の A⇄B) のチップを、少し濃くしてキーの色の細い縁を付ける。判定は似た曲の「Camelot 互換キーのみ」と同じ
+  (`camelotCompatible`)。再生中の曲が無い・キーが無いときは強調しない。画面全体の色 (アクセント色) は変えない。
+- 要点は `tests/desktop/camelotColor.test.ts` (色の割当・相性判定・サイトとの値の一致・コントラスト)。
 
 ---
 

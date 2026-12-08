@@ -114,9 +114,16 @@ pub fn restore_library(app: AppHandle, src: String) -> Result<bool, String> {
     if !src_path.is_file() {
         return Err("バックアップファイルが見つかりません".to_string());
     }
+    let app_dir = crate::app_ctx::AppCtx::of(&app)?.app_data_dir.clone();
+    restore_library_file(&app_dir, &src_path)?;
+    Ok(true)
+}
 
+/// [`restore_library`] の本体 (AppHandle 無しでテストできるように分けている)。
+/// `src_path` のバックアップを検証してから `<app_dir>/library.db` を置き換える。
+pub(crate) fn restore_library_file(app_dir: &Path, src_path: &Path) -> Result<(), String> {
     // 1. 復元元の整合性を先に検証する (壊れたファイルで上書きしないため)。
-    let rows = check_integrity_at(&src_path)
+    let rows = check_integrity_at(src_path)
         .map_err(|e| format!("バックアップを開けませんでした: {}", e))?;
     if rows != vec!["ok".to_string()] {
         return Err(format!(
@@ -125,21 +132,24 @@ pub fn restore_library(app: AppHandle, src: String) -> Result<bool, String> {
         ));
     }
 
-    let app_dir = crate::app_ctx::AppCtx::of(&app)?.app_data_dir.clone();
-    std::fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(app_dir).map_err(|e| e.to_string())?;
     let live_path = app_dir.join("library.db");
 
     // DB ファイルを差し替えるので、一覧の ID 列キャッシュを捨て、監視用コネクションを閉じる
     // (開いたままだと Windows でファイルを置き換えられない)。ファイルの差し替えはコミットを
     // 経ないので、終わったあと (成功・失敗によらず) もう一度捨てる。
+    // 解析ベクトルのキャッシュ (世代キー) もエポックを進めて捨てる (差し替えの前後。
+    // 成功時は下の forget_migrated でも進む)。
     struct ReleaseListCache(String);
     impl Drop for ReleaseListCache {
         fn drop(&mut self) {
             crate::db::list_cache::release(&self.0);
+            crate::db::generation::bump_epoch();
         }
     }
     let scope = live_path.to_string_lossy().to_string();
     crate::db::list_cache::release(&scope);
+    crate::db::generation::bump_epoch();
     let _release = ReleaseListCache(scope);
 
     // 2. 生きている DB への接続は各コマンドが都度 open/close する設計で、常時
@@ -154,7 +164,7 @@ pub fn restore_library(app: AppHandle, src: String) -> Result<bool, String> {
     // 3. 一時ファイルへコピーしてから同一ディレクトリ内でリネームし、
     //    本体の置き換えを (ほぼ) アトミックにする。
     let tmp_path = app_dir.join("library.db.restoring");
-    std::fs::copy(&src_path, &tmp_path)
+    std::fs::copy(src_path, &tmp_path)
         .map_err(|e| format!("バックアップのコピーに失敗しました: {}", e))?;
     std::fs::rename(&tmp_path, &live_path)
         .map_err(|e| format!("ライブラリの置き換えに失敗しました: {}", e))?;
@@ -165,9 +175,9 @@ pub fn restore_library(app: AppHandle, src: String) -> Result<bool, String> {
 
     // 5. 復元した DB は古いスキーマかもしれないので、次の open で
     //    マイグレーションをやり直させる (open はプロセス内で 1 パス 1 回しか migrate しない)。
-    crate::db::forget_migrated(&app_dir);
+    crate::db::forget_migrated(app_dir);
 
-    Ok(true)
+    Ok(())
 }
 
 /// 現在の `library.db` の整合性チェック結果を返す。`["ok"]` なら健全。
