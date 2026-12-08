@@ -50,7 +50,14 @@ pub fn decode_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("decoder init failed: {e}"))?;
 
-    let mut samples: Vec<f32> = Vec::new();
+    // フレーム数が分かる形式 (WAV/FLAC/AIFF など) は出力を先に確保して、伸長時の再確保と
+    // コピーを避ける。推定値 (MP3 等) が外れても push で伸びるだけ。
+    let mut samples: Vec<f32> = Vec::with_capacity(capacity_hint(
+        track.codec_params.n_frames,
+        sample_rate,
+    ));
+    // パケットごとに作り直さず使い回す f32 変換バッファ (容量が足りないときだけ作り直す)。
+    let mut conv: Option<SampleBuffer<f32>> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -64,7 +71,7 @@ pub fn decode_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
             continue;
         }
         match decoder.decode(&packet) {
-            Ok(decoded) => append_mono(decoded, &mut samples),
+            Ok(decoded) => append_mono(decoded, &mut conv, &mut samples),
             // 壊れたパケットは飛ばして続行。
             Err(SymError::DecodeError(_)) => continue,
             Err(SymError::IoError(_)) => break,
@@ -78,13 +85,33 @@ pub fn decode_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
     Ok((samples, sample_rate))
 }
 
+/// 事前確保の上限 (秒)。壊れたヘッダの巨大な `n_frames` で過大確保しないための保険。
+const MAX_PREALLOC_SECS: u64 = 4 * 60 * 60;
+
+/// コンテナが申告するフレーム数から出力バッファの初期容量を決める。
+fn capacity_hint(n_frames: Option<u64>, sample_rate: u32) -> usize {
+    let cap = MAX_PREALLOC_SECS * sample_rate as u64;
+    n_frames.map(|n| n.min(cap) as usize).unwrap_or(0)
+}
+
 /// デコード済みバッファをチャンネル平均でモノ化して push する。
-fn append_mono(decoded: AudioBufferRef, out: &mut Vec<f32>) {
+///
+/// `conv` は f32 インターリーブ変換用のバッファで、パケット間で使い回す
+/// (旧実装はパケットごとに `SampleBuffer::new` していた)。変換・平均の計算は旧実装と同じ。
+fn append_mono(
+    decoded: AudioBufferRef,
+    conv: &mut Option<SampleBuffer<f32>>,
+    out: &mut Vec<f32>,
+) {
     let spec = *decoded.spec();
     let channels = spec.channels.count().max(1);
     let duration = decoded.capacity() as u64;
 
-    let mut buf = SampleBuffer::<f32>::new(duration, spec);
+    let needed = duration as usize * spec.channels.count();
+    if conv.as_ref().map_or(true, |b| b.capacity() < needed) {
+        *conv = Some(SampleBuffer::<f32>::new(duration, spec));
+    }
+    let Some(buf) = conv.as_mut() else { return };
     buf.copy_interleaved_ref(decoded);
 
     for frame in buf.samples().chunks(channels) {
