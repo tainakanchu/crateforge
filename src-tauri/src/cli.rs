@@ -313,7 +313,7 @@ pub fn dispatch() -> Option<i32> {
         #[cfg(not(feature = "desktop"))]
         Ok(Command::Desktop) => {
             attach_parent_console();
-            eprintln!("crateforge: {SERVER_ONLY_MESSAGE}\n\n{USAGE}");
+            crate::elog!("crateforge: {SERVER_ONLY_MESSAGE}\n\n{USAGE}");
             return Some(EXIT_USAGE);
         }
         Ok(cmd) => cmd,
@@ -463,7 +463,7 @@ impl AdminClient {
     /// 違えば `Unreachable` (次の候補へ進む) にする。
     fn check_crateforge(&self, base: &str) -> Result<(), AdminError> {
         let url = format!("{base}/api/health");
-        let (status, json) = tauri::async_runtime::block_on(async {
+        let (status, json) = crate::rt::block_on(async {
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(5))
                 .no_proxy()
