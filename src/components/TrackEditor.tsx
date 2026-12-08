@@ -12,7 +12,8 @@ import { artGradient, leadingGlyph } from "../lib/art";
 import { useStore } from "../store/useStore";
 import type { Track, TrackEdit } from "../types";
 import { formatTagStr } from "../types";
-import { ALL_CAMELOT_KEYS, describeKey, formatKey } from "../lib/keyNotation";
+import { ALL_CAMELOT_KEYS, formatKey } from "../lib/keyNotation";
+import { KeyChip } from "./KeyChip";
 import { joinGenre, splitGenre } from "../lib/genre";
 import { genreFileWriteFailureMessage } from "../lib/trackActions";
 import { formatTrackTime } from "../lib/format";
@@ -665,11 +666,9 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
                 })}
               </select>
               {single && (
-                <span
-                  style={{ fontSize: 12, color: "var(--mut)", whiteSpace: "nowrap" }}
-                  title={describeKey(analyzedKey) ?? undefined}
-                >
-                  解析値: {formatKey(analyzedKey, keyNotation) ?? "—"}
+                <span style={{ fontSize: 12, color: "var(--mut)", whiteSpace: "nowrap" }}>
+                  解析値:{" "}
+                  {analyzedKey ? <KeyChip camelot={analyzedKey} notation={keyNotation} /> : "—"}
                 </span>
               )}
             </div>
