@@ -95,6 +95,8 @@ pub fn edit_genre_tags(
         };
         if organizer::write_tags_to_location(location.as_deref(), &w) {
             outcome.file_write_failed += 1;
+        } else if let Some(loc) = location.as_deref() {
+            let _ = db.record_file_size_after_write(id, loc);
         }
     }
     Ok(outcome)

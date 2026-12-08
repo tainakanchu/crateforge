@@ -540,27 +540,48 @@ pub fn refresh_tech_meta_from_file(
     Ok(())
 }
 
-/// 技術メタデータが未取得 (NULL) の曲だけを対象に、ファイルから一括で読み直す (#171)。
-/// ファイルが無い / 読めない曲は `failed` に数え、処理は止めない。
-/// `on_progress(done, total)` は `import_folders` と同じく最初に `0/total` を 1 回通知する。
+/// 技術メタデータを一括で読み直す (#171, #291)。対象は次のどちらか:
+/// - 技術列に未取得 (NULL) がある曲
+/// - 実ファイルのサイズが記録済みの `file_size_bytes` と違う曲 (アプリ外での再エンコード等)
+///
+/// サイズの確認は stat 1 回だけで、DB のトランザクションは張らない (書き込みは対象曲ごとの
+/// 単発 UPDATE)。未取得の曲でファイルが無いものは `missing` に、読めないものは `failed` に数える。
+/// 列が埋まっていてファイルが無い / stat できない曲は対象にせず `unchecked` に数える
+/// (リンク切れの扱いは別の処理に任せる。保存先がオフラインなら全件ここに入る)。
+/// `on_progress(done, total)` の total は確認する曲数 (場所がある全曲) で、最初に `0/total` を
+/// 1 回通知する。結果の `total` は実際に読み直しの対象になった曲数。
 pub fn refresh_missing_tech_meta(
     db: &Database,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Result<TechMetaRefreshSummary, String> {
-    let targets = db
-        .tracks_missing_tech_meta()
+    let candidates = db
+        .tech_meta_candidates()
         .map_err(|e| format!("query failed: {e}"))?;
-    let total = targets.len();
-    let mut summary = TechMetaRefreshSummary {
-        total,
-        ..Default::default()
-    };
-    on_progress(0, total);
-    for (i, (track_id, location_path)) in targets.iter().enumerate() {
+    let checks = candidates.len();
+    let mut summary = TechMetaRefreshSummary::default();
+    on_progress(0, checks);
+    for (i, (track_id, location_path, needs_fill, stored_size)) in candidates.iter().enumerate() {
         let path = Path::new(location_path);
-        if !path.is_file() {
-            summary.missing += 1;
+        let target = if *needs_fill {
+            if path.is_file() {
+                true
+            } else {
+                summary.total += 1;
+                summary.missing += 1;
+                false
+            }
         } else {
+            summary.checked += 1;
+            match size_mismatch(path, *stored_size) {
+                Some(mismatch) => mismatch,
+                None => {
+                    summary.unchecked += 1;
+                    false
+                }
+            }
+        };
+        if target {
+            summary.total += 1;
             match refresh_tech_meta_from_file(db, *track_id, path) {
                 Ok(()) => summary.updated += 1,
                 Err(e) => {
@@ -569,9 +590,18 @@ pub fn refresh_missing_tech_meta(
                 }
             }
         }
-        on_progress(i + 1, total);
+        on_progress(i + 1, checks);
     }
     Ok(summary)
+}
+
+/// 実ファイルのサイズが記録と違うか。ファイルが無い / stat できないときは None
+/// (不一致ではなく「確認できなかった」。リンク切れの扱いは別処理に任せる)。
+fn size_mismatch(path: &Path, stored_size: Option<i64>) -> Option<bool> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => Some(i64::try_from(m.len()).ok() != stored_size),
+        _ => None,
+    }
 }
 
 /// 全曲の `location_path` を stat し直し、`file_exists` を実態に合わせる (リンク切れ再チェック)。
@@ -1115,6 +1145,113 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(remaining, vec![ids[1], ids[2]]);
+    }
+
+    /// #291: 列が埋まった曲でも、実ファイルのサイズが記録と違えば読み直す
+    /// (アプリ外での再エンコードを想定)。サイズが一致する曲と、ファイルが無い曲は対象外。
+    #[test]
+    fn refresh_tech_meta_rereads_size_mismatch_only() {
+        let tmp = TempDir::new().unwrap();
+        let changed = tmp.path().join("changed.wav");
+        let same = tmp.path().join("same.wav");
+        let size = crate::metadata::tech::write_test_wav(&changed) as i64;
+        crate::metadata::tech::write_test_wav(&same);
+        let gone = tmp.path().join("gone.flac");
+
+        let db = Database::open_memory().unwrap();
+        let changed_id = add_track_at(&db, "Changed", &changed);
+        let same_id = add_track_at(&db, "Same", &same);
+        let gone_id = add_track_at(&db, "Gone", &gone);
+        // 以前の (別エンコードの) 値で全列が埋まっている状態にする。
+        let stale = |file_size_bytes| tech::TechMeta {
+            bitrate_kbps: Some(900),
+            sample_rate_hz: Some(96_000),
+            bit_depth: Some(24),
+            channels: Some(2),
+            file_size_bytes: Some(file_size_bytes),
+            codec: Some("FLAC".to_string()),
+        };
+        db.set_track_tech_meta(changed_id, &stale(size + 1234)).unwrap();
+        db.set_track_tech_meta(same_id, &stale(size)).unwrap();
+        db.set_track_tech_meta(gone_id, &stale(size)).unwrap();
+        assert!(db.tracks_missing_tech_meta().unwrap().is_empty());
+
+        let mut last = (0, 0);
+        let summary = refresh_missing_tech_meta(&db, |d, t| last = (d, t)).unwrap();
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.updated, 1);
+        assert_eq!(summary.missing, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.checked, 3);
+        assert_eq!(summary.unchecked, 1);
+        // 進捗は確認した曲数 (場所がある全曲) で数える。
+        assert_eq!(last, (3, 3));
+
+        let t = db.get_track_by_track_id(changed_id).unwrap().unwrap();
+        assert_eq!(t.codec.as_deref(), Some("WAV"));
+        assert_eq!(t.sample_rate_hz, Some(44_100));
+        assert_eq!(t.bit_depth, Some(16));
+        assert_eq!(t.file_size_bytes, Some(size));
+        assert_eq!(t.name.as_deref(), Some("Changed"));
+
+        // サイズが一致する曲・ファイルが無い曲は読み直さない。
+        for id in [same_id, gone_id] {
+            let t = db.get_track_by_track_id(id).unwrap().unwrap();
+            assert_eq!(t.codec.as_deref(), Some("FLAC"));
+            assert_eq!(t.sample_rate_hz, Some(96_000));
+        }
+
+        // 読み直した後はサイズが揃うので、次回は何もしない。
+        let again = refresh_missing_tech_meta(&db, |_, _| {}).unwrap();
+        assert_eq!(again.total, 0);
+    }
+
+    /// #291: アプリ内のタグ書き戻し (genre 編集) でファイルサイズが変わっても、
+    /// file_size_bytes が追従するので次の一括再読み取りで不一致扱いにならない。
+    #[test]
+    fn tag_writeback_keeps_file_size_in_sync() {
+        let tmp = TempDir::new().unwrap();
+        let wav = tmp.path().join("song.wav");
+        crate::metadata::tech::write_test_wav(&wav);
+        let db = Database::open_memory().unwrap();
+        let id = add_track_at(&db, "Song", &wav);
+        assert_eq!(refresh_missing_tech_meta(&db, |_, _| {}).unwrap().updated, 1);
+        let before = fs::metadata(&wav).unwrap().len();
+
+        let out =
+            crate::library::genre::edit_genre_tags(&db, &[id], &["Techno"], &[]).unwrap();
+        assert_eq!((out.updated, out.file_write_failed), (1, 0));
+        let after = fs::metadata(&wav).unwrap().len();
+        assert_ne!(before, after, "タグ書き込みでサイズが変わる前提");
+        let t = db.get_track_by_track_id(id).unwrap().unwrap();
+        assert_eq!(t.file_size_bytes, Some(after as i64));
+
+        let s = refresh_missing_tech_meta(&db, |_, _| {}).unwrap();
+        assert_eq!((s.total, s.checked, s.unchecked), (0, 1, 0));
+    }
+
+    /// #291: 保存先に届かない (stat できない) 曲は不一致にも対象にもせず unchecked に数える。
+    #[test]
+    fn unreachable_files_are_counted_as_unchecked() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_memory().unwrap();
+        for i in 0..3 {
+            let id = add_track_at(&db, "Offline", &tmp.path().join(format!("nas/{i}.flac")));
+            db.set_track_tech_meta(
+                id,
+                &tech::TechMeta {
+                    bitrate_kbps: Some(900),
+                    sample_rate_hz: Some(44_100),
+                    bit_depth: Some(16),
+                    channels: Some(2),
+                    file_size_bytes: Some(1000),
+                    codec: Some("FLAC".to_string()),
+                },
+            )
+            .unwrap();
+        }
+        let s = refresh_missing_tech_meta(&db, |_, _| {}).unwrap();
+        assert_eq!((s.total, s.missing, s.checked, s.unchecked), (0, 0, 3, 3));
     }
 
     /// テスト用: 指定パスを location に持つ曲を 1 件追加して track_id を返す。
