@@ -10,6 +10,7 @@
 //!
 //! 循環参照は評価中スタックで検出し、循環した参照を空集合として扱ってログに残す。
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::Result;
@@ -26,8 +27,9 @@ struct PlaylistRow {
 }
 
 /// 評価パスで共有する全曲 + 解析結果。スマート評価が必要になった時点で一度だけ読む。
-struct Library {
-    tracks: Vec<Track>,
+/// 全曲は呼び出し側が既に読んでいれば借りる ([`Database::playlist_resolver_with_tracks`])。
+struct Library<'db> {
+    tracks: Cow<'db, [Track]>,
     analysis: HashMap<i64, TrackAnalysis>,
 }
 
@@ -46,7 +48,9 @@ pub struct PlaylistResolver<'db> {
     /// 親 persistent_id → 子 playlist_id (sort_order 順)。
     children: HashMap<String, Vec<i64>>,
     level: FoldLevel,
-    library: Option<Library>,
+    /// 呼び出し側が読み込み済みの全曲 (あれば `get_all_tracks` を呼ばずにこれを使う)。
+    preloaded_tracks: Option<&'db [Track]>,
+    library: Option<Library<'db>>,
     memo: HashMap<i64, Resolved>,
     /// 評価中のプレイリスト (循環検出用スタック)。
     visiting: Vec<i64>,
@@ -58,6 +62,23 @@ pub struct PlaylistResolver<'db> {
 impl Database {
     /// プレイリスト一覧を読み込んだ解決器を作る。全曲の読み込みは遅延 (必要になるまで読まない)。
     pub fn playlist_resolver(&self) -> Result<PlaylistResolver<'_>> {
+        self.build_playlist_resolver(None)
+    }
+
+    /// 呼び出し側が既に `get_all_tracks()` で読んだ全曲を使う解決器。スマート評価で
+    /// 全曲を読み直さない (iTunes XML 書き出し・スナップショットのように全曲を自前でも使う経路用)。
+    /// `tracks` は `get_all_tracks()` の結果そのもの (同じスナップショットで読んだもの) を渡すこと。
+    pub fn playlist_resolver_with_tracks<'a>(
+        &'a self,
+        tracks: &'a [Track],
+    ) -> Result<PlaylistResolver<'a>> {
+        self.build_playlist_resolver(Some(tracks))
+    }
+
+    fn build_playlist_resolver<'a>(
+        &'a self,
+        preloaded_tracks: Option<&'a [Track]>,
+    ) -> Result<PlaylistResolver<'a>> {
         let mut stmt = self.conn.prepare(
             "SELECT playlist_id, persistent_id, parent_persistent_id, is_folder, smart_criteria
              FROM playlists ORDER BY sort_order, name",
@@ -110,6 +131,7 @@ impl Database {
             by_pid,
             children,
             level,
+            preloaded_tracks,
             library: None,
             memo: HashMap::new(),
             visiting: Vec::new(),
@@ -169,7 +191,10 @@ impl PlaylistResolver<'_> {
 
     fn ensure_library(&mut self) -> Result<()> {
         if self.library.is_none() {
-            let tracks = self.db.get_all_tracks()?;
+            let tracks = match self.preloaded_tracks {
+                Some(t) => Cow::Borrowed(t),
+                None => Cow::Owned(self.db.get_all_tracks()?),
+            };
             let analysis = self
                 .db
                 .get_all_analysis()?
@@ -352,6 +377,28 @@ mod tests {
 
     fn ids(db: &Database, playlist_id: i64) -> Vec<i64> {
         db.get_playlist_track_ids(playlist_id).unwrap()
+    }
+
+    /// 渡した全曲 (`playlist_resolver_with_tracks`) で評価し、DB から読み直さない。
+    /// 同じ全曲を渡せば `playlist_resolver` と結果が一致する。
+    #[test]
+    fn resolver_with_tracks_uses_given_tracks() {
+        let db = db();
+        db.set_smart_criteria(31, &criteria(vec![rule("genre", SmartOp::Is, "House")]))
+            .unwrap();
+        let all = db.get_all_tracks().unwrap();
+        let expected = db.playlist_resolver().unwrap().track_ids(31).unwrap();
+        assert_eq!(expected, vec![1, 2, 6]);
+        assert_eq!(
+            db.playlist_resolver_with_tracks(&all).unwrap().track_ids(31).unwrap(),
+            expected
+        );
+        // 一部だけ渡すと、その曲だけが評価対象になる (= DB から全曲を読み直していない)。
+        let subset: Vec<_> = all.into_iter().filter(|t| t.track_id != 2).collect();
+        assert_eq!(
+            db.playlist_resolver_with_tracks(&subset).unwrap().track_ids(31).unwrap(),
+            vec![1, 6]
+        );
     }
 
     #[test]

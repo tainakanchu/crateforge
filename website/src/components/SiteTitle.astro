@@ -1,0 +1,35 @@
+---
+// Header wordmark. The mark is a tiny Camelot wheel whose current page's slot
+// is lit. The latest release (from CHANGELOG.md) sits beside it as a read-out.
+import { currentLink, release } from "../lib/camelot";
+const route = Astro.locals.starlightRoute;
+const { siteTitle, siteTitleHref } = route;
+const cur = currentLink(route.sidebar as any);
+const seg = (n: number, r0: number, r1: number) => {
+  const a0 = ((n * 30 - 13) * Math.PI) / 180;
+  const a1 = ((n * 30 + 13) * Math.PI) / 180;
+  const p = (r: number, a: number) => `${(r * Math.sin(a)).toFixed(2)} ${(-r * Math.cos(a)).toFixed(2)}`;
+  return `M${p(r1, a0)}A${r1} ${r1} 0 0 1 ${p(r1, a1)}L${p(r0, a1)}A${r0} ${r0} 0 0 0 ${p(r0, a0)}Z`;
+};
+---
+
+<a href={siteTitleHref} class="cm-site-title" translate="no">
+  <svg class="cm-mark" viewBox="-12 -12 24 24" width="22" height="22" aria-hidden="true">
+    {
+      Array.from({ length: 12 }, (_, i) => i + 1).flatMap((n) => [
+        <path d={seg(n, 7.6, 11.5)} data-key={`${n}B`} class:list={{ on: cur?.code === `${n}B` }} />,
+        <path d={seg(n, 3.6, 7.2)} data-key={`${n}A`} class:list={{ on: cur?.code === `${n}A` }} />,
+      ])
+    }
+  </svg>
+  <span aria-hidden="true">Crateforge</span>
+  <span class="cm-site-title__docs" aria-hidden="true">docs</span>
+  <span class="sr-only">{siteTitle}</span>
+</a>
+{
+  release.version && (
+    <a class="cm-version" href={release.url} translate="no">
+      {release.version}
+    </a>
+  )
+}
