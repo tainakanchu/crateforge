@@ -24,6 +24,20 @@ From mobile, connect in one of the following ways.
 - While connected, the app checks the connection about every 25 seconds and switches to the offline view when the desktop
   becomes unreachable (it reconnects automatically). "Last connected" in settings is the last time a request to the desktop succeeded.
 
+## Multiple servers
+
+You can register several desktops (for example home and work) and switch between them. This works on both mobile and Android TV.
+
+- **List**: Settings → **Server** lists the registered servers. Each shows the desktop's "server name", or its host name if none is set ([setting the server name](../api-server/#server-name)).
+- **Add**: add one from the list via "nearby servers" or manual entry. Your current connection stays as it is.
+- **Switch**: just pick one in the list. No need to pair again. The playback queue is cleared.
+- **Rename / delete**: do it from the list.
+- **Automatic choice at launch**: the app connects to the last server and, if it is unreachable, switches to another reachable one (it never switches while playing).
+- **Follows IP changes**: the same server is recognized even if its IP address changes, and is updated automatically (mDNS).
+- **Kept per server**: downloads, pins and offline edits (pending tags and ratings) are separate for each server. After switching, you see only that server's.
+- **Disconnect**: in settings, "Disconnect" lets you choose **keep in the list** (the token is kept, so you can pick it again) or **remove from the list**. On TV, "Disconnect" always keeps it in the list.
+
+
 ## Browsing
 
 While connected, you can browse the desktop library in the following units.

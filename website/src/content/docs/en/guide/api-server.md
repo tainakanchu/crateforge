@@ -164,6 +164,11 @@ This repository is also a Claude Code **plugin marketplace**.
 The policy is that the AI **focuses on selecting the candidate pool**, while **a human finalizes the track order in the GUI**.
 For details, see the [dj-curator README](https://github.com/tainakanchu/crateforge/tree/main/plugins/dj-curator).
 
+## Server name
+
+In **"Mobile / API"** settings you can set a **server name**. It is the name shown in the mobile / TV server list; when unset (empty) it is this PC's host name (it is also used for `name` in `/api/health` and in the mDNS TXT record).
+
+
 ## Media URL for Cast
 
 For [Google Cast playback](../playback/), there is an endpoint the cast device uses to fetch the audio: `GET /api/cast/media/{ticket}` (supports `HEAD` and `Range`).
