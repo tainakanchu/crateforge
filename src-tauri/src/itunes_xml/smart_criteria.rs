@@ -159,11 +159,6 @@ fn unsupported_field_label(id: u32) -> String {
     }
 }
 
-/// 数値の表示用文字列 (rating は 0-100 → 星 0-5 に換算済みの小数が来る)。
-fn format_number(v: f64) -> String {
-    format!("{v}")
-}
-
 fn rule(field: &str, op: SmartOp, value: String) -> SmartRule {
     SmartRule {
         field: field.to_string(),
@@ -381,9 +376,10 @@ impl Decoder {
         // 単位は通常 1。0 は 1 とみなす。
         let scaled = |v: u64, unit: u64| (v as i64).saturating_mul(unit.max(1) as i64);
         // rating は iTunes では 0-100、crateforge の条件では星 (0-5) なので 20 で割る。
+        // iTunes の値はちょうどその値なので小数点付き (60 → "3.0") にする (整数は n〜n.5 星の区間)。
         let fmt = |v: i64| {
             if name == "rating" {
-                format_number(crate::rating::rating_to_stars_exact(v as f64))
+                crate::rating::rating_to_star_literal(v as f64)
             } else {
                 v.to_string()
             }
@@ -898,6 +894,52 @@ mod tests {
                 groups: vec![],
             }]
         );
+    }
+
+    /// #199: iTunes の rating (0-100) は小数点付きの星 (60 → "3.0") になり、iTunes と同じ
+    /// 「ちょうどその値」の境界で一致する (整数 "3" だと 3〜3.5 星の区間になってしまう)。
+    #[test]
+    fn rating_values_become_exact_star_literals() {
+        use crate::rating::{rating_matches_stars, StarCmp};
+        let decode = |logic: u8, v1: u64, v2: u64| {
+            let blob = slst(false, &[raw_rule(0x19, 0, logic, &int_data(v1, v2))]);
+            decode_smart_playlist(&blob, None).result.unwrap()
+        };
+        let eval = |c: &SmartCriteria, rating: i64| {
+            assert!(c.match_all && c.groups.is_empty());
+            c.rules.iter().all(|r| {
+                let cmp = match r.op {
+                    SmartOp::Is => StarCmp::Eq,
+                    SmartOp::Gt => StarCmp::Gt,
+                    SmartOp::Gte => StarCmp::Gte,
+                    SmartOp::Lt => StarCmp::Lt,
+                    SmartOp::Lte => StarCmp::Lte,
+                    op => panic!("unexpected {op:?}"),
+                };
+                rating_matches_stars(rating, cmp, &r.value).unwrap()
+            })
+        };
+        let gt = decode(0x10, 60, 60);
+        assert_eq!(gt.rules, vec![r("rating", SmartOp::Gt, "3.0")]);
+        let is = decode(0x01, 60, 60);
+        assert_eq!(is.rules, vec![r("rating", SmartOp::Is, "3.0")]);
+        let range = decode(0x00, 60, 100);
+        assert_eq!(
+            range.rules,
+            vec![
+                r("rating", SmartOp::Gte, "3.0"),
+                r("rating", SmartOp::Lte, "5.0")
+            ]
+        );
+        for rating in 0..=100 {
+            assert_eq!(eval(&gt, rating), rating > 60, "> 60 vs {rating}");
+            assert_eq!(eval(&is, rating), rating == 60, "is 60 vs {rating}");
+            assert_eq!(
+                eval(&range, rating),
+                (60..=100).contains(&rating),
+                "60..100 vs {rating}"
+            );
+        }
     }
 
     /// 未対応の条件は警告付きで落とす。残りがあれば変換する。

@@ -3495,6 +3495,31 @@ mod tests {
         assert!(ids(&db, "rating:9").is_empty());
     }
 
+    /// #199 案 A: 整数 n は n〜n.5 星、小数点付きはその値だけ。比較は区間の外側・内側。
+    /// 3 星 (60)・3.5 星 (70)・4 星 (80) の曲で各演算子を確かめる。
+    #[test]
+    fn fielded_rating_whole_vs_explicit_decimal() {
+        let db = fielded_db();
+        db.set_rating(4, 60).unwrap(); // さくら = 3 星
+        db.set_rating(3, 70).unwrap(); // Windowlicker = 3.5 星
+        db.set_rating(2, 80).unwrap(); // 4 星
+        db.set_rating(1, 100).unwrap(); // 5 星
+        assert_eq!(ids(&db, "rating:3"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:3.0"), vec![4]);
+        assert_eq!(ids(&db, "rating:3.5"), vec![3]);
+        assert_eq!(ids(&db, "rating:4"), vec![2]);
+        assert_eq!(ids(&db, "rating:4.0"), vec![2]);
+        assert_eq!(ids(&db, "rating:>=3"), vec![1, 2, 3, 4]);
+        assert_eq!(ids(&db, "rating:>3"), vec![1, 2]);
+        assert_eq!(ids(&db, "rating:>3.0"), vec![1, 2, 3]);
+        assert_eq!(ids(&db, "rating:<4"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:<=3"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:<=3.0"), vec![4]);
+        assert_eq!(ids(&db, "rating:<3.5"), vec![4]);
+        assert_eq!(ids(&db, "rating:3-3.5"), vec![3, 4]);
+        assert_eq!(ids(&db, "rating:3.0-4.0"), vec![2, 3, 4]);
+    }
+
     /// #172 半星: rating 列は 10 刻み (70 = 3.5 星)。`rating:` は 0.5 刻みの星と
     /// 比較演算子 (>= > <= <) を受ける。整数星 n は従来どおり n〜n.5 星を含む。
     #[test]
