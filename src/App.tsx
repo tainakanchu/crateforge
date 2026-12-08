@@ -29,6 +29,7 @@ import { UsbExportStatusBar } from "./components/UsbExportStatusBar";
 import { TriagePanel } from "./components/TriagePanel";
 import { SetHistoryView } from "./components/SetHistoryView";
 import { useStore, markSetWorkspaceHydrationDone } from "./store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import { useTrackListQuery } from "./hooks/useTrackList";
 import { useCurrentTrack } from "./hooks/useCurrentTrack";
 import { selectionTooLargeMessage } from "./lib/selectionLimit";
@@ -116,6 +117,68 @@ function startAutoSnapshot() {
   });
 }
 
+/**
+ * OS のメディア表示 (SMTC) へ再生中の曲・位置を送る。描画は持たない。
+ * 再生位置 (positionMs) を購読するので App 本体から分けている (#293)。
+ */
+function SmtcSync() {
+  // 再生中の曲のメタデータ (一覧に無い曲は ID で取り直す) は PlayerBar と同じ hook で引く。
+  const playback = useStore((s) => s.playback);
+  const smtcTrack = useCurrentTrack();
+  const smtcTitle = smtcTrack?.name ?? "";
+  const smtcArtist = smtcTrack?.artist ?? "";
+  const smtcAlbum = smtcTrack?.album ?? "";
+  // 最後に OS へ送った内容。再生中の位置は OS 側が進めてくれるので、
+  // 250ms ごとではなく「曲・再生状態・メタデータが変わった」「シーク（想定位置から 2 秒超ずれた）」
+  // のときと、念のための 5 秒おきの再同期だけ update_smtc を呼ぶ。
+  const smtcLastRef = useRef<{ key: string; positionMs: number; at: number } | null>(null);
+  useEffect(() => {
+    if (!isTauri) return;
+
+    const key = JSON.stringify([
+      playback.currentTrackId,
+      playback.isPlaying,
+      playback.durationMs,
+      smtcTitle,
+      smtcArtist,
+      smtcAlbum,
+    ]);
+    const now = Date.now();
+    const last = smtcLastRef.current;
+    if (last && last.key === key) {
+      if (playback.isPlaying) {
+        const expected = last.positionMs + (now - last.at);
+        const drift = Math.abs(playback.positionMs - expected);
+        if (drift <= 2000 && now - last.at < 5000) return;
+      } else if (playback.positionMs === last.positionMs) {
+        // 一時停止・停止中は位置が動いたとき（シーク）だけ送る。
+        return;
+      }
+    }
+    smtcLastRef.current = { key, positionMs: playback.positionMs, at: now };
+
+    systemApi
+      .updateSmtc(
+        smtcTitle,
+        smtcArtist,
+        smtcAlbum,
+        playback.isPlaying,
+        playback.positionMs,
+        playback.durationMs,
+      )
+      .catch(() => {});
+  }, [
+    playback.currentTrackId,
+    playback.isPlaying,
+    playback.positionMs,
+    playback.durationMs,
+    smtcTitle,
+    smtcArtist,
+    smtcAlbum,
+  ]);
+  return null;
+}
+
 export default function App() {
   const {
     viewMode,
@@ -127,7 +190,6 @@ export default function App() {
     setIsLoading,
     setPlayback,
     tracks,
-    playback,
     selectedTrackIds,
     setSearchQuery,
     setViewMode,
@@ -157,7 +219,52 @@ export default function App() {
     setTriageIndex,
     setInboxCount,
     inboxCount,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      viewMode: s.viewMode,
+      selectedPlaylistId: s.selectedPlaylistId,
+      setTracks: s.setTracks,
+      setSelectedTrackIds: s.setSelectedTrackIds,
+      bumpLibraryRevision: s.bumpLibraryRevision,
+      setPlaylists: s.setPlaylists,
+      setIsLoading: s.setIsLoading,
+      setPlayback: s.setPlayback,
+      tracks: s.tracks,
+      selectedTrackIds: s.selectedTrackIds,
+      setSearchQuery: s.setSearchQuery,
+      setViewMode: s.setViewMode,
+      setSelectedPlaylistId: s.setSelectedPlaylistId,
+      volume: s.volume,
+      setVolume: s.setVolume,
+      shuffle: s.shuffle,
+      setShuffle: s.setShuffle,
+      repeat: s.repeat,
+      setRepeat: s.setRepeat,
+      replayGain: s.replayGain,
+      displayMode: s.displayMode,
+      rightRailVisible: s.rightRailVisible,
+      rightRailWidth: s.rightRailWidth,
+      setRightRailVisible: s.setRightRailVisible,
+      setRailTab: s.setRailTab,
+      setSimilarBase: s.setSimilarBase,
+      addTracksToCrate: s.addTracksToCrate,
+      setAnalyses: s.setAnalyses,
+      setAnalysisActive: s.setAnalysisActive,
+      setRipStatus: s.setRipStatus,
+      appendRipLog: s.appendRipLog,
+      pushToast: s.pushToast,
+      triageMode: s.triageMode,
+      enterTriage: s.enterTriage,
+      exitTriage: s.exitTriage,
+      setTriageIndex: s.setTriageIndex,
+      setInboxCount: s.setInboxCount,
+      inboxCount: s.inboxCount,
+    })),
+  );
+  // 再生位置 (positionMs) は購読しない。App が 250ms ごとに描き直されると画面全体が
+  // 描き直されるため。位置を使う OS メディア表示の同期は SmtcSync に分けている (#293)。
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
+  const isPlaying = useStore((s) => s.playback.isPlaying);
 
   const ripStatus = useStore((s) => s.ripStatus);
 
@@ -435,61 +542,7 @@ export default function App() {
     }, 250);
   }, [setPlayback]);
 
-  // Sync now-playing to SMTC + listen to media key events from the OS.
-  // 再生中の曲のメタデータ (一覧に無い曲は ID で取り直す) は PlayerBar と同じ hook で引く。
-  const smtcTrack = useCurrentTrack();
-  const smtcTitle = smtcTrack?.name ?? "";
-  const smtcArtist = smtcTrack?.artist ?? "";
-  const smtcAlbum = smtcTrack?.album ?? "";
-  // 最後に OS へ送った内容。再生中の位置は OS 側が進めてくれるので、
-  // 250ms ごとではなく「曲・再生状態・メタデータが変わった」「シーク（想定位置から 2 秒超ずれた）」
-  // のときと、念のための 5 秒おきの再同期だけ update_smtc を呼ぶ。
-  const smtcLastRef = useRef<{ key: string; positionMs: number; at: number } | null>(null);
-  useEffect(() => {
-    if (!isTauri) return;
-
-    const key = JSON.stringify([
-      playback.currentTrackId,
-      playback.isPlaying,
-      playback.durationMs,
-      smtcTitle,
-      smtcArtist,
-      smtcAlbum,
-    ]);
-    const now = Date.now();
-    const last = smtcLastRef.current;
-    if (last && last.key === key) {
-      if (playback.isPlaying) {
-        const expected = last.positionMs + (now - last.at);
-        const drift = Math.abs(playback.positionMs - expected);
-        if (drift <= 2000 && now - last.at < 5000) return;
-      } else if (playback.positionMs === last.positionMs) {
-        // 一時停止・停止中は位置が動いたとき（シーク）だけ送る。
-        return;
-      }
-    }
-    smtcLastRef.current = { key, positionMs: playback.positionMs, at: now };
-
-    systemApi
-      .updateSmtc(
-        smtcTitle,
-        smtcArtist,
-        smtcAlbum,
-        playback.isPlaying,
-        playback.positionMs,
-        playback.durationMs,
-      )
-      .catch(() => {});
-  }, [
-    playback.currentTrackId,
-    playback.isPlaying,
-    playback.positionMs,
-    playback.durationMs,
-    smtcTitle,
-    smtcArtist,
-    smtcAlbum,
-  ]);
-
+  // OS のメディアキー (SMTC のボタン) を購読する。再生中の曲・位置の送信は SmtcSync。
   useTauriEvent(() => {
     return systemApi.onSmtcButton((kind) => {
       switch (kind) {
@@ -500,7 +553,7 @@ export default function App() {
           playbackApi.pause().catch(() => {});
           break;
         case "toggle":
-          if (playback.isPlaying) playbackApi.pause();
+          if (isPlaying) playbackApi.pause();
           else playbackApi.resume();
           break;
         case "next":
@@ -514,7 +567,7 @@ export default function App() {
           break;
       }
     });
-    // playback.isPlaying read inside handler is intentionally lagging
+    // isPlaying read inside handler is intentionally lagging
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1118,8 +1171,8 @@ export default function App() {
       } else if (e.key === " ") {
         e.preventDefault();
         if (isTauri) {
-          if (playback.isPlaying) playbackApi.pause();
-          else if (playback.currentTrackId !== null) playbackApi.resume();
+          if (isPlaying) playbackApi.pause();
+          else if (currentTrackId !== null) playbackApi.resume();
         }
       } else if (e.key === "Enter") {
         // Play the first selected track (通常再生: preview を閉じる)。
@@ -1189,8 +1242,8 @@ export default function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
-    playback.isPlaying,
-    playback.currentTrackId,
+    isPlaying,
+    currentTrackId,
     selectedTrackIds,
     tracks,
     listQuery,
@@ -1349,6 +1402,7 @@ export default function App() {
         />
       )}
       <PlayerBar />
+      <SmtcSync />
       <RipStatusBar onOpenLog={() => setRipOpen(true)} />
       <UsbExportStatusBar
         hidden={usbExportIds != null}

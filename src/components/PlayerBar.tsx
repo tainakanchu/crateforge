@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as playbackApi from "../api/playback";
 import * as analysisApi from "../api/analysis";
 import * as openWithApi from "../api/openWith";
 import { Icon } from "./Icon";
 import { Cover } from "./Cover";
 import { CastDevicePicker } from "./CastDevicePicker";
-import { WaveBars } from "./WaveBars";
+import { SeekBar } from "./SeekBar";
 import { useCurrentTrack } from "../hooks/useCurrentTrack";
 import { useElementWidth } from "../hooks/useElementWidth";
 import { bpmColor } from "../lib/art";
 import { ANALYZED_BPM_TITLE, effectiveBpm } from "../lib/bpm";
 import * as audition from "../lib/audition";
-import { formatPlaybackTime, formatRemainingTime } from "../lib/format";
 import { isTauri } from "../lib/env";
 
 // 残り時間を "-mm:ss" 形式でフォーマット。
@@ -20,8 +20,6 @@ import { isTauri } from "../lib/env";
 // ブラウザ (vite dev) では IPC が使えないので、ストア更新のみで動かす。
 
 const WAVE_N = 64;
-
-const JUMP_MARKERS = [0.25, 0.5, 0.75] as const;
 
 const REPEAT_LABEL: Record<string, string> = { off: "オフ", all: "全曲", one: "1 曲" };
 
@@ -46,8 +44,8 @@ function seekWidthFor(playerW: number, audition: boolean): number {
 }
 
 export function PlayerBar() {
+  // 再生位置 (positionMs) はここでは購読しない。経過時間・シークバーは SeekBar が持つ (#293)。
   const {
-    playback,
     volume,
     shuffle,
     repeat,
@@ -56,12 +54,26 @@ export function PlayerBar() {
     setRepeat,
     setRailTab,
     pushToast,
-    showRemainingTime,
-    toggleRemainingTime,
     auditionMode,
     previewActive,
     analysisByTrack,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      volume: s.volume,
+      shuffle: s.shuffle,
+      repeat: s.repeat,
+      setVolume: s.setVolume,
+      setShuffle: s.setShuffle,
+      setRepeat: s.setRepeat,
+      setRailTab: s.setRailTab,
+      pushToast: s.pushToast,
+      auditionMode: s.auditionMode,
+      previewActive: s.previewActive,
+      analysisByTrack: s.analysisByTrack,
+    })),
+  );
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
+  const isPlaying = useStore((s) => s.playback.isPlaying);
 
   // ミュート前の音量を保持（復帰用）。
   const lastVolumeRef = useRef(volume > 0 ? volume : 1);
@@ -105,10 +117,10 @@ export function PlayerBar() {
   // 再生中トラックの実波形ピークを取得（無ければフォールバック）。
   // 再生中に解析が終わったら (analysisByTrack に載ったら) 取り直す。
   const currentAnalyzed =
-    playback.currentTrackId != null && analysisByTrack.has(playback.currentTrackId);
+    currentTrackId != null && analysisByTrack.has(currentTrackId);
   const [peaks, setPeaks] = useState<number[]>([]);
   useEffect(() => {
-    const id = playback.currentTrackId;
+    const id = currentTrackId;
     if (id == null) {
       setPeaks([]);
       return;
@@ -125,7 +137,7 @@ export function PlayerBar() {
     return () => {
       alive = false;
     };
-  }, [playback.currentTrackId, currentAnalyzed]);
+  }, [currentTrackId, currentAnalyzed]);
 
   // 参照が変わると波形 canvas を描き直すので、peaks / waveHeights が変わるときだけ作り直す。
   const bars = useMemo(
@@ -133,13 +145,10 @@ export function PlayerBar() {
     [peaks, waveHeights],
   );
 
-  const progress =
-    playback.durationMs > 0 ? playback.positionMs / playback.durationMs : 0;
-
   const handlePlayPause = useCallback(async () => {
-    if (playback.isPlaying) await playbackApi.pause();
-    else if (playback.currentTrackId !== null) await playbackApi.resume();
-  }, [playback.isPlaying, playback.currentTrackId]);
+    if (isPlaying) await playbackApi.pause();
+    else if (currentTrackId !== null) await playbackApi.resume();
+  }, [isPlaying, currentTrackId]);
 
   const handleNext = useCallback(() => playbackApi.playNext(), []);
   const handlePrev = useCallback(() => playbackApi.playPrev(), []);
@@ -157,45 +166,6 @@ export function PlayerBar() {
   }, [volume, setVolume]);
 
   const handleOpenQueue = useCallback(() => setRailTab("next"), [setRailTab]);
-
-  // ドラッグシーク用: null=非ドラッグ中, 0〜1=ドラッグ中プレビュー位置。
-  const [dragRatio, setDragRatio] = useState<number | null>(null);
-  const waveRef = useRef<HTMLDivElement>(null);
-
-  // バー上の clientX から 0〜1 の比率を計算。
-  const getRatioFromX = useCallback((clientX: number): number => {
-    if (!waveRef.current) return 0;
-    const rect = waveRef.current.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-  }, []);
-
-  const handleWavePointerDown = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!currentTrack || playback.durationMs <= 0) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      const ratio = getRatioFromX(e.clientX);
-      setDragRatio(ratio);
-    },
-    [currentTrack, playback.durationMs, getRatioFromX],
-  );
-
-  const handleWavePointerMove = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (dragRatio === null) return;
-      setDragRatio(getRatioFromX(e.clientX));
-    },
-    [dragRatio, getRatioFromX],
-  );
-
-  const handleWavePointerUp = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (dragRatio === null || playback.durationMs <= 0) return;
-      const ratio = getRatioFromX(e.clientX);
-      playbackApi.seek(Math.floor(ratio * playback.durationMs));
-      setDragRatio(null);
-    },
-    [dragRatio, playback.durationMs, getRatioFromX],
-  );
 
   // 音量バー: クリック位置へのジャンプに加え、ドラッグ中も追従させる (pointer capture)。
   // Rust 側の音量もドラッグ中に逐次反映する (IPC は ~1ms なので間引かない)。
@@ -257,21 +227,6 @@ export function PlayerBar() {
       pushToast("error", "リピートを切り替えられませんでした");
     }
   }, [repeat, setRepeat, pushToast]);
-
-  const seekToRatio = useCallback(
-    (ratio: number) => {
-      if (playback.durationMs <= 0) return;
-      const r = Math.min(1, Math.max(0, ratio));
-      playbackApi.seek(Math.floor(r * playback.durationMs));
-    },
-    [playback.durationMs],
-  );
-
-  // 1 時間以上の曲は再生位置が 59:59 → 1:00:00 で 2 文字増える。時間表示の幅を先に確保して、
-  // その瞬間に波形の幅が変わらないようにする (等幅フォントなので ch で足りる)。
-  const longTrack = playback.durationMs >= 3_600_000;
-  const timeMinWidth = longTrack ? "7ch" : undefined; // 1:15:03
-  const remainMinWidth = longTrack ? "8ch" : undefined; // -1:15:03
 
   return (
     <div
@@ -354,7 +309,7 @@ export function PlayerBar() {
           </button>
           <button className="cb-pp" onClick={handlePlayPause} title="再生 / 一時停止 (Space)">
             <Icon
-              name={playback.isPlaying ? "pause" : "play"}
+              name={isPlaying ? "pause" : "play"}
               size={16}
               fill="currentColor"
               stroke={0}
@@ -395,65 +350,12 @@ export function PlayerBar() {
             </button>
           )}
         </div>
-        <div className="cb-seek">
-          <span style={{ minWidth: timeMinWidth, textAlign: "right" }}>
-            {formatPlaybackTime(playback.positionMs)}
-          </span>
-          {/* ドラッグシーク対応: pointerDown/Move/Up + setPointerCapture でドラッグを捕捉 */}
-          <div
-            ref={waveRef}
-            className={
-              "cb-wave" +
-              (auditionMode ? " audition" : "") +
-              (playback.currentTrackId != null && peaks.length === 0 ? " unanalyzed" : "")
-            }
-            style={{ touchAction: "none", cursor: "pointer" }}
-            title={
-              playback.currentTrackId != null && peaks.length === 0
-                ? "未解析のため波形はありません（右クリック →「解析」で表示されます）"
-                : undefined
-            }
-            onPointerDown={handleWavePointerDown}
-            onPointerMove={handleWavePointerMove}
-            onPointerUp={handleWavePointerUp}
-            onPointerCancel={() => setDragRatio(null)}
-          >
-            {/* ドラッグ中はプレビュー位置、通常は再生位置で塗り分け (canvas は再描画せず clip のみ更新)。 */}
-            <WaveBars
-              bars={bars}
-              audition={auditionMode}
-              ratio={dragRatio !== null ? dragRatio : progress}
-            />
-            {auditionMode &&
-              JUMP_MARKERS.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  className="cb-wave-mark"
-                  style={{ left: `${r * 100}%` }}
-                  title={`${Math.round(r * 100)}%`}
-                  onPointerDown={(e) => {
-                    // 波形ドラッグと競合しないようマーカー操作を独立させる
-                    e.stopPropagation();
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    seekToRatio(r);
-                  }}
-                />
-              ))}
-          </div>
-          {/* クリックで経過時間 ↔ 残り時間をトグル */}
-          <span
-            onClick={toggleRemainingTime}
-            style={{ cursor: "pointer", userSelect: "none", minWidth: remainMinWidth }}
-            title="クリックで残り時間/経過時間を切替"
-          >
-            {showRemainingTime
-              ? formatRemainingTime(playback.positionMs, playback.durationMs)
-              : formatPlaybackTime(playback.durationMs)}
-          </span>
-        </div>
+        <SeekBar
+          bars={bars}
+          auditionMode={auditionMode}
+          hasTrack={currentTrack != null}
+          unanalyzed={currentTrackId != null && peaks.length === 0}
+        />
       </div>
 
       {/* right: queue + 再生先 + volume (ReplayGain は 設定 › 再生 だけで切り替える #254) */}
