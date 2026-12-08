@@ -31,11 +31,12 @@ You can register several desktops (for example home and work) and switch between
 - **List**: Settings → **Server** lists the registered servers. Each shows the desktop's "server name", or its host name if none is set ([setting the server name](../api-server/#server-name)).
 - **Add**: add one from the list via "nearby servers" or manual entry. Your current connection stays as it is.
 - **Switch**: just pick one in the list. No need to pair again. The playback queue is cleared.
-- **Rename / delete**: do it from the list.
-- **Automatic choice at launch**: the app connects to the last server and, if it is unreachable, switches to another reachable one (it never switches while playing).
+- **Rename / delete**: do it from the list. Deleting a server also deletes the downloads from it.
+- **Automatic choice at launch**: the app connects to the last server and, if it is unreachable, switches to another reachable one (it never switches while there is a queue, playing or paused).
 - **Follows IP changes**: the same server is recognized even if its IP address changes, and is updated automatically (mDNS).
-- **Kept per server**: downloads, pins and offline edits (pending tags and ratings) are separate for each server. After switching, you see only that server's.
+- **Kept per server**: downloads, pins and offline edits (pending tags and ratings) are separate for each server. After switching, you see only that server's. The space used by other servers' downloads is shown in "Downloads", where you can delete them.
 - **Disconnect**: in settings, "Disconnect" lets you choose **keep in the list** (the token is kept, so you can pick it again) or **remove from the list**. On TV, "Disconnect" always keeps it in the list.
+- **Pair again**: a server whose token no longer matches appears as "registered" under "nearby servers" on the connect screen and in the server list. Pick it and approve on the desktop to update that server's token.
 
 
 ## Browsing

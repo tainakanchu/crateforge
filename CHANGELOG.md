@@ -18,7 +18,7 @@ Each release is documented in both Japanese and English.
 - **TV の「切断」はサーバーを一覧に残す**: トークンも残るので、一覧から選び直せる。 (#92)
 
 #### モバイル・TV
-- **複数のサーバーに対応**: 設定 → サーバーで、サーバーの一覧・追加（今の接続はそのまま）・切替（ペアリングし直し不要、再生中のキューは消える）・名前の変更・削除ができる。起動時は前回のサーバーへ接続し、届かないときは別のサーバーへ自動で切り替える（再生中は切り替えない）。同じサーバーなら IP が変わっても追従する（mDNS。TXT の serverId が一致した相手だけ）。ダウンロード・ピン留め・オフライン編集はサーバーごとに分かれる（保存先は `downloads/<serverId>/`）。旧形式の接続情報は移行される。 (#92)
+- **複数のサーバーに対応**: 設定 → サーバーで、サーバーの一覧・追加（今の接続はそのまま）・切替（ペアリングし直し不要、再生中のキューは消える）・名前の変更・削除ができる。起動時は前回のサーバーへ接続し、届かないときは別のサーバーへ自動で切り替える（キューがあるとき（再生中・一時停止中）は切り替えない）。同じサーバーなら IP が変わっても追従する（mDNS。TXT の serverId が一致した相手だけ）。ダウンロード・ピン留め・オフライン編集はサーバーごとに分かれる（保存先は `downloads/<serverId>/`）。サーバーを削除するとそのサーバーのダウンロードも消え、他のサーバーの分の容量はダウンロード管理に出て削除できる。トークンが失効した登録済みサーバーは「近くのサーバー」から選んでペアリングし直せる。旧形式の接続情報は移行される。 (#92)
 
 #### デスクトップ
 - **サーバー名の設定**: 設定「モバイル・API」にサーバー名を追加（空欄はホスト名）。モバイル / TV のサーバー一覧に出る。mDNS の TXT に `id`（serverId）と `name` を載せる。 (#92)
@@ -36,7 +36,7 @@ Each release is documented in both Japanese and English.
 - **TV "Disconnect" keeps the server in the list**: the token is kept too, so you can pick it again from the list. (#92)
 
 #### Mobile / TV
-- **Multiple servers**: Settings → Server lists, adds (the current connection stays), switches (no re-pairing; the playback queue is cleared), renames and removes servers. At launch the app connects to the last server and switches to another one automatically if it is unreachable (never while playing). The same server is followed across IP changes (mDNS; only peers whose TXT serverId matches). Downloads, pins and offline edits are kept per server (stored under `downloads/<serverId>/`). The old connection format is migrated. (#92)
+- **Multiple servers**: Settings → Server lists, adds (the current connection stays), switches (no re-pairing; the playback queue is cleared), renames and removes servers. At launch the app connects to the last server and switches to another one automatically if it is unreachable (never while there is a queue, playing or paused). The same server is followed across IP changes (mDNS; only peers whose TXT serverId matches). Downloads, pins and offline edits are kept per server (stored under `downloads/<serverId>/`). Removing a server also deletes its downloads, and the space used by other servers' downloads is shown in Downloads, where it can be deleted. A registered server whose token was revoked can be paired again from "nearby servers". The old connection format is migrated. (#92)
 
 #### Desktop
 - **Server name setting**: added a server name to the "Mobile / API" settings (empty = host name). It is shown in the mobile / TV server list. The mDNS TXT record now carries `id` (serverId) and `name`. (#92)
