@@ -1,0 +1,84 @@
+/* ============================================================
+   Camelot キーの色 (#321)。キー表示 (KeyChip) の配色。
+
+   値の出所: site/camelot-tokens.css (LP とドキュメントの配色) と同じ値。
+   変えるときは両方を揃える (tests/desktop/camelotColor.test.ts が一致を確かめる)。
+   - --ck-h-N: Camelot 番号 N の色相 (OKLCH の角度)。1 → 12 で色相環を一周する。
+   - A (マイナー・内輪) は暗めで彩度低め、B (メジャー・外輪) は明るめ。
+   - ink: 同じ色相で、背景の上で文字として読める明度。
+   どのキーがどの変数を使うかは src/lib/camelotColor.ts (keyChipVars)。
+
+   アプリは今のところダーク固定なので :root はダークの値。ライトの値は
+   site と同じ [data-theme="light"] に置く (ライトテーマを足したときに効く)。
+   ============================================================ */
+
+:root {
+  --ck-h-1: 165;
+  --ck-h-2: 135;
+  --ck-h-3: 105;
+  --ck-h-4: 78;
+  --ck-h-5: 52;
+  --ck-h-6: 25;
+  --ck-h-7: 355;
+  --ck-h-8: 325;
+  --ck-h-9: 295;
+  --ck-h-10: 265;
+  --ck-h-11: 235;
+  --ck-h-12: 200;
+
+  /* 輪ごとの明度 / 彩度 — ダーク */
+  --ck-a-l: 0.56;
+  --ck-a-c: 0.1;
+  --ck-b-l: 0.78;
+  --ck-b-c: 0.15;
+  --ck-ink-l: 0.82;
+  --ck-ink-c: 0.13;
+
+  /* チップの塗りの濃さ (キーの色の不透明度)。相性キーは少し濃く + 細い縁。 */
+  --ck-chip-a: 0.2;
+  --ck-chip-match-a: 0.34;
+}
+
+:root[data-theme="light"] {
+  --ck-a-l: 0.6;
+  --ck-a-c: 0.11;
+  --ck-b-l: 0.8;
+  --ck-b-c: 0.15;
+  --ck-ink-l: 0.5;
+  --ck-ink-c: 0.14;
+  /* アプリだけの値: チップは淡くキーの色を敷くぶん白地より暗くなるので、
+     文字を少し暗くして 4.5:1 を保つ (サイトの ink は白地に直接置く)。 */
+  --ck-chip-ink-l: 0.42;
+}
+
+.cb-keychip {
+  --key-h: 0;
+  --key-l: 0.7;
+  --key-c: 0;
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: oklch(var(--ck-chip-ink-l, var(--ck-ink-l)) var(--ck-ink-c) var(--key-h));
+  background: oklch(var(--key-l) var(--key-c) var(--key-h) / var(--ck-chip-a));
+}
+/* 解釈できないキー (色なし) */
+.cb-keychip.plain {
+  color: var(--tx2);
+  background: var(--bg3);
+}
+/* 再生中の曲と相性の良いキー (同じ・±1・A⇄B)。うっすら濃く + キーの色の縁。 */
+.cb-keychip.match {
+  background: oklch(var(--key-l) var(--key-c) var(--key-h) / var(--ck-chip-match-a));
+  box-shadow: inset 0 0 0 1px oklch(var(--key-l) var(--key-c) var(--key-h) / 0.75);
+}
+.cb-keychip.sm {
+  font-size: 11px;
+  line-height: 15px;
+  padding: 0 4px;
+}

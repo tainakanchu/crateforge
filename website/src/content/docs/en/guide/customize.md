@@ -84,7 +84,7 @@ To include spaces in a value, wrap it in double quotes, as in `artist:"daft punk
 | `comment:classic` | Partial match on the comments |
 | `year:2018` / `year:2015-2020` | Release year (single / range) |
 | `rating:5` / `rating:4-5` / `rating:0` | Stars 0–5 (`rating:0` is unrated; a whole number `n` covers n to n.5 stars) |
-| `rating:3.5` / `rating:3.5-5` / `rating:>=3.5` / `rating:<3` | Half stars (0.5 steps) and the comparison operators `>=` `>` `<=` `<` |
+| `rating:3.5` / `rating:3.0` / `rating:3.5-5` / `rating:>=3.5` / `rating:<3` | Half stars (0.5 steps) and the comparison operators `>=` `>` `<=` `<`. A value with a decimal point means exactly that rating (`rating:3.0` is 3 stars only, `rating:3.5` is 3.5 stars only). With a whole number, comparisons treat n to n.5 stars as one group (`rating:>3` is 4 stars and up, `rating:<=3` is up to 3.5 stars, `rating:>3.0` is 3.5 stars and up) |
 | `bpm:128` / `bpm:120-128` | BPM (a single value means ±2; analysis values take priority) |
 | `key:8A` / `key:1m` / `key:Am` | Exact match on the key; Camelot, Open Key and Classic (`F#m`, `Db`; enharmonics like `G#m` = `Abm`) are all accepted, case-insensitive (uses the manual override if set) |
 | `key:compat:8A` | Keys that mix harmonically with 8A (8A / 8B / 7A / 9A) |
@@ -117,6 +117,17 @@ to the library view, and the syntax above works exactly the same inside a playli
 ## Keyboard shortcuts
 
 Press `?` (or the `?` button at the bottom of the sidebar) to show the shortcut list overlay.
+
+### Command palette
+
+Press `Ctrl + K` (`Cmd + K` on macOS) to open the command palette and run a feature by searching for its name (it opens even while a text field has focus; press it again to close).
+
+- Search by the Japanese label or by the English name (e.g. `sim` → Find Similar). Pick with `↑` `↓`, run with `Enter`, close with `Esc`.
+- Features that have a shortcut show its keys next to the name.
+- Commands that need selected tracks are greyed out when nothing is selected (hover for the reason).
+- "Add to playlist…", "Open playlist…" and "Rating…" continue with a second list to pick from (`Backspace` on an empty field or `Esc` goes back).
+- "Delete from library…" does not delete right away: it opens the confirmation dialog.
+- It does not open while another dialog is open.
 
 ### Playback
 
