@@ -40,6 +40,8 @@ nix develop
 pnpm tauri build           # OS ネイティブパッケージを生成
 ```
 
+`nix develop` 内では、全 worktree で cargo の target ディレクトリを共有するため `CARGO_TARGET_DIR` が `${XDG_CACHE_HOME:-~/.cache}/crateforge-target` に設定されます (並列ビルドによる OOM 防止と依存の再利用が目的)。そのため成果物は `src-tauri/target/` ではなく `$CARGO_TARGET_DIR/release/` (バンドルは `$CARGO_TARGET_DIR/release/bundle/`) に出力されます。`CARGO_TARGET_DIR` を自分で設定していればそちらが優先され、`CI` 環境では設定されません。
+
 ### Windows ビルド (.exe / .msi / .nsis)
 
 Tauri は **OS 上で直接ビルドする方式が前提** です (Windows ビルドは Windows、macOS ビルドは macOS で)。

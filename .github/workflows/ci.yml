@@ -17,6 +17,8 @@ on:
       - "vitest.config.ts"
       - "tests/desktop/**"
       - "index.html"
+      - "flake.nix"
+      - "flake.lock"
       - ".github/workflows/**"
   pull_request:
     branches: [main, master]
@@ -30,6 +32,8 @@ on:
       - "vitest.config.ts"
       - "tests/desktop/**"
       - "index.html"
+      - "flake.nix"
+      - "flake.lock"
       - ".github/workflows/**"
   workflow_dispatch:
 
