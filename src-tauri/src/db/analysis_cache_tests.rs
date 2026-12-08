@@ -484,6 +484,8 @@ fn hit_ids(db: &Database, base: i64, opts: &SimilarOpts) -> Vec<i64> {
 
 /// 未解析の曲を解析すると他の曲の Similar に出る / Key 上書きが Key 互換の Similar と
 /// get_all_analyses (AnalysisSummary の実効 Key) に反映される / 削除した曲は Similar から消える。
+// `commands::{analysis,backup}` はデスクトップ (`desktop` feature) だけにある。
+#[cfg(feature = "desktop")]
 #[test]
 fn similar_and_summaries_follow_library_changes() {
     use crate::commands::analysis::all_analysis_summaries;
@@ -550,6 +552,8 @@ fn similar_and_summaries_follow_library_changes() {
 }
 
 /// AnalysisSummary は TrackAnalysis から vector を除き hasVector を足しただけ (行順も同じ)。
+// `commands::{analysis,backup}` はデスクトップ (`desktop` feature) だけにある。
+#[cfg(feature = "desktop")]
 #[test]
 fn analysis_summaries_match_full_rows() {
     use crate::commands::analysis::all_analysis_summaries;
@@ -715,6 +719,8 @@ fn smart_ids_uncached(db: &Database, playlist_id: i64) -> Vec<i64> {
 /// 実際の復元経路 (`restore_library_file`) で DB を差し替えたあと、Similar とスマートプレイリストが
 /// 復元後の内容になる。バックアップ後に書いて世代が進み、復元で世代が戻り、さらに別の書き込みで
 /// 「キャッシュしたときと同じ (uid, 世代値)」になっても古い結果を返さない。
+// `commands::{analysis,backup}` はデスクトップ (`desktop` feature) だけにある。
+#[cfg(feature = "desktop")]
 #[test]
 fn restore_replaces_cached_results() {
     let live = tempfile::tempdir().unwrap();
@@ -904,6 +910,8 @@ fn smart_playlist_follows_energy_key_criteria_and_delete() {
 /// `cargo test --lib -- --ignored --nocapture analysis_cache_bench`
 /// (`--release` でも測る)。40,000 曲 (全曲に解析行、17 次元のベクトル) の tempdir のファイル DB で、
 /// トリガのオーバーヘッド (A/B)・Similar・get_all_analyses 相当・スマートプレイリストを測る。
+// `commands::{analysis,backup}` はデスクトップ (`desktop` feature) だけにある。
+#[cfg(feature = "desktop")]
 #[test]
 #[ignore]
 fn analysis_cache_bench() {
