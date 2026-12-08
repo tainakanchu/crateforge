@@ -8,6 +8,7 @@ import {
   analysisRefreshIds,
   listNewestActivity,
   markActivityUndone,
+  mergeReloadedActivity,
   staleActivityIds,
   activityChangeHead,
   activityChangeValues,
@@ -218,6 +219,19 @@ test("markActivityUndone: 元の行は取り消し済みにしてその場に残
     markActivityUndone([undoRec, ...items], 2, undoRec).map((a) => a.id),
     [9, 3, 2, 1],
   );
+});
+
+test("mergeReloadedActivity: 読み直しの間に足した古い行を残す", () => {
+  const fresh = [summary(9), summary(8)];
+  const current = [summary(8), summary(7), summary(6)];
+  assert.deepEqual(
+    mergeReloadedActivity(fresh, true, current).list.map((a) => a.id),
+    [9, 8, 7, 6],
+  );
+  assert.equal(mergeReloadedActivity(fresh, true, current).hasMore, undefined);
+  // 足した行が無い・全部読めた (続きなし) ときは読み直した一覧のまま。
+  assert.deepEqual(mergeReloadedActivity(fresh, true, [summary(9)]), { list: fresh, hasMore: true });
+  assert.deepEqual(mergeReloadedActivity(fresh, false, current), { list: fresh, hasMore: false });
 });
 
 test("staleActivityIds: 合流・取り消しで変わった行だけ (詳細を取り直す)", () => {

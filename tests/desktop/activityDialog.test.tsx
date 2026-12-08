@@ -115,7 +115,12 @@ describe("ActivityDialog", () => {
 
     const undoRec = summary(4, { kind: "undo", summary: "取り消し: 記録2", undoState: "unavailable", undoOf: 2 });
     const result: UndoResult = { status: "undone", activity: undoRec, reverted: 1, skipped: 0 };
-    activityApi.undoActivity.mockResolvedValue(result);
+    // バックエンドの一覧は取り消しの時点で変わる (読み直しが click の act の中で走っても新しい一覧を読む)。
+    activityApi.undoActivity.mockImplementation(async () => {
+      all = [undoRec, summary(3), summary(2, { undoState: "undone", undoActivityId: 4 }), summary(1)];
+      return result;
+    });
+    const callsBefore = activityApi.listActivity.mock.calls.length;
     await click(rowOf("記録2").querySelector(".activity-undo button")!);
 
     // 読み直しを待たずに: 先頭に取り消しの記録、元の行は取り消し済みで展開のまま。
@@ -130,8 +135,8 @@ describe("ActivityDialog", () => {
     expect(row2.querySelector(".activity-toggle")!.getAttribute("aria-expanded")).toBe("true");
 
     // そのあとの読み直し (バックエンドの一覧) でも同じ並び。
-    all = [undoRec, summary(3), summary(2, { undoState: "undone", undoActivityId: 4 }), summary(1)];
     await settle(400);
+    expect(activityApi.listActivity.mock.calls.length, "取り消しの後に読み直す").toBeGreaterThan(callsBefore);
     expect(rows().map((r) => r.querySelector(".activity-summary")?.textContent)).toEqual([
       "取り消し: 記録2",
       "記録3",
@@ -154,10 +159,18 @@ describe("ActivityDialog", () => {
 
     // 一番上の行を取り消す → 読み直し。
     const undoRec = summary(401, { kind: "undo", summary: "取り消し: 記録400", undoState: "unavailable", undoOf: 400 });
-    activityApi.undoActivity.mockResolvedValue({ status: "undone", activity: undoRec, reverted: 1, skipped: 0 });
+    activityApi.undoActivity.mockImplementation(async () => {
+      all = [undoRec, summary(400, { undoState: "undone" }), ...all.slice(1)];
+      return { status: "undone", activity: undoRec, reverted: 1, skipped: 0 };
+    });
+    const callsBefore = activityApi.listActivity.mock.calls.length;
     await click(rowOf("記録400").querySelector(".activity-undo button")!);
-    all = [undoRec, summary(400, { undoState: "undone" }), ...all.slice(1)];
     await settle(400);
+    // 取り消しの後に、表示中の 251 件を 200 件 + 51 件で読み直す。
+    expect(activityApi.listActivity.mock.calls.slice(callsBefore)).toEqual([
+      [200, undefined],
+      [51, 202],
+    ]);
 
     expect(rows()).toHaveLength(251);
     expect(rows()[250].querySelector(".activity-summary")?.textContent).toBe("記録151");
@@ -165,5 +178,37 @@ describe("ActivityDialog", () => {
     // 200 件ずつに分けて読んでいる (バックエンドの上限)。
     for (const [limit] of activityApi.listActivity.mock.calls) expect(limit).toBeLessThanOrEqual(200);
     // 250 行の描画を何度か待つので、全テストの並列実行中でも落ちないよう長めに待つ。
+  }, 30_000);
+
+  test("読み直しの途中に「さらに表示」で足したページは、読み直しが終わっても消えない", async () => {
+    all = Array.from({ length: 400 }, (_, i) => summary(400 - i));
+    serve();
+    await mount();
+    expect(rows()).toHaveLength(50);
+
+    // 次の読み直し (先頭から) を止めておく。
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const base = activityApi.listActivity.getMockImplementation()!;
+    activityApi.listActivity.mockImplementation(async (limit?: number, beforeId?: number) => {
+      if (beforeId === undefined) await gate;
+      return base(limit, beforeId);
+    });
+    const undoRec = summary(401, { kind: "undo", summary: "取り消し: 記録400", undoState: "unavailable", undoOf: 400 });
+    activityApi.undoActivity.mockImplementation(async () => {
+      all = [undoRec, summary(400, { undoState: "undone" }), ...all.slice(1)];
+      return { status: "undone", activity: undoRec, reverted: 1, skipped: 0 };
+    });
+    await click(rowOf("記録400").querySelector(".activity-undo button")!);
+    await settle(400); // 読み直しが始まり、gate で止まる。
+    await click(moreButton()!);
+    await settle();
+    expect(rows()).toHaveLength(101);
+
+    release();
+    await settle();
+    expect(rows()).toHaveLength(101);
+    expect(rows()[100].querySelector(".activity-summary")?.textContent).toBe("記録301");
+    expect(moreButton()).toBeDefined();
   }, 30_000);
 });
