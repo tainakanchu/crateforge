@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 /// 覚えておく一覧の数 (DB ごと。1 件あたり最大でも「曲数 × 8 バイト」)。
 const MAX_ENTRIES: usize = 12;
 /// エントリの寿命。
-const TTL: Duration = Duration::from_secs(60);
+pub(crate) const TTL: Duration = Duration::from_secs(60);
 /// 一覧に関係するコミットの直後、計算結果を「確定前」として扱う時間。
 const SETTLE: Duration = Duration::from_millis(250);
 
@@ -128,6 +128,25 @@ impl Scope {
                 // data_version が変わったのがこのプロセスの (一覧に関係しない) コミットのせいなら使える。
                 // 確定前のエントリは、古い内容かもしれないので data_version が同じあいだだけ。
                 || (!stamp.unsettled && stamp.commits != self.commits))
+    }
+
+    /// [`Self::unchanged_since`] が真なら、今の時点の値に付け替えたものを返す (偽なら None)。
+    /// data_version がこのプロセスの (一覧に関係しない) コミットのせいで変わっていた場合、付け替えて
+    /// おけば、次からは「そのあとの data_version の変化」だけで別プロセスの書き込みに気づける。
+    /// 確定前の値は data_version が同じあいだしか使えないので、そのまま返す。
+    pub(crate) fn revalidate(&self, stamp: &Stamp, data_version: Option<i64>) -> Option<Stamp> {
+        if !self.unchanged_since(stamp, data_version) {
+            return None;
+        }
+        if stamp.unsettled {
+            return Some(*stamp);
+        }
+        Some(Stamp {
+            relevant: self.relevant,
+            commits: self.commits,
+            data_version,
+            unsettled: false,
+        })
     }
 
     /// 計算の前後で書き込みが入っていなければ、覚えるときの値を返す (入っていたら None)。
@@ -321,7 +340,7 @@ impl Handle {
     }
 
     /// 一覧以外のプロセス内キャッシュ (DJ アシストの照合用索引など) 用: 計算を始める前の値。
-    /// 計算のあとに [`Self::settled`] へ渡し、使う前に [`Self::unchanged_since`] で確かめる。
+    /// 計算のあとに [`Self::settled`] へ渡し、使う前に [`Self::revalidate`] で確かめる。
     /// 判定は一覧の ID 列と同じ (一覧に関係するテーブルへのコミット・別プロセスの書き込みで無効)。
     pub(crate) fn stamp(&self) -> Stamp {
         let version = self.data_version();
@@ -334,10 +353,11 @@ impl Handle {
         lock(&self.shared.scope).settled(before, version)
     }
 
-    /// [`Self::settled`] で得た値の時点から、ライブラリが書き換わっていないか。
-    pub(crate) fn unchanged_since(&self, stamp: &Stamp) -> bool {
+    /// [`Self::settled`] で得た値の時点から、ライブラリが書き換わっていなければ、今の時点に
+    /// 付け替えた値 ([`Scope::revalidate`])。書き換わっていたら None。
+    pub(crate) fn revalidate(&self, stamp: &Stamp) -> Option<Stamp> {
         let version = self.data_version();
-        lock(&self.shared.scope).unchanged_since(stamp, version)
+        lock(&self.shared.scope).revalidate(stamp, version)
     }
 
     /// `key` の一覧の ID 列。使ってよいエントリがあればそれを、無ければ `compute` して覚える。
