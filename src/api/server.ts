@@ -12,6 +12,8 @@ export interface ApiServerStatus {
   lanEnabled: boolean;
   token: string | null;
   lanUrls: string[];
+  /** サーバーとして起動中 (`crateforge --server`、トレイ常駐)。API サーバーは設定に関係なく常に動く。 */
+  serverMode: boolean;
 }
 
 /// API サーバーの現在の状態を取得。
@@ -36,6 +38,16 @@ export async function setApiLanEnabled(enabled: boolean): Promise<ApiServerStatu
 /// アクセストークンを再生成する。既存の URL のトークンは無効になる。
 export async function regenerateApiToken(): Promise<ApiServerStatus> {
   return invoke("regenerate_api_token");
+}
+
+/// ログイン時にサーバーとして起動する (`crateforge --server`) よう登録されているか。
+export async function getAutostart(): Promise<boolean> {
+  return invoke("get_autostart");
+}
+
+/// ログイン時の自動起動を登録 / 解除し、反映後の状態を返す。
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  return invoke("set_autostart", { enabled });
 }
 
 /// QR コードを SVG 文字列として生成する。

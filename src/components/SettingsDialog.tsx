@@ -152,6 +152,8 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
   // API サーバー
   const [apiStatus, setApiStatus] = useState<ApiServerStatus | null>(null);
+  // ログイン時にサーバーとして起動 (#88)。null = 読み込み中 / 取得失敗。
+  const [autostart, setAutostartState] = useState<boolean | null>(null);
   // ポート入力の一時 state（フォーカス中の未確定値）
   const [portInput, setPortInput] = useState<string>("8787");
   // LAN 公開 URL コピー済みフラグ（URL → タイムアウト ID）
@@ -224,6 +226,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       setApiStatus(s);
       setPortInput(String(s.configuredPort));
     }).catch(() => {});
+    serverApi.getAutostart().then(setAutostartState).catch(() => setAutostartState(null));
     // フォント設定の初期読み込み（重い OS フォント列挙 listSystemFonts は
     // 「表示(fonts)」セクションを開いた時に遅延ロードする＝設定を開くだけでは走らせない）。
     fontsApi.getUiFont().then((f) => setUiFont(f ?? "")).catch(() => setUiFont(""));
@@ -436,6 +439,17 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       }).catch(() => {});
     }
   }, [apiStatus, portInput, pushToast]);
+
+  // ログイン時の自動起動トグル。
+  const handleToggleAutostart = useCallback(async () => {
+    if (autostart === null) return;
+    try {
+      setAutostartState(await serverApi.setAutostart(!autostart));
+    } catch (err) {
+      pushToast("error", `自動起動の設定に失敗しました: ${err}`);
+      serverApi.getAutostart().then(setAutostartState).catch(() => setAutostartState(null));
+    }
+  }, [autostart, pushToast]);
 
   // ポート番号の変更を適用（enabled=true のときのみ即時反映）。
   const handleApplyPort = useCallback(async () => {
@@ -1454,11 +1468,27 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
                 <Row
                   title="API サーバーを有効化"
-                  info="有効にすると 127.0.0.1 の下のポートで REST API を公開します。"
+                  info={
+                    apiStatus?.serverMode
+                      ? "サーバーとして起動中（crateforge --server）は常に有効です。"
+                      : "有効にすると 127.0.0.1 の下のポートで REST API を公開します。"
+                  }
                 >
                   <Toggle
                     on={apiStatus?.enabled ?? false}
                     onClick={handleToggleApiServer}
+                    disabled={apiStatus?.serverMode ?? false}
+                  />
+                </Row>
+
+                <Row
+                  title="ログイン時にサーバーとして起動する"
+                  info="ウィンドウは開かずトレイに常駐します（crateforge --server）。API サーバーは上の設定に関係なく起動します。ウィンドウはトレイかアプリをもう一度開くと出ます。"
+                >
+                  <Toggle
+                    on={autostart ?? false}
+                    onClick={handleToggleAutostart}
+                    disabled={autostart === null}
                   />
                 </Row>
 
