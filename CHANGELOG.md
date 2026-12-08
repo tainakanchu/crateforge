@@ -13,11 +13,13 @@ Each release is documented in both Japanese and English.
 ### 日本語
 
 #### デスクトップ
+- **コマンドパレット（`Ctrl+K` / macOS は `Cmd+K`）**: 機能を名前で検索して実行できる。入力欄にフォーカスがあっても開き、もう一度押すと閉じる（ほかのダイアログが開いている間は開かない）。日本語のラベルと英語名で fuzzy に絞り込み（例 `sim` → 似た曲を探す）、`↑` `↓` / `Enter` / マウスで実行する。ショートカットのある機能は横にキーを表示する（ショートカット一覧と同じ表記）。曲の選択が要るコマンドは選択が無いと灰色になり実行しない。「プレイリストに追加…」「プレイリストを開く…」「レーティング…」はパレット内で次の候補へ進む（空欄で `Backspace` / `Esc` で戻る）。「ライブラリから削除…」は確認ダイアログを開くだけで即座には消さない。ショートカット一覧に `Ctrl/Cmd+K` を追加し、一覧のキー表記をコマンドの定義から作るようにした（キーの処理もパレットと同じコマンドを呼ぶ）。 (#130)
 - **再生中の画面の負荷を減らした**: 再生位置は 250ms ごとに更新されるが、そのたびに画面全体（サイドバー・ツールバー・一覧・右ペイン・プレイヤーバー）が描き直され、設定全体を localStorage に書き直していた。再生位置を読むのはシークバー（経過時間・波形・残り時間）だけにし、各画面はストアの必要な値だけを購読するようにした。設定は永続化する値が変わったときだけ書き込む。サイドバーのセット履歴の件数は描画のたびに localStorage を読まず、保存・削除のときだけ読み直す。アルバム・アーティスト単位の Crate 追加は 1 回の更新で行う。見た目と操作は変わらない。 (#293)
 
 ### English
 
 #### Desktop
+- **Command palette (`Ctrl+K`, `Cmd+K` on macOS)**: search for a feature by name and run it. It opens even while a text field has focus and closes when pressed again (it does not open while another dialog is open). It filters fuzzily by the Japanese label and the English name (e.g. `sim` → Find Similar) and runs with `↑` `↓` / `Enter` / the mouse. Features with a shortcut show their keys next to the name (the same notation as the shortcut list). Commands that need selected tracks are greyed out and do nothing when nothing is selected. "Add to playlist…", "Open playlist…" and "Rating…" continue with a second list inside the palette (`Backspace` on an empty field or `Esc` goes back). "Delete from library…" only opens the confirmation dialog. The shortcut list gains `Ctrl/Cmd+K` and now builds its key labels from the command definitions (the key handlers call the same commands as the palette). (#130)
 - **Less work while playing**: the playback position updates every 250 ms, and each update re-rendered the whole window (sidebar, toolbar, list, right rail, player bar) and rewrote all settings to localStorage. Only the seek bar (elapsed time, waveform, remaining time) now reads the position, and each view subscribes to just the store values it uses. Settings are written only when a persisted value changes. The sidebar's set-history count is no longer read from localStorage on every render; it is re-read only on save/delete. Adding an album or artist to the Crate is one store update. No visible or behavioural change. (#293)
 
 ## [v0.24.0] - 2026-12-07

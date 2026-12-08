@@ -15,6 +15,9 @@ import { DeletePlaylistDialog } from "./DeletePlaylistDialog";
 import { MenuButton, MenuPopup } from "./Menu";
 import type { MenuEntry } from "./Menu";
 import { command, commandShortcut } from "../commands/registry";
+import type { CommandId } from "../commands/registry";
+import { registerCommandHandler } from "../commands/handlers";
+import { goView as navigateToView, openPlaylist } from "../lib/navigation";
 import { getTrackIdsData, hasTrackIdsData } from "../lib/trackDrag";
 import appIcon from "../assets/app-icon.png";
 import type { Playlist, ViewMode } from "../types";
@@ -158,14 +161,19 @@ interface NavItem {
   label: string;
 }
 
-const NAV: NavItem[] = [
-  // 表記は Toolbar の VIEW_TITLE と揃える (D8)。Inbox は機能名なので英語のまま。
-  { mode: "library", icon: "music", label: "すべての曲" },
-  { mode: "inbox", icon: "inbox", label: "Inbox" },
-  { mode: "history", icon: "history", label: "セット履歴" },
-  { mode: "artists", icon: "mic", label: "アーティスト" },
-  { mode: "recent", icon: "clock", label: "最近再生した曲" },
+// 表記・アイコンは commands/registry から引く (コマンドパレットの「移動」と同じ定義。
+// Toolbar の VIEW_TITLE とも揃える: D8)。Inbox は機能名なので英語のまま。
+const NAV_COMMANDS: [Exclude<ViewMode, "playlist">, CommandId][] = [
+  ["library", "goLibrary"],
+  ["inbox", "goInbox"],
+  ["history", "goHistory"],
+  ["artists", "goArtists"],
+  ["recent", "goRecent"],
 ];
+const NAV: NavItem[] = NAV_COMMANDS.map(([mode, id]) => {
+  const c = command(id);
+  return { mode, icon: c.icon, label: c.label };
+});
 
 /// アプリに戻ったときにスマートプレイリストの件数を数え直す最短間隔 (バックエンドの一覧キャッシュの寿命と同じ)。
 const SMART_COUNT_REFOCUS_MS = 60_000;
@@ -268,23 +276,15 @@ export function Sidebar({
   const [blankMenu, setBlankMenu] = useState<{ x: number; y: number } | null>(null);
 
   const goView = useCallback(
-    (mode: Exclude<ViewMode, "playlist">) => {
-      // ナビ切替時は Triage を閉じる（Inbox 再クリックでリストに戻る）
-      exitTriage();
-      setViewMode(mode);
-      setSelectedPlaylistId(null);
-      setSearchQuery("");
-    },
+    (mode: Exclude<ViewMode, "playlist">) =>
+      navigateToView({ exitTriage, setViewMode, setSelectedPlaylistId, setSearchQuery }, mode),
     [setViewMode, setSelectedPlaylistId, setSearchQuery, exitTriage],
   );
 
   const handlePlaylistClick = useCallback(
     (pl: Playlist) => {
       if (pl.isFolder) return;
-      exitTriage();
-      setViewMode("playlist");
-      setSelectedPlaylistId(pl.playlistId);
-      setSearchQuery("");
+      openPlaylist({ exitTriage, setViewMode, setSelectedPlaylistId, setSearchQuery }, pl.playlistId);
     },
     [setViewMode, setSelectedPlaylistId, setSearchQuery, exitTriage],
   );
@@ -294,6 +294,15 @@ export function Sidebar({
     setCreating({ isFolder });
     setCreatingName("");
   }, []);
+
+  // コマンドパレットの「新規プレイリスト / 新規フォルダ」から同じインライン入力を開く。
+  useEffect(() => {
+    const offs = [
+      registerCommandHandler("newPlaylist", () => startCreate(false)),
+      registerCommandHandler("newFolder", () => startCreate(true)),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [startCreate]);
 
   const commitCreate = useCallback(async () => {
     if (!creating) return;
