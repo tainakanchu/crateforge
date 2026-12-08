@@ -24,7 +24,8 @@ pub fn ensure_server_id(db: &Database) -> Result<String, rusqlite::Error> {
     db.get_or_create_state(KEY_SERVER_ID, &generated)
 }
 
-/// serverId をデータディレクトリごとに覚えておく（一度決まった serverId は変わらない）。
+/// serverId をデータディレクトリごとに覚えておく（一度決まった serverId は変わらない。ただし
+/// バックアップから DB を復元すると変わりうるので、復元時に [`forget_cached_server_id`] で捨てる）。
 /// 認証に失敗した LAN リクエストの応答に載せるため、そのたびに DB を開かない。
 static SERVER_ID_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
@@ -40,6 +41,15 @@ pub fn cached_server_id(app_data_dir: &std::path::Path) -> Option<String> {
     let id = ensure_server_id(&db).ok()?;
     cache.lock().ok()?.insert(app_data_dir.to_path_buf(), id.clone());
     Some(id)
+}
+
+/// [`cached_server_id`] の覚えた値を捨てる（DB を差し替えたとき。次の呼び出しで DB から読み直す）。
+pub fn forget_cached_server_id(app_data_dir: &std::path::Path) {
+    if let Some(cache) = SERVER_ID_CACHE.get() {
+        if let Ok(mut map) = cache.lock() {
+            map.remove(app_data_dir);
+        }
+    }
 }
 
 /// 未設定時に使う既定名 (OS のホスト名。複数台の区別に使う)。
