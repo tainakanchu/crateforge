@@ -59,7 +59,19 @@ let gates: Record<string, Promise<void>>;
 const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
   const u = new URL(url);
   const g = gates[u.origin];
-  if (g) await g;
+  if (g) {
+    // 止めている間も中断（タイムアウト）には従う（本物の fetch と同じ）。
+    const signal = init?.signal ?? null;
+    await Promise.race([
+      g,
+      new Promise<never>((_, reject) => {
+        if (!signal) return;
+        const abort = () => reject(new DOMException("Aborted", "AbortError"));
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort);
+      }),
+    ]);
+  }
   const srv = net[u.origin];
   if (!srv) throw new TypeError("Network request failed");
   const sent = (init?.headers as Record<string, string> | undefined)?.["X-API-Token"] ?? null;
@@ -1186,16 +1198,54 @@ describe("代替 URL でつないだ後も登録 URL を残す", () => {
     expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
   });
 
-  it("mDNS で見つかった代替 URL を近くのサーバーから選んでペアリングし直しても、登録 URL を残す", async () => {
+  it("mDNS で見つかった代替 URL を選んでペアリングし直しても、登録 URL がまだ答えるなら残す", async () => {
     seedTwoServers({ active: PORTABLE });
     net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
     await useConnection.getState().hydrate();
+    net[HOME_URL] = { serverId: HOME, token: "new-tok" };
     net[ALT] = { serverId: HOME, token: "new-tok" };
     useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
     await expect(useConnection.getState().addServer(ALT, "new-tok")).resolves.toEqual({ ok: true });
     expect(useConnection.getState().baseUrl).toBe(ALT);
     expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
     expect(kv.get(serverTokenKey(HOME))).toBe("new-tok");
+  });
+
+  it("登録 URL が答えなくなっていたら（DHCP で IP が変わった等）、選んだ mDNS の URL で登録を直す", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[ALT] = { serverId: HOME, token: "new-tok" }; // HOME_URL は不達
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    await expect(useConnection.getState().addServer(ALT, "new-tok")).resolves.toEqual({ ok: true });
+    expect(useConnection.getState().servers[HOME].baseUrl).toBe(ALT);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(ALT);
+  });
+
+  it("登録 URL が応答しないまま（ブラックホール）なら、確認の時間切れで connect した URL に直す", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    gate(HOME_URL); // 答えない（約 2 秒の確認で打ち切る）
+    const started = Date.now();
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000); // 疎通確認の 6 秒は待たない
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(ALT);
+  });
+
+  it("代替 URL への connect が失敗した後の再試行で、登録 URL が答えなければ直す", async () => {
+    await onAltSession();
+    useConnection.getState().reportDiscovered([]);
+    const down = net[ALT];
+    delete net[ALT];
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(false);
+    net[ALT] = down;
+    delete net[HOME_URL];
+    await expect(useConnection.getState().connect(ALT, "home-tok")).resolves.toBe(true);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(ALT);
   });
 
   it("利用者が別の URL を入力してつないだら、その URL で登録を更新する", async () => {
@@ -1243,6 +1293,52 @@ describe("probeServer は最初に確かめられた応答で決める", () => {
     useConnection.setState({ status: "error", errorKind: "network", client: null });
     await expect(useConnection.getState().recheck()).resolves.toBe(true);
     expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+  });
+
+  it("猶予切れで代替 URL に決めた後、登録 URL が外れたと分かったら登録を代替 URL に直す", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net["http://10.0.0.7:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL); // HOME_URL は net に無い（応答すれば不達）
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+    // 決めた時点ではまだ外れたと分からないので登録 URL のまま。
+    expect(useConnection.getState().servers[HOME].baseUrl).toBe(HOME_URL);
+    release();
+    await until(() => useConnection.getState().servers[HOME].baseUrl === "http://10.0.0.7:8787", "repair");
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe("http://10.0.0.7:8787");
+  });
+
+  it("裏で待っている間にそのサーバーを削除したら、直さない（書き戻さない）", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net["http://10.0.0.7:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL);
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+    await useConnection.getState().removeServer(HOME);
+    release();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(useConnection.getState().servers[HOME]).toBeUndefined();
+    expect(registry().servers.map((e) => e.id)).toEqual([PORTABLE]);
+  });
+
+  it("裏で待っている間に削除して同じサーバーを登録し直したら、古い確認の結果で書き換えない", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net["http://10.0.0.7:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL);
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+    await useConnection.getState().removeServer(HOME);
+    // 登録し直した（登録 URL は同じ）。
+    useConnection.setState((st) => ({ servers: { ...st.servers, [HOME]: entry(HOME, HOME_URL) } }));
+    release();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(useConnection.getState().servers[HOME].baseUrl).toBe(HOME_URL);
   });
 
   it("登録 URL が猶予内に答えれば登録 URL を優先する", async () => {
