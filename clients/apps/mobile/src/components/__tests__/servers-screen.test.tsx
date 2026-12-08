@@ -18,7 +18,7 @@ jest.mock("expo-crateforge-mdns", () => ({
   addServiceLostListener: () => ({ remove: () => {} }),
 }));
 
-import { type ServerEntry, type Track, useConnection, usePlayer } from "@crateforge/core";
+import { type ServerEntry, type Track, useConnection, useDownloads, usePlayer } from "@crateforge/core";
 import ServersScreen from "@/app/servers";
 import { useActionSheet } from "@/components/ActionSheet";
 import { resetDiscovery } from "@/lib/mdnsDiscovery";
@@ -216,6 +216,46 @@ it("近くの未登録サーバーだけを出し、押すと追加モードの�
     pathname: "/connect",
     params: { add: "1", url: "http://10.0.0.9:8787", pair: "1" },
   });
+});
+
+it("トークンの無い登録済みサーバーは「近くのサーバー」に登録済みとして出し、押すとペアリングし直す", async () => {
+  useConnection.setState({
+    servers: { ...useConnection.getState().servers, [B]: entry(B, "http://10.0.0.2:8787", { alias: "ノート", hasToken: false }) },
+  });
+  await render(<ServersScreen />);
+  await act(async () => {
+    useConnection.setState({
+      discovered: [
+        { baseUrl: "http://10.0.0.5:8787", serverId: A, serverName: "母艦", name: "Crateforge" },
+        { baseUrl: "http://10.0.0.2:8787", serverId: B, serverName: "持ち出し", name: "Crateforge" },
+      ],
+    });
+  });
+  expect(screen.queryByLabelText("母艦 をペアリングし直す")).toBeNull();
+  expect(screen.getByText("登録済み")).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText("持ち出し をペアリングし直す"));
+  expect(router.push).toHaveBeenCalledWith({
+    pathname: "/connect",
+    params: { add: "1", url: "http://10.0.0.2:8787", pair: "1" },
+  });
+});
+
+it("削除の確認に、そのサーバーのダウンロードの容量を出す", async () => {
+  const rm = stub("removeServer", jest.fn().mockResolvedValue(undefined));
+  const realServerBytes = useDownloads.getState().serverBytes;
+  const bytes = jest.fn(() => 3 * 1024 * 1024);
+  useDownloads.setState({ serverBytes: bytes });
+  await render(<ServersScreen />);
+  await act(async () => {
+    await fireEvent.press(screen.getByLabelText("ノート のメニュー"));
+  });
+  await act(async () => useActionSheet.getState().current?.actions.find((a) => a.label === "削除")?.onPress?.());
+  expect(bytes).toHaveBeenCalledWith(B);
+  const message = alertSpy.mock.calls.at(-1)?.[1] as string;
+  expect(message).toMatch(/^ノート\nダウンロード（.+）も削除されます$/);
+  await act(async () => pressAlertButton("削除"));
+  expect(rm).toHaveBeenCalledWith(B);
+  useDownloads.setState({ serverBytes: realServerBytes });
 });
 
 it("「追加」で今の接続を切らずに追加モードの接続画面へ", async () => {

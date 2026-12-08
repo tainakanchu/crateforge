@@ -7,6 +7,9 @@
 //   失敗しても今の接続は変わらない）。失敗は画面内だけで表示し、成功したら前の画面（一覧）へ戻る。
 // - 新しいサーバーに切り替わるとキューが消えるので、キューがあれば先に確認する。
 // - url=… で URL を入れた状態で開き、pair=1 ならそのアドレスでペアリングを始める（mDNS の候補から）。
+//
+// 近くのサーバーには登録済みのサーバーも出す（追加モードではペアリングし直しが要るものだけ）。トークンが
+// 失効したサーバーを選び直してペアリングできるように。承認後の接続は同じ serverId のエントリを更新する。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -41,7 +44,8 @@ import {
   describeApiError,
   discoveredBaseUrl,
   discoveredKey,
-  matchDiscovered,
+  pairingCandidates,
+  serverNeedsPairing,
   startPairingSession,
   toDiscoveredCandidate,
   useConnection,
@@ -128,12 +132,22 @@ export default function ConnectScreen() {
 
   // mDNS 探索: ペアリング中以外に走らせる。ネイティブが無ければ何もしない（結果は接続ストアにも渡る）。
   const found = useDiscovery(DISCOVERY_AVAILABLE && pairingPhase === "idle");
-  // 登録済みのサーバーは出さない（切替はサーバー一覧から。ペアリングし直さない）。
+  // 登録済みのサーバーも出す（ペアリングし直し用）。追加モードではペアリングし直しが要るものだけ。
+  const activeServerId = useConnection((s) => s.activeServerId);
   const discovered = useMemo(() => {
+    const list = servers ?? {};
     const candidates = found.map(toDiscoveredCandidate).filter((c) => c != null);
-    const unknown = new Set(matchDiscovered(servers ?? {}, candidates).unknown.map((c) => c.baseUrl));
-    return found.filter((svc) => unknown.has(discoveredBaseUrl(svc)));
-  }, [found, servers]);
+    const conn = { activeServerId, status, errorKind };
+    const pairable = pairingCandidates(
+      list,
+      candidates,
+      (id) => !addMode || (list[id] != null && serverNeedsPairing(list[id], conn)),
+    );
+    const registered = new Map(pairable.map((c) => [c.baseUrl, c.registeredId]));
+    return found
+      .filter((svc) => registered.has(discoveredBaseUrl(svc)))
+      .map((svc) => ({ svc, registered: registered.get(discoveredBaseUrl(svc)) != null }));
+  }, [found, servers, addMode, activeServerId, status, errorKind]);
 
   /**
    * 追加モードで登録する（手入力 / QR / ペアリング承認後）。今の接続を保ったまま確認し、成功で前の画面へ。
@@ -409,7 +423,7 @@ export default function ConnectScreen() {
               {discovered.length === 0 ? (
                 <Text style={styles.discoverHint}>同じ Wi-Fi を検索中…</Text>
               ) : (
-                discovered.map((svc) => {
+                discovered.map(({ svc, registered }) => {
                   const key = discoveredKey(svc);
                   return (
                     <Pressable
@@ -428,6 +442,7 @@ export default function ConnectScreen() {
                         <Text style={styles.discoverItemName}>{svc.name}</Text>
                         <Text style={styles.discoverItemAddr}>{key}</Text>
                       </View>
+                      {registered ? <Text style={styles.discoverItemTag}>登録済み</Text> : null}
                       <Ionicons name="chevron-forward" size={18} color={PALETTE.textFaint} />
                     </Pressable>
                   );
@@ -661,6 +676,10 @@ const styles = StyleSheet.create({
     color: PALETTE.textDim,
     fontSize: 13,
     marginTop: 2,
+  },
+  discoverItemTag: {
+    color: PALETTE.textFaint,
+    fontSize: 12,
   },
   offlineLink: {
     flexDirection: "row",

@@ -3,6 +3,8 @@
 // - 切替は保存済みトークンで疎通確認してから（ペアリング不要）。失敗したら今のサーバーに留まる。
 // - 別サーバーへ切り替えると core が再生キューを消すので、キューがあれば確認する。
 // - 開いている間は mDNS を探し、結果は接続ストアへ渡る（reportDiscovered）。
+// - 近くのサーバーには、ペアリングし直しが要る登録済みサーバー（トークン無し・不一致）も出す。
+// - 削除するとそのサーバーのダウンロードも消える（core）。確認にその容量を出す。
 
 import { useMemo, useState } from "react";
 import {
@@ -22,11 +24,14 @@ import { useRouter } from "expo-router";
 import {
   type ApiErrorKind,
   type ServerEntry,
-  matchDiscovered,
+  pairingCandidates,
   selectIsOffline,
   serverLabel,
+  serverNeedsPairing,
   useConnection,
+  useDownloads,
 } from "@crateforge/core";
+import { formatBytes } from "@/features/offline/format";
 import Screen from "@/components/Screen";
 import BackButton from "@/components/BackButton";
 import { showActionSheet } from "@/components/ActionSheet";
@@ -65,16 +70,27 @@ export default function ServersScreen() {
   const checking = useConnection((s) => s.checking);
   const offline = useConnection(selectIsOffline);
   const discovered = useConnection((s) => s.discovered);
-  const [rowErrors, setRowErrors] = useState<Record<string, { short: string; detail: string }>>({});
+  const [rowErrors, setRowErrors] = useState<
+    Record<string, { short: string; detail: string; kind: ApiErrorKind | null }>
+  >({});
   const [renaming, setRenaming] = useState<ServerEntry | null>(null);
 
   // 開いている間は近くのサーバーを探す（結果は接続ストアの discovered に入る）。
   useDiscovery(DISCOVERY_AVAILABLE);
 
   const list = useMemo(() => sortServers(Object.values(servers)), [servers]);
-  const nearby = useMemo(() => matchDiscovered(servers, discovered).unknown, [servers, discovered]);
+  // 未登録のものと、ペアリングし直しが要る登録済みのもの（切替がトークン不一致で失敗したものも）。
+  const nearby = useMemo(() => {
+    const conn = { activeServerId, status, errorKind };
+    return pairingCandidates(
+      servers,
+      discovered,
+      (id) =>
+        rowErrors[id]?.kind === "unauthorized" || (servers[id] != null && serverNeedsPairing(servers[id], conn)),
+    );
+  }, [servers, discovered, rowErrors, activeServerId, status, errorKind]);
 
-  function setRowError(id: string, e: { short: string; detail: string } | null) {
+  function setRowError(id: string, e: { short: string; detail: string; kind: ApiErrorKind | null } | null) {
     setRowErrors((prev) => {
       const next = { ...prev };
       if (e) next[id] = e;
@@ -91,7 +107,7 @@ export default function ServersScreen() {
     setRowError(entry.id, null);
     const res = await useConnection.getState().switchServer(entry.id);
     if (!res.ok) {
-      setRowError(entry.id, { short: shortSwitchError(res.errorKind), detail: res.error });
+      setRowError(entry.id, { short: shortSwitchError(res.errorKind), detail: res.error, kind: res.errorKind });
       return;
     }
     // 接続先が無くてここへ来た（Gate から）なら、繋がったらライブラリへ。
@@ -101,9 +117,13 @@ export default function ServersScreen() {
   function confirmRemove(entry: ServerEntry) {
     const label = serverLabel(entry);
     const isActive = entry.id === activeServerId;
+    const bytes = useDownloads.getState().serverBytes(entry.id);
+    const lines = [label];
+    if (isActive) lines.push("接続中のサーバーです");
+    if (bytes > 0) lines.push(`ダウンロード（${formatBytes(bytes)}）も削除されます`);
     Alert.alert(
       "サーバーを削除しますか？",
-      isActive ? `${label}\n接続中のサーバーです` : label,
+      lines.join("\n"),
       [
         { text: "キャンセル", style: "cancel" },
         {
@@ -219,6 +239,7 @@ export default function ServersScreen() {
             ) : (
               nearby.map((c) => {
                 const name = c.serverName ?? c.name ?? hostOf(c.baseUrl);
+                const registered = c.registeredId != null;
                 return (
                   <Pressable
                     key={`${c.serverId ?? ""}|${c.baseUrl}`}
@@ -226,7 +247,7 @@ export default function ServersScreen() {
                       router.push({ pathname: "/connect", params: { add: "1", url: c.baseUrl, pair: "1" } })
                     }
                     accessibilityRole="button"
-                    accessibilityLabel={`${name} を追加`}
+                    accessibilityLabel={registered ? `${name} をペアリングし直す` : `${name} を追加`}
                     accessibilityHint="デスクトップで承認すると登録されます"
                     style={({ pressed }) => [styles.serverMain, pressed && styles.pressed]}
                   >
@@ -239,7 +260,12 @@ export default function ServersScreen() {
                         {hostOf(c.baseUrl)}
                       </Text>
                     </View>
-                    <Ionicons name="add-circle-outline" size={20} color={PALETTE.accent} />
+                    {registered ? <Text style={styles.nearbyTag}>登録済み</Text> : null}
+                    <Ionicons
+                      name={registered ? "refresh-circle-outline" : "add-circle-outline"}
+                      size={20}
+                      color={PALETTE.accent}
+                    />
                   </Pressable>
                 );
               })
@@ -310,6 +336,10 @@ function RenameBody({ entry, onClose }: { entry: ServerEntry; onClose: () => voi
 }
 
 const styles = StyleSheet.create({
+  nearbyTag: {
+    color: PALETTE.textFaint,
+    fontSize: 12,
+  },
   content: {
     padding: 16,
     gap: 16,

@@ -3,6 +3,7 @@
 // mDNS で見つかった未登録サーバーの追加（接続画面の追加モードへ）。D-pad で操作する。
 // - 各行は [サーバー（決定で切替）] [名前] [削除] の 3 つのフォーカス先。削除は確認つき。
 // - 別サーバーへ切り替えると core が再生キューを消すので、キューがあれば確認する。
+// - 近くのサーバーには、ペアリングし直しが要る登録済みサーバー（トークン無し・不一致）も出す。
 
 import { useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -12,9 +13,10 @@ import { useRouter } from "expo-router";
 import {
   type ApiErrorKind,
   type ServerEntry,
-  matchDiscovered,
+  pairingCandidates,
   selectIsOffline,
   serverLabel,
+  serverNeedsPairing,
   useConnection,
 } from "@crateforge/core";
 import { PALETTE, TV_FONT, FOCUS_RING } from "@/theme/palette";
@@ -49,13 +51,22 @@ export default function ServersScreen() {
   const offline = useConnection(selectIsOffline);
   const discovered = useConnection((s) => s.discovered);
   const [focused, setFocused] = useState<string | null>(null);
-  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [rowErrors, setRowErrors] = useState<Record<string, { text: string; kind: ApiErrorKind | null }>>({});
   const [renaming, setRenaming] = useState<ServerEntry | null>(null);
 
   useDiscovery(DISCOVERY_AVAILABLE);
 
   const list = useMemo(() => sortServers(Object.values(servers)), [servers]);
-  const nearby = useMemo(() => matchDiscovered(servers, discovered).unknown, [servers, discovered]);
+  // 未登録のものと、ペアリングし直しが要る登録済みのもの（切替がトークン不一致で失敗したものも）。
+  const nearby = useMemo(() => {
+    const conn = { activeServerId, status, errorKind };
+    return pairingCandidates(
+      servers,
+      discovered,
+      (id) =>
+        rowErrors[id]?.kind === "unauthorized" || (servers[id] != null && serverNeedsPairing(servers[id], conn)),
+    );
+  }, [servers, discovered, rowErrors, activeServerId, status, errorKind]);
 
   const focusProps = (key: string) => ({
     onFocus: () => setFocused(key),
@@ -69,7 +80,7 @@ export default function ServersScreen() {
     setRowErrors(({ [entry.id]: _drop, ...rest }) => rest);
     const res = await useConnection.getState().switchServer(entry.id);
     if (!res.ok) {
-      setRowErrors((prev) => ({ ...prev, [entry.id]: shortSwitchError(res.errorKind) }));
+      setRowErrors((prev) => ({ ...prev, [entry.id]: { text: shortSwitchError(res.errorKind), kind: res.errorKind } }));
       return;
     }
     // 接続先が無くてここへ来た（Gate から）なら、繋がったらホームへ。
@@ -96,7 +107,7 @@ export default function ServersScreen() {
   function rowState(entry: ServerEntry): { text: string; color: string } | null {
     if (switchingTo === entry.id) return { text: "切替中…", color: PALETTE.textSub };
     const err = rowErrors[entry.id];
-    if (err) return { text: err, color: PALETTE.error };
+    if (err) return { text: err.text, color: PALETTE.error };
     if (entry.id !== activeServerId) return null;
     if (status === "connecting") return { text: "確認中", color: PALETTE.textSub };
     if (status === "connected") return { text: "接続中", color: PALETTE.teal };
@@ -192,6 +203,7 @@ export default function ServersScreen() {
               nearby.map((c) => {
                 const key = `near:${c.serverId ?? ""}|${c.baseUrl}`;
                 const name = c.serverName ?? c.name ?? hostOf(c.baseUrl);
+                const registered = c.registeredId != null;
                 return (
                   <Pressable
                     key={key}
@@ -203,15 +215,15 @@ export default function ServersScreen() {
                         params: { add: "1", address: hostOf(c.baseUrl), pair: "1" },
                       })
                     }
-                    accessibilityLabel={`${name} を追加`}
+                    accessibilityLabel={registered ? `${name} をペアリングし直す` : `${name} を追加`}
                   >
-                    <Text style={styles.rowMark}>＋</Text>
+                    <Text style={styles.rowMark}>{registered ? "↻" : "＋"}</Text>
                     <View style={styles.rowBody}>
                       <Text style={styles.rowName} numberOfLines={1}>
                         {name}
                       </Text>
                       <Text style={styles.rowAddr} numberOfLines={1}>
-                        {hostOf(c.baseUrl)}
+                        {registered ? `${hostOf(c.baseUrl)} ・ 登録済み` : hostOf(c.baseUrl)}
                       </Text>
                     </View>
                   </Pressable>

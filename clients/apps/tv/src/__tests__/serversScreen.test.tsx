@@ -178,6 +178,40 @@ test("mDNS の結果を接続ストアへ渡し、未登録の候補だけを出
   });
 });
 
+test("トークン不一致の登録済みサーバーは「近くのサーバー」に出し、押すとペアリングし直す", async () => {
+  useConnection.setState({ status: "error", errorKind: "unauthorized" });
+  await render(<ServersScreen />);
+  await act(async () => {
+    mockFound.forEach((l) => l({ name: "Crateforge", host: "10.0.0.7", port: 8787, serverId: A, serverName: "母艦" }));
+    mockFound.forEach((l) => l({ name: "Crateforge", host: "10.0.0.2", port: 8787, serverId: B, serverName: "持ち出し" }));
+  });
+  // トークンが使える B は出さない。
+  expect(screen.queryByLabelText("持ち出し をペアリングし直す")).toBeNull();
+  expect(screen.getByText("10.0.0.7:8787 ・ 登録済み")).toBeTruthy();
+  await act(async () => {
+    await fireEvent.press(screen.getByLabelText("母艦 をペアリングし直す"));
+  });
+  expect(router.push).toHaveBeenCalledWith({
+    pathname: "/connect",
+    params: { add: "1", address: "10.0.0.7:8787", pair: "1" },
+  });
+});
+
+test("切替がトークン不一致で失敗したサーバーも「近くのサーバー」に出す", async () => {
+  useConnection.setState({
+    switchServer: jest.fn(async () => ({ ok: false as const, error: "x", errorKind: "unauthorized" as const })),
+  });
+  await render(<ServersScreen />);
+  await act(async () => {
+    mockFound.forEach((l) => l({ name: "Crateforge", host: "10.0.0.2", port: 8787, serverId: B, serverName: "持ち出し" }));
+  });
+  expect(screen.queryByLabelText("持ち出し をペアリングし直す")).toBeNull();
+  await act(async () => {
+    await fireEvent.press(screen.getByLabelText("持ち出し"));
+  });
+  expect(screen.getByLabelText("持ち出し をペアリングし直す")).toBeTruthy();
+});
+
 test("「追加」で追加モードの接続画面へ", async () => {
   await render(<ServersScreen />);
   await act(async () => {

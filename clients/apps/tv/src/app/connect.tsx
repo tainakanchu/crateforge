@@ -9,6 +9,9 @@
 // 承認後は core の addServer で、今の接続を保ったまま確認して登録・切替する（失敗しても今の接続は
 // そのまま）。成功したら前の画面へ。新しいサーバーに切り替わるとキューが消えるので、キューがあれば先に確認する。
 // address=… でアドレスを入れた状態で開き、pair=1 ならそのままペアリングを始める。
+//
+// 近くのサーバーには登録済みのサーバーも出す（追加モードではペアリングし直しが要るものだけ）。トークンが
+// 失効したサーバーを選び直してペアリングできるように。承認後の接続は同じ serverId のエントリを更新する。
 
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
@@ -33,7 +36,8 @@ import {
   describeApiError,
   discoveredBaseUrl,
   discoveredKey,
-  matchDiscovered,
+  pairingCandidates,
+  serverNeedsPairing,
   startPairingSession,
   toDiscoveredCandidate,
   useConnection,
@@ -87,12 +91,23 @@ export default function ConnectScreen() {
   // mDNS 探索: フォームが出ている間（polling 以外）だけ走らせる（結果は接続ストアにも渡る）。
   // ネイティブが無ければ何もしない。
   const found = useDiscovery(DISCOVERY_AVAILABLE && phase !== "polling");
-  // 登録済みのサーバーは出さない（切替はサーバー一覧から。ペアリングし直さない）。
+  // 登録済みのサーバーも出す（ペアリングし直し用）。追加モードではペアリングし直しが要るものだけ。
+  const activeServerId = useConnection((s) => s.activeServerId);
+  const status = useConnection((s) => s.status);
+  const errorKind = useConnection((s) => s.errorKind);
   const discovered = useMemo(() => {
     const candidates = found.map(toDiscoveredCandidate).filter((c) => c != null);
-    const unknown = new Set(matchDiscovered(servers, candidates).unknown.map((c) => c.baseUrl));
-    return found.filter((svc) => unknown.has(discoveredBaseUrl(svc)));
-  }, [found, servers]);
+    const conn = { activeServerId, status, errorKind };
+    const pairable = pairingCandidates(
+      servers,
+      candidates,
+      (id) => !addMode || (servers[id] != null && serverNeedsPairing(servers[id], conn)),
+    );
+    const registered = new Map(pairable.map((c) => [c.baseUrl, c.registeredId]));
+    return found
+      .filter((svc) => registered.has(discoveredBaseUrl(svc)))
+      .map((svc) => ({ svc, registered: registered.get(discoveredBaseUrl(svc)) != null }));
+  }, [found, servers, addMode, activeServerId, status, errorKind]);
 
   // pairStart → コード表示 → 承認確認のポーリング（core の pairingSession）。
   const startPairing = useCallback(
@@ -230,7 +245,7 @@ export default function ConnectScreen() {
                 {discovered.length === 0 ? (
                   <Text style={styles.discoverHint}>同じ LAN を検索中…</Text>
                 ) : (
-                  discovered.map((svc) => {
+                  discovered.map(({ svc, registered }) => {
                     const key = discoveredKey(svc);
                     const focused = discoveredFocusKey === key;
                     return (
@@ -244,7 +259,9 @@ export default function ConnectScreen() {
                         }
                       >
                         <Text style={styles.discoverItemName}>{svc.name}</Text>
-                        <Text style={styles.discoverItemAddr}>{key}</Text>
+                        <Text style={styles.discoverItemAddr}>
+                          {registered ? `${key} ・ 登録済み` : key}
+                        </Text>
                       </Pressable>
                     );
                   })
