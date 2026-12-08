@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **操作履歴と元に戻す（第 1 段）**: 曲の編集・評価・ジャンルタグ / Tags・プレイリストの変更・スマート条件の変更を、デスクトップと API の両方で操作履歴に残し、取り消せるようにした。操作の直後に「元に戻す」トーストが 8 秒出て、サイドバー下部の「履歴」で履歴を開ける（変更内容の確認・「元に戻す」）。元に戻すのは現在の状態への逆の変更で、その後に同じ項目が変わっていたら何もせず衝突一覧を出す（「衝突しない分だけ戻す」も選べる）。アートワーク・フォルダ削除・5000 件超の操作は記録のみで戻せない。保持は最新 1000 件・90 日。曲の削除・ファイル移動・同期は今回は記録しない。API: `GET /api/activity` / `GET /api/activity/{id}` / `POST /api/activity/{id}/undo`（Undo はループバック専用、LAN からは `403`）。 (#126)
+
+### English
+
+#### Desktop
+- **Activity history and undo (phase 1)**: edits to tracks, ratings, genre tags / Tags, playlist changes and smart criteria changes are now recorded in an activity history, from both the desktop and the API, and can be undone. An "Undo" toast appears for 8 seconds after an operation, and "History" at the bottom of the sidebar opens the history (see what changed, and undo). Undo applies the inverse change to the current state; if the same item has changed since, nothing is written and the conflicts are shown (you can also "undo the non-conflicting items"). Artwork, folder deletion and operations on more than 5000 items are recorded only. The history keeps the latest 1000 entries or 90 days. Deleting tracks, moving files and sync are not recorded yet. API: `GET /api/activity` / `GET /api/activity/{id}` / `POST /api/activity/{id}/undo` (undo is loopback only: `403` from the LAN). (#126)
+
 ## [v0.24.0] - 2026-12-07
 
 ### 日本語
