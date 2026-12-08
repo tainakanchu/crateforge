@@ -821,6 +821,13 @@ describe("hydrate が利用者の操作に追い越されても connecting の�
   it("削除の書き込み中に hydrate の確認が終わっても、消したサーバーを書き戻さない", async () => {
     seedTwoServers();
     net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    // 応答し終えた数を数える（hydrate の確認が終わったことを待つため）。
+    let answered = 0;
+    global.fetch = (async (...a: Parameters<typeof fetchMock>) => {
+      const r = await fetchMock(...a);
+      answered++;
+      return r;
+    }) as unknown as typeof fetch;
     const releaseProbe = gate(HOME_URL);
     const p = useConnection.getState().hydrate();
     await until(() => useConnection.getState().status === "connecting", "connecting");
@@ -832,8 +839,13 @@ describe("hydrate が利用者の操作に追い越されても connecting の�
       kv.set(k, v);
     });
     const removing = useConnection.getState().removeServer(PORTABLE);
+    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.servers), "removal writing");
     releaseProbe();
-    await new Promise((r) => setTimeout(r, 20)); // hydrate の確認が終わる
+    await until(() => answered >= 1, "hydrate probe answered");
+    // マクロタスク 1 回でマイクロタスクを流し切る（hydrate は確認を終えて、登録の書き込み待ちまで進む）。
+    await new Promise((r) => setTimeout(r, 0));
+    // まだ削除の書き込み途中（競合の窓の中）。
+    expect(registry().servers.map((e) => e.id).sort()).toEqual([HOME, PORTABLE].sort());
     releaseWrite();
     await removing;
     await p;
@@ -857,6 +869,179 @@ describe("hydrate が利用者の操作に追い越されても connecting の�
     expect(st.activeServerId).toBeNull();
     expect(st.status).toBe("idle");
     expect(st.servers[HOME]).toBeUndefined();
+  });
+});
+
+describe("登録の書き換えは直列化する", () => {
+  /** そのキーへの SecureStore 書き込みを止める。戻り値で解く。 */
+  function holdWrites(key: string): () => void {
+    let release: () => void = () => undefined;
+    const hold = new Promise<void>((r) => (release = r));
+    setItem.mockImplementation(async (k: string, v: string) => {
+      if (k === key) await hold;
+      kv.set(k, v);
+    });
+    return release;
+  }
+
+  async function connectedHome() {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().status).toBe("connected");
+    // オフラインからの復帰扱いにして recheck に commit させる。
+    useConnection.setState({ status: "error", errorKind: "network", client: null });
+  }
+
+  it("recheck の commit の書き込み中に別サーバーを削除しても、消したサーバーを書き戻さない", async () => {
+    await connectedHome();
+    const release = holdWrites(SERVERS_STORE_KEYS.activeServerId);
+    const rechecking = useConnection.getState().recheck();
+    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.activeServerId), "commit writing");
+    const removing = useConnection.getState().removeServer(PORTABLE);
+    release();
+    await Promise.all([rechecking, removing]);
+    const st = useConnection.getState();
+    expect(st.servers[PORTABLE]).toBeUndefined();
+    expect(registry().servers.map((e) => e.id)).toEqual([HOME]);
+    expect(kv.has(serverTokenKey(PORTABLE))).toBe(false);
+    expect(st.activeServerId).toBe(HOME);
+  });
+
+  it("recheck の commit の書き込み中にアクティブを削除したら、削除が勝つ（登録にもアクティブにも残らない）", async () => {
+    await connectedHome();
+    const release = holdWrites(SERVERS_STORE_KEYS.activeServerId);
+    const rechecking = useConnection.getState().recheck();
+    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.activeServerId), "commit writing");
+    const removing = useConnection.getState().removeServer(HOME);
+    release();
+    await Promise.all([rechecking, removing]);
+    const st = useConnection.getState();
+    expect(st.servers[HOME]).toBeUndefined();
+    expect(st.activeServerId).toBeNull();
+    expect(registry().servers.map((e) => e.id)).toEqual([PORTABLE]);
+    expect(kv.has(SERVERS_STORE_KEYS.activeServerId)).toBe(false);
+    expect(kv.has(serverTokenKey(HOME))).toBe(false);
+  });
+
+  it("削除より前に始まった commit がロック待ちなら、削除の後に書き戻さない", async () => {
+    await connectedHome();
+    // 名前の変更の書き込みでロックを塞ぎ、その間に recheck の commit を待たせる。
+    const release = holdWrites(SERVERS_STORE_KEYS.servers);
+    const renaming = useConnection.getState().renameServer(PORTABLE, "持ち出し");
+    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.servers), "rename writing");
+    let answered = 0;
+    global.fetch = (async (...a: Parameters<typeof fetchMock>) => {
+      const r = await fetchMock(...a);
+      answered++;
+      return r;
+    }) as unknown as typeof fetch;
+    const rechecking = useConnection.getState().recheck();
+    await until(() => answered >= 1, "recheck probe answered");
+    await new Promise((r) => setTimeout(r, 0));
+    const removing = useConnection.getState().removeServer(HOME);
+    release();
+    await Promise.all([renaming, rechecking, removing]);
+    await expect(rechecking).resolves.toBe(false);
+    const st = useConnection.getState();
+    expect(st.servers[HOME]).toBeUndefined();
+    expect(st.activeServerId).toBeNull();
+    expect(st.servers[PORTABLE].alias).toBe("持ち出し");
+    expect(registry().servers.map((e) => e.id)).toEqual([PORTABLE]);
+    expect(kv.has(SERVERS_STORE_KEYS.activeServerId)).toBe(false);
+  });
+
+  it("ロック待ちの commit は、その間に一覧に残す切断をされたら接続し直さない", async () => {
+    await connectedHome();
+    const release = holdWrites(SERVERS_STORE_KEYS.servers);
+    const renaming = useConnection.getState().renameServer(PORTABLE, "持ち出し");
+    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.servers), "rename writing");
+    let answered = 0;
+    global.fetch = (async (...a: Parameters<typeof fetchMock>) => {
+      const r = await fetchMock(...a);
+      answered++;
+      return r;
+    }) as unknown as typeof fetch;
+    const rechecking = useConnection.getState().recheck();
+    await until(() => answered >= 1, "recheck probe answered");
+    await new Promise((r) => setTimeout(r, 0));
+    const disconnecting = useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    release();
+    await Promise.all([renaming, disconnecting]);
+    await expect(rechecking).resolves.toBe(false);
+    const st = useConnection.getState();
+    expect(st.activeServerId).toBeNull();
+    expect(st.status).toBe("idle");
+    expect(st.servers[HOME]).toBeTruthy();
+    expect(kv.has(SERVERS_STORE_KEYS.activeServerId)).toBe(false);
+  });
+
+  it("名前の変更と commit が重なっても、どちらの変更も残る", async () => {
+    await connectedHome();
+    const release = holdWrites(SERVERS_STORE_KEYS.activeServerId);
+    const rechecking = useConnection.getState().recheck();
+    await until(() => setItem.mock.calls.some((c) => c[0] === SERVERS_STORE_KEYS.activeServerId), "commit writing");
+    const renaming = useConnection.getState().renameServer(PORTABLE, "持ち出し");
+    release();
+    await Promise.all([rechecking, renaming]);
+    expect(useConnection.getState().servers[PORTABLE].alias).toBe("持ち出し");
+    expect(registry().servers.find((e) => e.id === PORTABLE)?.alias).toBe("持ち出し");
+    expect(useConnection.getState().status).toBe("connected");
+  });
+});
+
+describe("代替 URL でつないだ後も登録 URL を残す", () => {
+  const ALT = "http://10.0.0.7:8787";
+  /** 登録 URL が猶予より遅い（VPN 等）ので代替 URL でつないだ状態にする。 */
+  async function onAltSession() {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL);
+    try {
+      await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+    } finally {
+      release();
+    }
+    expect(useConnection.getState().baseUrl).toBe(ALT);
+    expect(useConnection.getState().servers[HOME].baseUrl).toBe(HOME_URL);
+  }
+
+  it("再認証（今つないでいる代替 URL に新しいトークンで connect）しても登録 URL を書き換えない", async () => {
+    await onAltSession();
+    // トークンが取り消された → 再認証画面は今の URL（代替 URL）を初期値に出す。
+    net[HOME_URL] = { serverId: HOME, token: "new-tok" };
+    net[ALT] = { serverId: HOME, token: "new-tok" };
+    useConnection.setState({ status: "error", errorKind: "unauthorized", client: null });
+    const savedUrl = useConnection.getState().baseUrl as string;
+    await expect(useConnection.getState().connect(savedUrl, "new-tok")).resolves.toBe(true);
+    const st = useConnection.getState();
+    expect(st.status).toBe("connected");
+    expect(st.baseUrl).toBe(ALT);
+    expect(st.servers[HOME].baseUrl).toBe(HOME_URL);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+    expect(kv.get(serverTokenKey(HOME))).toBe("new-tok");
+  });
+
+  it("一覧に残す切断（keepUrl）は、接続画面の初期値に登録 URL を残す", async () => {
+    await onAltSession();
+    await useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    const st = useConnection.getState();
+    expect(st.lastBaseUrl).toBe(HOME_URL);
+    expect(st.lastToken).toBe("home-tok");
+    // その初期値で connect しても登録 URL のまま。
+    await expect(useConnection.getState().connect(st.lastBaseUrl as string, "home-tok")).resolves.toBe(true);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+  });
+
+  it("利用者が別の URL を入力してつないだら、その URL で登録を更新する", async () => {
+    await onAltSession();
+    net["http://10.0.0.9:8787"] = { serverId: HOME, token: "home-tok" };
+    await expect(useConnection.getState().connect("http://10.0.0.9:8787", "home-tok")).resolves.toBe(true);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe("http://10.0.0.9:8787");
   });
 });
 
