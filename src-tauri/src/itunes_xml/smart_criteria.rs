@@ -896,6 +896,52 @@ mod tests {
         );
     }
 
+    /// #199: iTunes の rating (0-100) は小数点付きの星 (60 → "3.0") になり、iTunes と同じ
+    /// 「ちょうどその値」の境界で一致する (整数 "3" だと 3〜3.5 星の区間になってしまう)。
+    #[test]
+    fn rating_values_become_exact_star_literals() {
+        use crate::rating::{rating_matches_stars, StarCmp};
+        let decode = |logic: u8, v1: u64, v2: u64| {
+            let blob = slst(false, &[raw_rule(0x19, 0, logic, &int_data(v1, v2))]);
+            decode_smart_playlist(&blob, None).result.unwrap()
+        };
+        let eval = |c: &SmartCriteria, rating: i64| {
+            assert!(c.match_all && c.groups.is_empty());
+            c.rules.iter().all(|r| {
+                let cmp = match r.op {
+                    SmartOp::Is => StarCmp::Eq,
+                    SmartOp::Gt => StarCmp::Gt,
+                    SmartOp::Gte => StarCmp::Gte,
+                    SmartOp::Lt => StarCmp::Lt,
+                    SmartOp::Lte => StarCmp::Lte,
+                    op => panic!("unexpected {op:?}"),
+                };
+                rating_matches_stars(rating, cmp, &r.value).unwrap()
+            })
+        };
+        let gt = decode(0x10, 60, 60);
+        assert_eq!(gt.rules, vec![r("rating", SmartOp::Gt, "3.0")]);
+        let is = decode(0x01, 60, 60);
+        assert_eq!(is.rules, vec![r("rating", SmartOp::Is, "3.0")]);
+        let range = decode(0x00, 60, 100);
+        assert_eq!(
+            range.rules,
+            vec![
+                r("rating", SmartOp::Gte, "3.0"),
+                r("rating", SmartOp::Lte, "5.0")
+            ]
+        );
+        for rating in 0..=100 {
+            assert_eq!(eval(&gt, rating), rating > 60, "> 60 vs {rating}");
+            assert_eq!(eval(&is, rating), rating == 60, "is 60 vs {rating}");
+            assert_eq!(
+                eval(&range, rating),
+                (60..=100).contains(&rating),
+                "60..100 vs {rating}"
+            );
+        }
+    }
+
     /// 未対応の条件は警告付きで落とす。残りがあれば変換する。
     #[test]
     fn unsupported_rule_is_dropped_with_warning() {
