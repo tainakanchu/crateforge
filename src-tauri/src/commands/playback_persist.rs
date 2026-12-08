@@ -50,6 +50,46 @@ struct PersisterInner {
     /// 最後に書いた内容。
     last: Option<PersistedPlayback>,
     last_write: Option<Instant>,
+    /// 起動時に現在曲を読み込めなかった (ファイル欠損・デバイス無し等) ときの保存済み曲・位置 (#201)。
+    pending: Option<PendingRestore>,
+}
+
+/// 「保留中の復元」(#201)。復元時に現在曲を読み込めなかった場合、ユーザーが何か再生を
+/// 始める / キューを空にする / 現在位置を動かすまでは、保存済みの track_id / position_ms を
+/// 「曲なし」で上書きせずに保存し続ける (ドライブを繋ぎ直して再起動すれば元の曲・位置に戻る)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingRestore {
+    track_id: i64,
+    position_ms: u64,
+    /// 復元時の再生順上の位置。ここから動いたら「ユーザーが現在曲を変えた」とみなす。
+    order_pos: Option<usize>,
+    /// 復元時にキューが空でなかったか。空にされたら「現在曲をクリアした」とみなす。
+    had_queue: bool,
+}
+
+/// 保留中の復元をスナップショットに反映する。まだ有効なら曲・位置を差し込み、
+/// preview 中であっても保留中の曲を「本来の曲」として扱うため true を返す
+/// (呼び出し側は `preview_active` を無視する)。ユーザー操作で無効になったら破棄する。
+fn apply_pending(
+    snap: &mut PlayerSnapshot,
+    preview_active: bool,
+    pending: &mut Option<PendingRestore>,
+) -> bool {
+    let Some(p) = *pending else {
+        return false;
+    };
+    let previewing = snap.preview || preview_active;
+    let user_changed = snap.track_id.is_some()
+        || (p.had_queue && snap.queue.is_empty())
+        || snap.order_pos != p.order_pos;
+    if !previewing && user_changed {
+        *pending = None;
+        return false;
+    }
+    snap.track_id = Some(p.track_id);
+    snap.position_ms = p.position_ms;
+    snap.preview = false;
+    true
 }
 
 impl PlaybackPersister {
@@ -152,11 +192,14 @@ fn persist_once(app: &AppHandle, force: bool) {
             snap.position_ms = pos;
         }
     }
-    let preview_active = app.state::<PreviewMode>().get();
+    let mut preview_active = app.state::<PreviewMode>().get();
     let persister = app.state::<PlaybackPersister>();
     let Ok(mut inner) = persister.inner.lock() else {
         return;
     };
+    if apply_pending(&mut snap, preview_active, &mut inner.pending) {
+        preview_active = false;
+    }
     let next = to_persisted(&snap, preview_active, inner.last.as_ref());
     let since = inner.last_write.map(|t| t.elapsed());
     let include_queue = match plan(&next, inner.last.as_ref(), since, force) {
@@ -219,7 +262,26 @@ pub fn restore(app: &AppHandle) {
         }
     };
 
-    // 曲の解決 (DB アクセス) はロックの外で済ませる。
+    let player = app.state::<Mutex<AudioPlayer>>();
+    let pending = player
+        .lock()
+        .ok()
+        .and_then(|mut p| restore_into(&db, &mut p, &saved));
+    if let Ok(mut inner) = app.state::<PlaybackPersister>().inner.lock() {
+        inner.pending = pending;
+    }
+    app.state::<PlaybackPersister>()
+        .restored
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 保存済みの再生状態を `player` へ反映する。現在曲を読み込めなかった
+/// (ファイル欠損・デバイス無し等) 場合は「保留中の復元」を返す (#201)。
+fn restore_into(
+    db: &Database,
+    p: &mut AudioPlayer,
+    saved: &PersistedPlayback,
+) -> Option<PendingRestore> {
     let track = saved.track_id.and_then(|tid| {
         let t = db.get_track_by_track_id(tid).ok().flatten()?;
         let path = t.location_path.clone().filter(|p| !p.is_empty())?;
@@ -231,26 +293,37 @@ pub fn restore(app: &AppHandle) {
         Some((tid, path, t.total_time_ms.unwrap_or(0) as u64, gain_db))
     });
 
-    let player = app.state::<Mutex<AudioPlayer>>();
-    if let Ok(mut p) = player.lock() {
-        p.set_volume(saved.volume);
-        p.restore_queue(
-            saved.queue.clone(),
-            saved.order.clone(),
-            saved.order_pos,
-            saved.shuffle,
-            saved.repeat,
-        );
-        if let Some((tid, path, duration, gain_db)) = track {
-            // ファイル欠損・デバイス無しなどで読めなくてもキューの復元は活かす。
-            if let Err(e) = p.load_paused(&path, tid, duration, gain_db, saved.position_ms) {
-                crate::logging::write_line("warn", &format!("playback restore: {}", e));
+    p.set_volume(saved.volume);
+    p.restore_queue(
+        saved.queue.clone(),
+        saved.order.clone(),
+        saved.order_pos,
+        saved.shuffle,
+        saved.repeat,
+    );
+    let loaded = match track {
+        // ファイル欠損・デバイス無しなどで読めなくてもキューの復元は活かす。
+        Some((tid, path, duration, gain_db)) => {
+            match p.load_paused(&path, tid, duration, gain_db, saved.position_ms) {
+                Ok(()) => true,
+                Err(e) => {
+                    crate::logging::write_line("warn", &format!("playback restore: {}", e));
+                    false
+                }
             }
         }
+        None => false,
+    };
+    if loaded {
+        return None;
     }
-    app.state::<PlaybackPersister>()
-        .restored
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let snap = p.snapshot();
+    saved.track_id.map(|track_id| PendingRestore {
+        track_id,
+        position_ms: saved.position_ms,
+        order_pos: snap.order_pos,
+        had_queue: !snap.queue.is_empty(),
+    })
 }
 
 /// 起動時に DB から再生状態を復元したか (フロントのマウント時同期の向きを決める)。
@@ -382,5 +455,143 @@ mod tests {
         s.track_id = None;
         let next = to_persisted(&s, true, Some(&last));
         assert_eq!(next.track_id, Some(2));
+    }
+
+    /// 保存済みの再生状態を一時 DB に作る。現在曲 (20) のファイルは存在しないパス。
+    fn db_with_missing_current_track() -> (Database, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_memory().unwrap();
+        for id in [10, 20, 30] {
+            let path = dir.path().join(format!("missing-{}.flac", id));
+            db.conn
+                .execute(
+                    "INSERT INTO tracks (track_id, name, location_path) VALUES (?1, 't', ?2)",
+                    rusqlite::params![id, path.to_string_lossy()],
+                )
+                .unwrap();
+        }
+        let saved = PersistedPlayback {
+            queue: vec![10, 20, 30],
+            order: vec![0, 1, 2],
+            order_pos: Some(1),
+            track_id: Some(20),
+            position_ms: 42_500,
+            shuffle: false,
+            repeat: RepeatMode::All,
+            volume: 0.6,
+        };
+        db.save_playback(&saved, true).unwrap();
+        (db, dir)
+    }
+
+    /// ワーカーの 1 回分 (`persist_once` から AppHandle 依存を除いたもの)。
+    fn tick(
+        db: &Database,
+        snap: PlayerSnapshot,
+        pending: &mut Option<PendingRestore>,
+        last: &mut Option<PersistedPlayback>,
+    ) {
+        let mut snap = snap;
+        apply_pending(&mut snap, false, pending);
+        let next = to_persisted(&snap, false, last.as_ref());
+        let include_queue = match plan(&next, last.as_ref(), None, true) {
+            WritePlan::None => return,
+            WritePlan::StateOnly => false,
+            WritePlan::QueueAndState => true,
+        };
+        db.save_playback(&next, include_queue).unwrap();
+        *last = Some(next);
+    }
+
+    /// #201: 現在曲のファイルが無くて読み込めなくても、定期保存で track_id / 位置を失わない。
+    /// キューは通常どおり復元・保存される。
+    #[test]
+    fn missing_file_on_restore_keeps_track_and_position() {
+        let (db, _dir) = db_with_missing_current_track();
+        let saved = db.load_playback().unwrap().unwrap();
+        let mut player = AudioPlayer::new();
+        let mut pending = restore_into(&db, &mut player, &saved);
+        assert!(pending.is_some());
+        let snap = player.snapshot();
+        assert_eq!(snap.track_id, None);
+        assert_eq!(snap.queue, vec![10, 20, 30]);
+        assert_eq!(snap.order_pos, Some(1));
+
+        let mut last = None;
+        tick(&db, player.snapshot(), &mut pending, &mut last);
+        tick(&db, player.snapshot(), &mut pending, &mut last);
+        let stored = db.load_playback().unwrap().unwrap();
+        assert_eq!(stored, saved);
+
+        // キュー操作 (現在位置は変えない) も保存され、保留中の曲は維持される。
+        player.enqueue(30);
+        tick(&db, player.snapshot(), &mut pending, &mut last);
+        let stored = db.load_playback().unwrap().unwrap();
+        assert_eq!(stored.queue, vec![10, 20, 30, 30]);
+        assert_eq!(stored.track_id, Some(20));
+        assert_eq!(stored.position_ms, 42_500);
+    }
+
+    /// #201: ユーザーが別の曲を再生したら、以降は通常どおり更新される。
+    #[test]
+    fn pending_restore_is_dropped_after_user_plays_another_track() {
+        let (db, _dir) = db_with_missing_current_track();
+        let saved = db.load_playback().unwrap().unwrap();
+        let mut player = AudioPlayer::new();
+        let mut pending = restore_into(&db, &mut player, &saved);
+        let mut last = None;
+        tick(&db, player.snapshot(), &mut pending, &mut last);
+
+        // 別の曲 (30) の再生を開始した状態。
+        let mut s = player.snapshot();
+        s.order_pos = Some(2);
+        s.track_id = Some(30);
+        s.position_ms = 1_000;
+        tick(&db, s, &mut pending, &mut last);
+        assert!(pending.is_none());
+        let stored = db.load_playback().unwrap().unwrap();
+        assert_eq!(stored.track_id, Some(30));
+        assert_eq!(stored.position_ms, 1_000);
+        assert_eq!(stored.order_pos, Some(2));
+
+        // 停止して曲なしになっても、保留中の曲は復活しない。
+        let mut s = player.snapshot();
+        s.order_pos = Some(2);
+        tick(&db, s, &mut pending, &mut last);
+        let stored = db.load_playback().unwrap().unwrap();
+        assert_eq!(stored.track_id, None);
+    }
+
+    /// #201: キューを空にしたら保留中の曲は破棄する。preview 中は維持する。
+    #[test]
+    fn pending_restore_follows_clear_and_ignores_preview() {
+        let pending0 = PendingRestore {
+            track_id: 2,
+            position_ms: 10_000,
+            order_pos: Some(1),
+            had_queue: true,
+        };
+        let mut s = snap();
+        s.track_id = None;
+        s.position_ms = 0;
+
+        // preview 中の曲は「ユーザーの再生」とみなさない。
+        let mut pending = Some(pending0);
+        let mut p = s.clone();
+        p.track_id = Some(99);
+        p.preview = true;
+        assert!(apply_pending(&mut p, false, &mut pending));
+        assert_eq!(pending, Some(pending0));
+        let next = to_persisted(&p, false, None);
+        assert_eq!((next.track_id, next.position_ms), (Some(2), 10_000));
+
+        // キューを空にした。
+        let mut c = s.clone();
+        c.queue.clear();
+        c.order.clear();
+        c.order_pos = None;
+        assert!(!apply_pending(&mut c, false, &mut pending));
+        assert_eq!(pending, None);
+        assert_eq!(to_persisted(&c, false, None).track_id, None);
     }
 }
