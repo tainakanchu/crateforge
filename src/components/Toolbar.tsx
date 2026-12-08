@@ -4,6 +4,7 @@ import * as libraryApi from "../api/library";
 import * as playlistsApi from "../api/playlists";
 import { openAssist } from "../lib/openAssist";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import { useTrackListCount } from "../hooks/useTrackList";
 import { useElementWidth } from "../hooks/useElementWidth";
 import { Icon } from "./Icon";
@@ -146,7 +147,36 @@ export function Toolbar({
     setAutoExport,
     rightRailVisible,
     toggleRightRail,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      viewMode: s.viewMode,
+      displayMode: s.displayMode,
+      setDisplayMode: s.setDisplayMode,
+      searchQuery: s.searchQuery,
+      setSearchQuery: s.setSearchQuery,
+      searchScope: s.searchScope,
+      setSearchScope: s.setSearchScope,
+      filterTags: s.filterTags,
+      removeFilterTag: s.removeFilterTag,
+      clearFilterTags: s.clearFilterTags,
+      sortField: s.sortField,
+      sortOrder: s.sortOrder,
+      toggleSort: s.toggleSort,
+      setSortField: s.setSortField,
+      setSortOrder: s.setSortOrder,
+      fields: s.fields,
+      selectedPlaylistId: s.selectedPlaylistId,
+      playlists: s.playlists,
+      libraryRevision: s.libraryRevision,
+      selectedTrackIds: s.selectedTrackIds,
+      analysisActive: s.analysisActive,
+      autoExportEnabled: s.autoExportEnabled,
+      autoExportPath: s.autoExportPath,
+      setAutoExport: s.setAutoExport,
+      rightRailVisible: s.rightRailVisible,
+      toggleRightRail: s.toggleRightRail,
+    })),
+  );
   // 表示中の曲の一覧の全件数 (一覧と同じ条件で数える。未確定のあいだは null)。
   const listCount = useTrackListCount();
 

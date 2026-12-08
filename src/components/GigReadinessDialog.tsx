@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as analysisApi from "../api/analysis";
 import * as playlistsApi from "../api/playlists";
 import { runGigReadiness } from "../lib/gigReadiness";
@@ -79,7 +80,21 @@ export function GigReadinessDialog({
     playlists,
     pushToast,
     keyNotation,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      crate: s.crate,
+      tracks: s.tracks,
+      analysisByTrack: s.analysisByTrack,
+      setMeta: s.setMeta,
+      crateAnchors: s.crateAnchors,
+      autoExportEnabled: s.autoExportEnabled,
+      autoExportPath: s.autoExportPath,
+      selectedPlaylistId: s.selectedPlaylistId,
+      playlists: s.playlists,
+      pushToast: s.pushToast,
+      keyNotation: s.keyNotation,
+    })),
+  );
 
   const selectedPlaylist = useMemo(
     () =>

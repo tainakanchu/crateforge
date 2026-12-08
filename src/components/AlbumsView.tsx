@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as playlistsApi from "../api/playlists";
 import * as libraryApi from "../api/library";
 import * as analysisApi from "../api/analysis";
@@ -339,9 +340,9 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
   const {
     tracks,
     isLoading,
-    playback,
     crate,
     addToCrate,
+    addTracksToCrate,
     playlists,
     viewMode,
     selectedPlaylistId,
@@ -352,7 +353,26 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
     sortOrder,
     selectedTrackIds,
     setSelectedTrackIds,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      tracks: s.tracks,
+      isLoading: s.isLoading,
+      crate: s.crate,
+      addToCrate: s.addToCrate,
+      addTracksToCrate: s.addTracksToCrate,
+      playlists: s.playlists,
+      viewMode: s.viewMode,
+      selectedPlaylistId: s.selectedPlaylistId,
+      recentPlaylistIds: s.recentPlaylistIds,
+      pushRecentPlaylist: s.pushRecentPlaylist,
+      setSimilarBase: s.setSimilarBase,
+      sortField: s.sortField,
+      sortOrder: s.sortOrder,
+      selectedTrackIds: s.selectedTrackIds,
+      setSelectedTrackIds: s.setSelectedTrackIds,
+    })),
+  );
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
   // グローバルトースト通知
   const pushToast = useStore((s) => s.pushToast);
   const run = useTrackActionRunner();
@@ -503,9 +523,9 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
   const addAlbumToCrate = useCallback(
     async (vm: AlbumVM) => {
       const ts = await ensureTracks(vm);
-      for (const t of ts) addToCrate(t);
+      addTracksToCrate(ts);
     },
-    [ensureTracks, addToCrate],
+    [ensureTracks, addTracksToCrate],
   );
 
   // ---- 右クリックメニュー ----
@@ -607,9 +627,9 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
 
   const handleAddToCrate = useCallback(() => {
     if (!contextMenu) return;
-    ctxTargetTracks().forEach((t) => addToCrate(t));
+    addTracksToCrate(ctxTargetTracks());
     closeMenu();
-  }, [contextMenu, ctxTargetTracks, addToCrate, closeMenu]);
+  }, [contextMenu, ctxTargetTracks, addTracksToCrate, closeMenu]);
 
   const handleEnqueue = useCallback(async () => {
     if (!contextMenu) return;
@@ -1101,7 +1121,7 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                     }
                     const kt = knownTracks(al);
                     const allIn = kt ? kt.length > 0 && kt.every((t) => crateSet.has(t.trackId)) : false;
-                    const isCurrent = kt ? kt.some((t) => playback.currentTrackId === t.trackId) : false;
+                    const isCurrent = kt ? kt.some((t) => currentTrackId === t.trackId) : false;
                     const isOpen = expanded?.key === al.key;
                     const sortLabel = showSortLine ? sortKeyLabel(al, sortField) : null;
                     const kbdFocus = ringVisible && focus?.kind === "card" && focus.index === index;
@@ -1201,7 +1221,7 @@ export function AlbumsView({ reloadKey, onTracksChanged, onEditTrack, onConvert 
                     loadFailed={trackCache.isFailed(expanded.key)}
                     onRetry={() => void ensureTracks(expanded.item)}
                     crateSet={crateSet}
-                    currentTrackId={playback.currentTrackId}
+                    currentTrackId={currentTrackId}
                     onPlayTrack={(id) => playAlbum(expanded.item, id)}
                     onAddTrack={addToCrate}
                     onSetRating={(t, stars) => void applyRating([t.trackId], stars)}

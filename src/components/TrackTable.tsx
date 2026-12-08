@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as playlistsApi from "../api/playlists";
 import * as libraryApi from "../api/library";
 import * as analysisApi from "../api/analysis";
@@ -82,7 +83,6 @@ interface GenreEditState {
 /// キーボードは useTrackListKeys。
 export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTableProps) {
   const {
-    playback,
     selectedTrackIds,
     toggleTrackSelection,
     setSelectedTrackIds,
@@ -101,13 +101,43 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
     toggleSort,
     crate,
     addToCrate,
+    addTracksToCrate,
     recentPlaylistIds,
     pushRecentPlaylist,
     analysisByTrack,
     keyNotation,
     setSimilarBase,
     nameColWidth,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      selectedTrackIds: s.selectedTrackIds,
+      toggleTrackSelection: s.toggleTrackSelection,
+      setSelectedTrackIds: s.setSelectedTrackIds,
+      playlists: s.playlists,
+      viewMode: s.viewMode,
+      selectedPlaylistId: s.selectedPlaylistId,
+      searchQuery: s.searchQuery,
+      filterTags: s.filterTags,
+      addFilterTag: s.addFilterTag,
+      fields: s.fields,
+      fieldWidths: s.fieldWidths,
+      rowH: s.rowH,
+      coverSize: s.coverSize,
+      sortField: s.sortField,
+      sortOrder: s.sortOrder,
+      toggleSort: s.toggleSort,
+      crate: s.crate,
+      addToCrate: s.addToCrate,
+      addTracksToCrate: s.addTracksToCrate,
+      recentPlaylistIds: s.recentPlaylistIds,
+      pushRecentPlaylist: s.pushRecentPlaylist,
+      analysisByTrack: s.analysisByTrack,
+      keyNotation: s.keyNotation,
+      setSimilarBase: s.setSimilarBase,
+      nameColWidth: s.nameColWidth,
+    })),
+  );
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
   // グローバルトースト通知
   const pushToast = useStore((s) => s.pushToast);
   const run = useTrackActionRunner();
@@ -297,8 +327,8 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
   const handleAddSelectionToCrate = useCallback(async () => {
     const ids = ctxIds();
     setContextMenu(null);
-    for (const t of await tracksInListOrder(ids, " Crate に追加")) addToCrate(t);
-  }, [ctxIds, tracksInListOrder, addToCrate]);
+    addTracksToCrate(await tracksInListOrder(ids, " Crate に追加"));
+  }, [ctxIds, tracksInListOrder, addTracksToCrate]);
 
   // 選択（or 右クリック対象）の曲をまとめて今のプレイリストから外す。
   // 同じ曲が複数回入っている場合は、単曲版と同じく各曲の最初の 1 つだけを外す。
@@ -769,7 +799,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
               </div>
             );
           }
-          const isCurrent = playback.currentTrackId === t.trackId;
+          const isCurrent = currentTrackId === t.trackId;
           const isSelected = selectedTrackIds.has(t.trackId);
           const isIn = inCrate.has(t.trackId);
           const isDragging = reorder.draggingIds?.has(t.trackId) ?? false;
