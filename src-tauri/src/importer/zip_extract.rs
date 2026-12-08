@@ -755,7 +755,10 @@ pub fn embed_drop_artwork(
             continue;
         }
         match artwork::set_picture(&location, image) {
-            Ok(()) => summary.embedded += 1,
+            Ok(()) => {
+                let _ = db.record_file_size_after_write(track_id, &location);
+                summary.embedded += 1;
+            }
             Err(e) => {
                 summary.failed += 1;
                 crate::logging::write_line(

@@ -808,12 +808,19 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     });
     try {
       const r = await libraryApi.refreshTechMetadata();
+      // 半数以上を確認できないときは保存先のオフラインを疑い、「対象なし」とは言わない。
+      const unreachable = r.unchecked > 0 && r.unchecked * 2 >= r.checked;
       if (r.total === 0) {
-        pushToast("success", "技術情報: 未取得の曲はありませんでした");
+        if (unreachable) {
+          pushToast("info", `技術情報: ${r.unchecked} 曲のファイルを確認できませんでした`);
+        } else {
+          pushToast("success", "技術情報: 読み直しが必要な曲はありませんでした");
+        }
       } else {
         const extra: string[] = [];
         if (r.missing > 0) extra.push(`ファイルなし ${r.missing} 曲`);
         if (r.failed > 0) extra.push(`読み取り失敗 ${r.failed} 曲`);
+        if (unreachable) extra.push(`確認できず ${r.unchecked} 曲`);
         pushToast(
           extra.length > 0 ? "info" : "success",
           `技術情報を ${r.updated} 曲で更新しました` +
@@ -1177,7 +1184,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
                 <Row
                   title="技術情報を再読み取り"
-                  info="ビットレートなどが未取得の曲だけ、ファイルから読み直します。曲名などの編集内容は変わりません。"
+                  info="ビットレートなどが未取得の曲と、ファイルサイズが変わった曲を読み直します。曲名などの編集内容は変わりません。"
                 >
                   <button className="toolbar-btn" onClick={handleRefreshTechMeta} disabled={techBusy}>
                     <Icon name="waveform" size={14} />{" "}

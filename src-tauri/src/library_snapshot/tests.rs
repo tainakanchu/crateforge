@@ -708,3 +708,42 @@ fn writes_leave_no_temp_files() {
     walk(dir.path(), &mut names);
     assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
 }
+
+/// `build` の出力をバイト単位で固定する (#304: 全曲の二重ロード解消の前後で不変)。
+/// 期待値を作り直すときは Linux で `CRATEFORGE_UPDATE_GOLDEN=1` を付けて実行する。
+#[test]
+fn build_matches_golden_bytes() {
+    let db = sample_db();
+    let snap = build(&db).unwrap();
+    let mut actual = Vec::new();
+    for (name, bytes) in &snap.files {
+        actual.extend_from_slice(format!("=== {name}\n").as_bytes());
+        actual.extend_from_slice(bytes);
+        actual.push(b'\n');
+    }
+    actual.extend_from_slice(
+        format!(
+            "=== counts tracks={} artists={} playlists={}\n",
+            snap.tracks, snap.artists, snap.playlists
+        )
+        .as_bytes(),
+    );
+    let golden = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/library_snapshot/testdata/build_golden.txt"
+    );
+    if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
+        // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
+        // Windows 形式に書き換わってしまうので拒否する。
+        assert!(
+            cfg!(target_os = "linux"),
+            "CRATEFORGE_UPDATE_GOLDEN は Linux でのみ使う (期待値は Linux の出力で固定)"
+        );
+        std::fs::write(golden, &actual).unwrap();
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&actual),
+        String::from_utf8_lossy(&std::fs::read(golden).unwrap())
+    );
+    assert_eq!(actual, std::fs::read(golden).unwrap());
+}

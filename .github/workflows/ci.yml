@@ -3,10 +3,14 @@ name: CI
 # PR と main への push 用の軽量チェック。
 # フル多 OS ビルド + インストーラ生成 + GitHub Release は tag のとき release.yml が行う。
 # ここでは「コンパイルが通るか + テストが緑か + 型が通るか」だけを速く確認する。
+#
+# check-linux / check-windows は main のルールセットで必須チェックのため、PR では
+# ワークフロー自体は常に起動する (paths フィルタだと起動せず必須チェックが待機のままになる)。
+# アプリに関係ない変更 (docs / site 等) かどうかは changes ジョブで判定し、
+# 関係なければ各チェックをスキップする (スキップは必須チェック上「成功」扱い)。
 on:
   push:
     branches: [main, master]
-    # アプリのコードに無関係な変更 (docs / plugins / .claude 等) では走らせない。
     paths:
       - "src/**"
       - "src-tauri/**"
@@ -17,20 +21,11 @@ on:
       - "vitest.config.ts"
       - "tests/desktop/**"
       - "index.html"
+      - "flake.nix"
+      - "flake.lock"
       - ".github/workflows/**"
   pull_request:
     branches: [main, master]
-    paths:
-      - "src/**"
-      - "src-tauri/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "tsconfig*.json"
-      - "vite.config.ts"
-      - "vitest.config.ts"
-      - "tests/desktop/**"
-      - "index.html"
-      - ".github/workflows/**"
   workflow_dispatch:
 
 # 同一 ref で実行中の古いチェックはキャンセルする (PR への push し直しなど)。
@@ -39,9 +34,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # PR の変更ファイルにアプリ関連のパスが含まれるかを判定する。push / workflow_dispatch は常に true。
+  changes:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Detect app changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -Eq '^(src/|src-tauri/|tests/desktop/|\.github/workflows/|package\.json$|pnpm-lock\.yaml$|tsconfig[^/]*$|vite\.config\.ts$|vitest\.config\.ts$|index\.html$|flake\.nix$|flake\.lock$)'; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # Linux: フロントをビルド (型チェック + generate_context! 用の dist 生成) し、Rust のテストを走らせる。
   # バンドル (AppImage/deb) や成果物アップロードはしない。
   check-linux:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -108,6 +134,8 @@ jobs:
 
   # Windows: Windows 固有のコンパイル崩れを cargo check で安く検知する (バンドルはしない)。
   check-windows:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

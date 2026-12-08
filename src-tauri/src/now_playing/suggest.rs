@@ -250,9 +250,36 @@ fn genre_set(g: Option<&str>) -> HashSet<String> {
         .collect()
 }
 
+/// 今の曲の側の、正規化済みのアーティストとジャンルのタグ。候補ごとに求め直さないよう 1 回だけ作る (#297)。
+struct BaseKeys {
+    artist: String,
+    genres: HashSet<String>,
+}
+
+impl BaseKeys {
+    fn new(base: &TrackBrief) -> BaseKeys {
+        BaseKeys {
+            artist: normalize(base.artist.as_deref().unwrap_or("")),
+            genres: genre_set(base.genre.as_deref()),
+        }
+    }
+}
+
 /// 今の曲 `base` と候補 `cand` の小スコアと関係。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn sub_scores(
     base: &TrackBrief,
+    cand: &TrackBrief,
+    distance: f64,
+    energy_dir: Option<EnergyDir>,
+) -> (SubScores, Relation) {
+    sub_scores_keyed(base, &BaseKeys::new(base), cand, distance, energy_dir)
+}
+
+/// [`sub_scores`] の本体。`keys` は `base` から作った [`BaseKeys`]。
+fn sub_scores_keyed(
+    base: &TrackBrief,
+    keys: &BaseKeys,
     cand: &TrackBrief,
     distance: f64,
     energy_dir: Option<EnergyDir>,
@@ -289,12 +316,15 @@ pub fn sub_scores(
             EnergyDir::Keep => (1.0 - d.abs() / ENERGY_SCORE_SPAN).clamp(-1.0, 1.0),
         });
     }
-    let ba = normalize(base.artist.as_deref().unwrap_or(""));
-    if !ba.is_empty() && ba == normalize(cand.artist.as_deref().unwrap_or("")) {
+    if !keys.artist.is_empty() && keys.artist == normalize(cand.artist.as_deref().unwrap_or("")) {
         s.same_artist = 1.0;
     }
-    let bg = genre_set(base.genre.as_deref());
-    if !bg.is_empty() && genre_set(cand.genre.as_deref()).iter().any(|g| bg.contains(g)) {
+    // 候補側は集合を作らずタグを 1 つずつ引く (空のタグは基準側の集合に入っていないので一致しない)。
+    if !keys.genres.is_empty()
+        && split_genre_tags(cand.genre.as_deref().unwrap_or(""))
+            .into_iter()
+            .any(|t| keys.genres.contains(&normalize(t)))
+    {
         s.same_genre = 1.0;
     }
     (s, rel)
@@ -316,10 +346,11 @@ pub fn rerank(
     weights: &SuggestWeights,
     opts: &SuggestOpts,
 ) -> Vec<Suggestion> {
+    let keys = BaseKeys::new(base);
     let mut out: Vec<Suggestion> = pool
         .into_iter()
         .filter_map(|(track, distance)| {
-            let (sub, relation) = sub_scores(base, &track, distance, opts.energy_dir);
+            let (sub, relation) = sub_scores_keyed(base, &keys, &track, distance, opts.energy_dir);
             if !energy_passes(opts.energy_dir, relation.energy_delta) {
                 return None;
             }
@@ -380,22 +411,29 @@ pub fn suggest(
         .saturating_mul(10)
         .saturating_add(exclude.len())
         .saturating_add(50);
-    let ranked = rank_similar(&base_eff, &all, &similar, pool_size);
-    let mut pool = Vec::new();
+    let ranked: Vec<(i64, f64)> = rank_similar(&base_eff, &all, &similar, pool_size)
+        .into_iter()
+        .filter(|(tid, _)| *tid != base_id && !exclude.contains(tid))
+        .collect();
+    // 候補の曲は 1 回の問い合わせでまとめて引く (1 曲ずつ引くとプールの件数ぶん往復する。#297)。
+    // ライブラリから消えた曲 (解析結果だけ残っている) は出さない。
+    let ids: Vec<i64> = ranked.iter().map(|&(tid, _)| tid).collect();
+    let tracks: HashMap<i64, Track> = db
+        .get_tracks_by_ids(&ids)?
+        .into_iter()
+        .map(|t| (t.track_id, t))
+        .collect();
+    let mut pool = Vec::with_capacity(ranked.len());
     for (tid, distance) in ranked {
-        if tid == base_id || exclude.contains(&tid) {
-            continue;
-        }
-        if let Ok(Some(t)) = db.get_track_by_track_id(tid) {
-            let brief = TrackBrief::new(&t, by_id.get(&tid).copied());
-            // タグの BPM が解析値と違う曲は、実効 BPM で絞り直す。
-            if let (Some(tol), Some(b), Some(c)) = (opts.bpm_tol, base_brief.bpm, brief.bpm) {
-                if !bpm_compatible(b, c, tol) {
-                    continue;
-                }
+        let Some(t) = tracks.get(&tid) else { continue };
+        let brief = TrackBrief::new(t, by_id.get(&tid).copied());
+        // タグの BPM が解析値と違う曲は、実効 BPM で絞り直す。
+        if let (Some(tol), Some(b), Some(c)) = (opts.bpm_tol, base_brief.bpm, brief.bpm) {
+            if !bpm_compatible(b, c, tol) {
+                continue;
             }
-            pool.push((brief, distance));
         }
+        pool.push((brief, distance));
     }
     Ok(SuggestResult {
         base: Some(base_brief.clone()),
@@ -403,6 +441,233 @@ pub fn suggest(
         items: rerank(&base_brief, pool, weights, opts),
         weights: weights.clone(),
     })
+}
+
+/// テスト・計測用: #297 より前の実装 (候補を 1 曲ずつ引き、候補ごとに基準曲を正規化し直す) と、
+/// 比べるための合成ライブラリ。今の実装と結果が同じことを確かめるのに使う。
+#[cfg(test)]
+pub(crate) mod reference {
+    use super::*;
+
+    fn sub_scores_old(
+        base: &TrackBrief,
+        cand: &TrackBrief,
+        distance: f64,
+        energy_dir: Option<EnergyDir>,
+    ) -> (SubScores, Relation) {
+        let mut rel = Relation::default();
+        let mut s = SubScores {
+            timbre: 1.0 / (1.0 + distance.max(0.0)),
+            ..Default::default()
+        };
+        if let (Some(b), Some(c)) = (base.bpm, cand.bpm) {
+            if let Some((diff, hd, ratio)) = bpm_relation(b, c) {
+                rel.bpm_diff = Some(diff);
+                rel.bpm_half_double = hd;
+                s.bpm = Some((1.0 - ratio / BPM_SCORE_SPAN).max(0.0));
+            }
+        }
+        if let (Some(bk), Some(ck)) = (base.key.as_deref(), cand.key.as_deref()) {
+            if let Some(r) = key_relation(bk, ck) {
+                rel.key_relation = Some(r);
+                s.key = Some(match r {
+                    "same" => 1.0,
+                    "relative" => 0.9,
+                    "adjacent" => 0.8,
+                    _ => 0.0,
+                });
+            }
+        }
+        if let (Some(be), Some(ce)) = (base.energy, cand.energy) {
+            let d = ce - be;
+            rel.energy_delta = Some(d);
+            s.energy = energy_dir.map(|dir| match dir {
+                EnergyDir::Up => (d / ENERGY_SCORE_SPAN).clamp(-1.0, 1.0),
+                EnergyDir::Down => (-d / ENERGY_SCORE_SPAN).clamp(-1.0, 1.0),
+                EnergyDir::Keep => (1.0 - d.abs() / ENERGY_SCORE_SPAN).clamp(-1.0, 1.0),
+            });
+        }
+        let ba = normalize(base.artist.as_deref().unwrap_or(""));
+        if !ba.is_empty() && ba == normalize(cand.artist.as_deref().unwrap_or("")) {
+            s.same_artist = 1.0;
+        }
+        let bg = genre_set(base.genre.as_deref());
+        if !bg.is_empty() && genre_set(cand.genre.as_deref()).iter().any(|g| bg.contains(g)) {
+            s.same_genre = 1.0;
+        }
+        (s, rel)
+    }
+
+    fn rerank_old(
+        base: &TrackBrief,
+        pool: Vec<(TrackBrief, f64)>,
+        weights: &SuggestWeights,
+        opts: &SuggestOpts,
+    ) -> Vec<Suggestion> {
+        let mut out: Vec<Suggestion> = pool
+            .into_iter()
+            .filter_map(|(track, distance)| {
+                let (sub, relation) = sub_scores_old(base, &track, distance, opts.energy_dir);
+                if !energy_passes(opts.energy_dir, relation.energy_delta) {
+                    return None;
+                }
+                Some(Suggestion {
+                    score: weights.score(&sub),
+                    track,
+                    distance,
+                    sub,
+                    relation,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.distance.total_cmp(&b.distance))
+                .then_with(|| a.track.track_id.cmp(&b.track.track_id))
+        });
+        out.truncate(opts.limit.min(MAX_LIMIT));
+        out
+    }
+
+    /// #297 より前の [`suggest`]。
+    pub(crate) fn suggest_old(
+        db: &Database,
+        base_id: i64,
+        exclude: &HashSet<i64>,
+        weights: &SuggestWeights,
+        opts: &SuggestOpts,
+    ) -> rusqlite::Result<SuggestResult> {
+        let base_track = db.get_track_by_track_id(base_id)?;
+        let all = db.get_all_analysis()?;
+        let by_id: HashMap<i64, &TrackAnalysis> = all.iter().map(|a| (a.track_id, a)).collect();
+        let base_an = by_id.get(&base_id).copied();
+        let base = base_track.as_ref().map(|t| TrackBrief::new(t, base_an));
+        let empty = |base: Option<TrackBrief>, unanalyzed: bool| SuggestResult {
+            base,
+            base_unanalyzed: unanalyzed,
+            items: Vec::new(),
+            weights: weights.clone(),
+        };
+        let (Some(base_brief), Some(base_an)) = (base.clone(), base_an.filter(|a| !a.vector.is_empty())) else {
+            let unanalyzed = base.is_some();
+            return Ok(empty(base, unanalyzed));
+        };
+        let mut base_eff = base_an.clone();
+        base_eff.bpm = base_brief.bpm;
+        let similar = SimilarOpts {
+            bpm_tol: opts.bpm_tol,
+            key_compatible: opts.key_compatible,
+            energy_tol: None,
+        };
+        let pool_size = opts
+            .limit
+            .clamp(1, MAX_LIMIT)
+            .saturating_mul(10)
+            .saturating_add(exclude.len())
+            .saturating_add(50);
+        let ranked = rank_similar(&base_eff, &all, &similar, pool_size);
+        let mut pool = Vec::new();
+        for (tid, distance) in ranked {
+            if tid == base_id || exclude.contains(&tid) {
+                continue;
+            }
+            if let Ok(Some(t)) = db.get_track_by_track_id(tid) {
+                let brief = TrackBrief::new(&t, by_id.get(&tid).copied());
+                if let (Some(tol), Some(b), Some(c)) = (opts.bpm_tol, base_brief.bpm, brief.bpm) {
+                    if !bpm_compatible(b, c, tol) {
+                        continue;
+                    }
+                }
+                pool.push((brief, distance));
+            }
+        }
+        Ok(SuggestResult {
+            base: Some(base_brief.clone()),
+            base_unanalyzed: false,
+            items: rerank_old(&base_brief, pool, weights, opts),
+            weights: weights.clone(),
+        })
+    }
+
+    /// 決まった擬似乱数 (xorshift)。
+    pub(crate) struct Rng(pub u64);
+    impl Rng {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        pub(crate) fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        pub(crate) fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// 合成ライブラリ: `n` 曲 (track_id `first`..`first + n`)。アーティスト・ジャンル・タグの BPM・手動キー・
+    /// 解析の有無がばらつく (提案と照合の分岐を一通り通る)。1 トランザクションで入れる。
+    pub(crate) fn seed_library(db: &Database, first: i64, n: i64, seed: u64) {
+        const GENRES: [&str; 8] = [
+            "House", "Deep House", "Techno; Minimal", "house, tech", "Disco", "", "テクノ", "DEEP house",
+        ];
+        const KEYS: [&str; 6] = ["8A", "8B", "9A", "3B", "12A", "1B"];
+        let mut rng = Rng(seed | 1);
+        db.conn.execute_batch("BEGIN").unwrap();
+        for id in first..first + n {
+            let pid = format!("{id:016X}");
+            let artist = match rng.below(20) {
+                0 => None,
+                1 => Some(format!("ARTIST {}", rng.below(400))),
+                _ => Some(format!("Artist {}", rng.below(400))),
+            };
+            let genre = GENRES[rng.below(GENRES.len() as u64) as usize];
+            let tag_bpm = (rng.below(4) == 0).then(|| 90 + rng.below(80) as i64);
+            let user_key = (rng.below(10) == 0).then(|| KEYS[rng.below(KEYS.len() as u64) as usize]);
+            db.conn
+                .execute(
+                    "INSERT INTO tracks (track_id, persistent_id, name, artist, album, genre, bpm,
+                                         key_camelot_user, total_time_ms, location_path, file_exists)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1)",
+                    rusqlite::params![
+                        id,
+                        pid,
+                        format!("Track {} (Mix {})", (id * 7919) % n.max(1), id % 7),
+                        artist,
+                        format!("Album {}", rng.below(5000)),
+                        genre,
+                        tag_bpm,
+                        user_key,
+                        180_000 + rng.below(240_000) as i64,
+                        format!("/music/{id}.flac"),
+                    ],
+                )
+                .unwrap();
+            if rng.below(10) == 0 {
+                continue; // 未解析
+            }
+            let vector: Vec<f64> = (0..17).map(|_| rng.unit()).collect();
+            db.conn
+                .execute(
+                    "INSERT INTO track_analysis
+                        (persistent_id, track_id, version, analyzed_at, bpm, key_camelot, key_name,
+                         energy, loudness_lufs, replaygain_db, vector, peaks)
+                     VALUES (?1, ?2, 2, '2026-01-01T00:00:00Z', ?3, ?4, NULL, ?5, NULL, NULL, ?6, '[]')",
+                    rusqlite::params![
+                        pid,
+                        id,
+                        90.0 + rng.unit() * 80.0,
+                        KEYS[rng.below(KEYS.len() as u64) as usize],
+                        rng.unit(),
+                        serde_json::to_string(&vector).unwrap(),
+                    ],
+                )
+                .unwrap();
+        }
+        db.conn.execute_batch("COMMIT").unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -553,5 +818,48 @@ mod tests {
             .unwrap();
         let r = suggest(&db, 9, &HashSet::new(), &w, &opts).unwrap();
         assert!(r.base_unanalyzed && r.items.is_empty());
+    }
+
+    /// #297: 候補をまとめて引き、基準曲の正規化を 1 回にしても、提案は前の実装と同じ
+    /// (並び・スコア・小スコア・関係のすべて)。条件・重み・除外を変えて比べる。
+    #[test]
+    fn batched_suggest_matches_previous_implementation() {
+        use super::reference::{seed_library, suggest_old, Rng};
+        let db = Database::open_memory().unwrap();
+        seed_library(&db, 1, 1500, 297);
+        // ライブラリから消えた曲 (解析結果だけ残る) は、前と同じく出さない。
+        db.conn.execute("DELETE FROM tracks WHERE track_id IN (3, 5, 8)", []).unwrap();
+        let weights = [
+            SuggestWeights::default(),
+            SuggestWeights {
+                timbre: 0.5,
+                key: 0.7,
+                bpm: 0.6,
+                energy: 0.4,
+                same_artist: 0.9,
+                same_genre: 0.8,
+            },
+        ];
+        let opts = [
+            SuggestOpts::default(),
+            SuggestOpts { limit: 200, ..Default::default() },
+            SuggestOpts { limit: 30, key_compatible: true, bpm_tol: Some(0.06), energy_dir: Some(EnergyDir::Up) },
+            SuggestOpts { limit: 50, energy_dir: Some(EnergyDir::Keep), ..Default::default() },
+            SuggestOpts { limit: 12, bpm_tol: Some(0.03), energy_dir: Some(EnergyDir::Down), ..Default::default() },
+        ];
+        let mut rng = Rng(42);
+        let mut compared = 0;
+        for base in [1i64, 2, 3, 7, 10, 99, 500, 1234, 1500, 9999] {
+            let exclude: HashSet<i64> = (0..rng.below(40)).map(|_| 1 + rng.below(1500) as i64).collect();
+            for w in &weights {
+                for o in &opts {
+                    let new = suggest(&db, base, &exclude, w, o).unwrap();
+                    let old = suggest_old(&db, base, &exclude, w, o).unwrap();
+                    assert_eq!(new, old, "base={base} opts={o:?} weights={w:?}");
+                    compared += new.items.len();
+                }
+            }
+        }
+        assert!(compared > 1000, "too few suggestions compared: {compared}");
     }
 }
