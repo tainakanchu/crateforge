@@ -562,7 +562,7 @@ mod tests {
 
     /// パース結果を固定する (#304: タグ名の String 確保をやめる前後で不変)。
     /// 書き出しのゴールデン XML と、入れ子・未知の型・空要素などを含む XML の両方を読む。
-    /// 期待値を作り直すときは `CRATEFORGE_UPDATE_GOLDEN=1` で実行する。
+    /// 期待値を作り直すときは Linux で `CRATEFORGE_UPDATE_GOLDEN=1` を付けて実行する。
     #[test]
     fn parse_matches_golden() {
         let odd = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -612,6 +612,12 @@ mod tests {
         }
         let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/src/itunes_xml/testdata/parse_golden.txt");
         if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
+            // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
+            // Windows 形式に書き換わってしまうので拒否する。
+            assert!(
+                cfg!(target_os = "linux"),
+                "CRATEFORGE_UPDATE_GOLDEN は Linux でのみ使う (期待値は Linux の出力で固定)"
+            );
             fs::write(golden, &out).unwrap();
         }
         assert_eq!(out, fs::read_to_string(golden).unwrap());

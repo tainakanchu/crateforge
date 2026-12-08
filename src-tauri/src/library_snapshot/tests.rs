@@ -710,7 +710,7 @@ fn writes_leave_no_temp_files() {
 }
 
 /// `build` の出力をバイト単位で固定する (#304: 全曲の二重ロード解消の前後で不変)。
-/// 期待値を作り直すときは `CRATEFORGE_UPDATE_GOLDEN=1` で実行する。
+/// 期待値を作り直すときは Linux で `CRATEFORGE_UPDATE_GOLDEN=1` を付けて実行する。
 #[test]
 fn build_matches_golden_bytes() {
     let db = sample_db();
@@ -733,6 +733,12 @@ fn build_matches_golden_bytes() {
         "/src/library_snapshot/testdata/build_golden.txt"
     );
     if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
+        // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
+        // Windows 形式に書き換わってしまうので拒否する。
+        assert!(
+            cfg!(target_os = "linux"),
+            "CRATEFORGE_UPDATE_GOLDEN は Linux でのみ使う (期待値は Linux の出力で固定)"
+        );
         std::fs::write(golden, &actual).unwrap();
     }
     assert_eq!(

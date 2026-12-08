@@ -585,6 +585,12 @@ mod tests {
                     "\t<key>Date</key><date>DATE</date>".to_string()
                 } else if l.starts_with("\t<key>Library Persistent ID</key>") {
                     "\t<key>Library Persistent ID</key><string>PID</string>".to_string()
+                } else if cfg!(windows) {
+                    // Windows の path_to_file_url は `file://localhost/` + 先頭 `/` 付きのパスを出す。
+                    // 期待値は Linux の形 (`file:///...`) なので、Windows でだけ揃える
+                    // (Linux では生成した URL をそのまま比べる)。location_raw をそのまま書く行
+                    // (`file://localhost/C:/...`) は `//` が続かないので変わらない。
+                    l.replace("<string>file://localhost//", "<string>file:///")
                 } else {
                     l.to_string()
                 }
@@ -594,7 +600,7 @@ mod tests {
     }
 
     /// 書き出し結果をバイト単位で固定する (#304: String 組み立て → ストリーミング化の前後で不変)。
-    /// 期待値を作り直すときは `CRATEFORGE_UPDATE_GOLDEN=1` で実行する。
+    /// 期待値を作り直すときは Linux で `CRATEFORGE_UPDATE_GOLDEN=1` を付けて実行する。
     #[test]
     fn export_matches_golden_bytes() {
         let db = golden_db();
@@ -608,6 +614,12 @@ mod tests {
         assert!(raw.ends_with(b"</plist>\n"));
         let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/src/itunes_xml/testdata/export_golden.xml");
         if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
+            // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
+            // Windows 形式に書き換わってしまうので拒否する。
+            assert!(
+                cfg!(target_os = "linux"),
+                "CRATEFORGE_UPDATE_GOLDEN は Linux でのみ使う (期待値は Linux の出力で固定)"
+            );
             fs::write(golden, &actual).unwrap();
         }
         assert_eq!(actual, fs::read_to_string(golden).unwrap());
