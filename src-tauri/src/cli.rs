@@ -18,9 +18,34 @@ use std::path::{Path, PathBuf};
 use crate::devices::DeviceRole;
 
 /// 使い方 (`--help`)。
+#[cfg(feature = "desktop")]
 pub const USAGE: &str = "\
 Usage:
   crateforge [FILE...]                 Start the desktop app (optionally open audio files)
+  crateforge --server [OPTIONS]        Run the API server without the desktop window
+  crateforge pair list [OPTIONS]       List pending pairing requests of the running instance
+  crateforge pair approve <CODE> [--role remote|sync] [OPTIONS]
+                                       Approve a pairing request of the running instance
+  crateforge --help | --version
+
+Server options:
+  --headless           Never initialize the GUI toolkit (for machines without a display)
+  --port <N>           Listen port (default: the port saved in the settings, 8787)
+  --lan | --no-lan     Expose to the LAN or not (default: the saved setting)
+  --data-dir <PATH>    Use PATH for the library database, cache and logs
+
+Pair options:
+  --port <N>           Port of the running instance (default: the running server's port)
+  --data-dir <PATH>    Data directory of the running instance
+
+Exit codes (pair): 0 = ok, 2 = code not found, 3 = cannot connect to the server, 1 = other errors
+";
+
+/// 使い方 (`--help`)、サーバー専用ビルド版 (引数なしの行はデスクトップ起動なので出さない)。
+#[cfg(not(feature = "desktop"))]
+pub const USAGE: &str = "\
+Usage:
+  crateforge                           (server-only build: run with --server)
   crateforge --server [OPTIONS]        Run the API server without the desktop window
   crateforge pair list [OPTIONS]       List pending pairing requests of the running instance
   crateforge pair approve <CODE> [--role remote|sync] [OPTIONS]
