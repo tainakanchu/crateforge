@@ -4,7 +4,14 @@
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import { ApiClient, useConnection, useDownloads, resetPlayer } from "@crateforge/core";
+import {
+  ApiClient,
+  resetConnection,
+  resetDownloadsScope,
+  resetPlayer,
+  useConnection,
+  useDownloads,
+} from "@crateforge/core";
 
 /** リトライ無し・キャッシュ無しの新しい QueryClient を持つラッパを返す。 */
 export function createQueryWrapper(): (props: { children: ReactNode }) => ReactElement {
@@ -19,6 +26,11 @@ export function createQueryWrapper(): (props: { children: ReactNode }) => ReactE
 export interface TestConnectionOptions {
   baseUrl?: string;
   token?: string | null;
+  /**
+   * 登録済みサーバーとしてアクティブにする場合の serverId（/api/health の値）。
+   * 省略時は従来どおり接続中フィールドだけをセットする（登録・スコープは変えない）。
+   */
+  serverId?: string;
 }
 
 /** 接続済み状態（ApiClient 付き）をセットし、その client を返す。 */
@@ -26,6 +38,26 @@ export function setTestConnection(opts: TestConnectionOptions = {}): ApiClient {
   const baseUrl = opts.baseUrl ?? "http://localhost:8787";
   const token = opts.token ?? null;
   const client = new ApiClient({ baseUrl, token });
+  if (opts.serverId) {
+    const id = opts.serverId;
+    const prev = useConnection.getState().servers;
+    useConnection.setState({
+      servers: {
+        ...prev,
+        [id]: prev[id] ?? {
+          id,
+          name: null,
+          alias: null,
+          baseUrl,
+          hasToken: token != null,
+          lastConnectedAt: Date.now(),
+          addedAt: Date.now(),
+        },
+      },
+      activeServerId: id,
+      serverId: id,
+    });
+  }
   useConnection.setState({ client, status: "connected", baseUrl, token, error: null });
   return client;
 }
@@ -57,6 +89,8 @@ export function mockFetch(...responses: MockResponse[]): jest.Mock {
 /** プレイヤー・接続・ダウンロード状態を初期化する（各テストの beforeEach 用）。 */
 export function resetTestState(): void {
   resetPlayer();
+  resetConnection();
+  resetDownloadsScope();
   useConnection.setState({
     client: null,
     status: "idle",
