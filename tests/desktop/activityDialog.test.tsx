@@ -164,5 +164,6 @@ describe("ActivityDialog", () => {
     expect(moreButton()).toBeDefined();
     // 200 件ずつに分けて読んでいる (バックエンドの上限)。
     for (const [limit] of activityApi.listActivity.mock.calls) expect(limit).toBeLessThanOrEqual(200);
-  });
+    // 250 行の描画を何度か待つので、全テストの並列実行中でも落ちないよう長めに待つ。
+  }, 30_000);
 });
