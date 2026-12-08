@@ -46,6 +46,10 @@ pub fn forget_migrated(app_dir: &Path) {
         .remove(&key);
 }
 
+/// ライブラリの版 ([`Database::library_version`])。中身は一覧の ID 列キャッシュと同じ判定用の値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LibraryVersion(list_cache::Stamp);
+
 pub struct Database {
     pub(crate) conn: Connection,
     #[allow(dead_code)]
@@ -174,6 +178,33 @@ impl Database {
     ) -> Result<std::sync::Arc<Vec<i64>>> {
         self.lists.get_or_compute(list, compute)
     }
+
+    /// ライブラリの版を読む (計算を始める前に呼ぶ)。一覧以外のプロセス内キャッシュ用 (#297)。
+    /// 計算のあと [`Self::library_version_settled`] で覚えてよい値にし、使う前に
+    /// [`Self::library_revalidate`] で確かめる。判定は一覧の ID 列キャッシュ ([`list_cache`]) と同じ。
+    pub fn library_version(&self) -> LibraryVersion {
+        LibraryVersion(self.lists.stamp())
+    }
+
+    /// `before` から今までに書き込みが入っていなければ、覚えてよい版 (入っていたら None = 覚えない)。
+    pub fn library_version_settled(&self, before: LibraryVersion) -> Option<LibraryVersion> {
+        self.lists.settled(before.0).map(LibraryVersion)
+    }
+
+    /// `version` の時点から、ライブラリ (一覧に関係するテーブル) が書き換わっていなければ、
+    /// 今の時点に付け替えた版を返す (書き換わっていたら None)。呼び出し側は返った版で覚え直す。
+    ///
+    /// 確実に気づけるもの: このプロセスの、一覧に関係するテーブルへの書き込みと、DB の差し替え (復元)。
+    /// 別プロセス (や見張りの無いコネクション) の書き込みは data_version の変化で気づくが、前回の確認から
+    /// 今回の確認までのあいだに、このプロセスの (一覧に関係しない) コミットも入っていると、どちらの
+    /// せいで変わったか区別できず見落とす。一覧のキャッシュと同じく、呼び出し側で寿命 ([`list_cache::TTL`])
+    /// を設けて上限を決めること。
+    pub fn library_revalidate(&self, version: &LibraryVersion) -> Option<LibraryVersion> {
+        self.lists.revalidate(&version.0).map(LibraryVersion)
+    }
+
+    /// 一覧以外のプロセス内キャッシュの寿命 (一覧の ID 列キャッシュと同じ)。
+    pub const LIBRARY_CACHE_TTL: std::time::Duration = list_cache::TTL;
 
     /// このコネクションでは一覧の ID 列キャッシュを使わない (毎回計算し、覚えない)。
     /// HTTP API の問い合わせ用: 外部クライアントの検索が、デスクトップの一覧のキャッシュを追い出さない。
