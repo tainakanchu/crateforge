@@ -818,6 +818,32 @@ describe("hydrate が利用者の操作に追い越されても connecting の�
     expect(st.hydrated).toBe(true);
   });
 
+  it("削除の書き込み中に hydrate の確認が終わっても、消したサーバーを書き戻さない", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    const releaseProbe = gate(HOME_URL);
+    const p = useConnection.getState().hydrate();
+    await until(() => useConnection.getState().status === "connecting", "connecting");
+    // servers JSON の書き込みを止めて、削除を書き込み途中にする。
+    let releaseWrite: () => void = () => undefined;
+    const hold = new Promise<void>((r) => (releaseWrite = r));
+    setItem.mockImplementation(async (k: string, v: string) => {
+      if (k === SERVERS_STORE_KEYS.servers) await hold;
+      kv.set(k, v);
+    });
+    const removing = useConnection.getState().removeServer(PORTABLE);
+    releaseProbe();
+    await new Promise((r) => setTimeout(r, 20)); // hydrate の確認が終わる
+    releaseWrite();
+    await removing;
+    await p;
+    const st = useConnection.getState();
+    expect(st.status).toBe("connected");
+    expect(st.activeServerId).toBe(HOME);
+    expect(st.servers[PORTABLE]).toBeUndefined();
+    expect(registry().servers.map((e) => e.id)).toEqual([HOME]);
+  });
+
   it("確認中にアクティブを削除したら、hydrate の結果で戻さない", async () => {
     seedTwoServers();
     net[HOME_URL] = { serverId: HOME, token: "home-tok" };
@@ -845,9 +871,32 @@ describe("probeServer は最初に確かめられた応答で決める", () => {
     try {
       await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
       expect(useConnection.getState().baseUrl).toBe("http://10.0.0.7:8787");
+      // 登録 URL は外れたと確かめていないので書き換えない。
+      expect(useConnection.getState().servers[HOME].baseUrl).toBe(HOME_URL);
     } finally {
       release();
     }
+  });
+
+  it("登録 URL が猶予より遅れて答えても（VPN 等）、登録 URL を代替 URL で書き換えない", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    net["http://10.0.0.7:8787"] = { serverId: HOME, token: "home-tok" };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const release = gate(HOME_URL);
+    setTimeout(release, 600); // 猶予（300ms）より後に答える
+    await expect(useConnection.getState().switchServer(HOME)).resolves.toEqual({ ok: true });
+    // 今回は速い代替 URL でつなぐが、登録（永続化）は登録 URL のまま。
+    expect(useConnection.getState().baseUrl).toBe("http://10.0.0.7:8787");
+    expect(useConnection.getState().servers[HOME].baseUrl).toBe(HOME_URL);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
+    await new Promise((r) => setTimeout(r, 700));
+    // 代替 URL での再確認（オフラインからの復帰）でも書き換えない。
+    useConnection.setState({ status: "error", errorKind: "network", client: null });
+    await expect(useConnection.getState().recheck()).resolves.toBe(true);
+    expect(registry().servers.find((e) => e.id === HOME)?.baseUrl).toBe(HOME_URL);
   });
 
   it("登録 URL が猶予内に答えれば登録 URL を優先する", async () => {
@@ -1064,5 +1113,69 @@ describe("ペアリングし直しの候補（近くのサーバー）", () => {
     expect(st.activeServerId).toBe(HOME);
     expect(kv.get(serverTokenKey(HOME))).toBe("rotated");
     expect(kv.get(serverTokenKey(PORTABLE))).toBe("portable-tok");
+  });
+});
+
+describe("削除したサーバーのキュー", () => {
+  async function connectedHomeWithQueue() {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    usePlayer.setState({ queue: [makeTrack(1) as Track] });
+  }
+
+  it("アクティブ（キューの持ち主）を removeServer したらキューを消す", async () => {
+    await connectedHomeWithQueue();
+    await useConnection.getState().removeServer(HOME);
+    expect(usePlayer.getState().queue).toHaveLength(0);
+  });
+
+  it("一覧から消す disconnect でもキューを消し、一覧に残す disconnect では残す", async () => {
+    await connectedHomeWithQueue();
+    await useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    expect(usePlayer.getState().queue).toHaveLength(1);
+    await useConnection.getState().switchServer(HOME);
+    await useConnection.getState().disconnect();
+    expect(usePlayer.getState().queue).toHaveLength(0);
+  });
+
+  it("キューの持ち主でないサーバーを消してもキューは残す", async () => {
+    await connectedHomeWithQueue();
+    await useConnection.getState().removeServer(PORTABLE);
+    expect(usePlayer.getState().queue).toHaveLength(1);
+  });
+});
+
+describe("近くのサーバーからのペアリングし直し（addServer）", () => {
+  it("トークン不一致のアクティブを addServer でペアリングし直すと、同じエントリのトークンを更新して接続済みになる", async () => {
+    seedTwoServers();
+    net[HOME_URL] = { serverId: HOME, token: "rotated" };
+    await useConnection.getState().hydrate();
+    expect(useConnection.getState().errorKind).toBe("unauthorized");
+    await expect(useConnection.getState().addServer(HOME_URL, "rotated")).resolves.toEqual({ ok: true });
+    const st = useConnection.getState();
+    expect(Object.keys(st.servers).sort()).toEqual([HOME, PORTABLE].sort());
+    expect(st.status).toBe("connected");
+    expect(st.activeServerId).toBe(HOME);
+    expect(st.client?.token).toBe("rotated");
+    expect(kv.get(serverTokenKey(HOME))).toBe("rotated");
+  });
+
+  it("合成 id で登録した旧サーバーが serverId を出すようになってから addServer しても、重複登録せず付け替える", async () => {
+    const OLD_URL = "http://10.0.0.3:8787";
+    const synth = syntheticServerId(OLD_URL);
+    seedTwoServers();
+    const reg = registry();
+    kv.set(
+      SERVERS_STORE_KEYS.servers,
+      JSON.stringify({ ...reg, servers: [...reg.servers, entry(synth, OLD_URL, { hasToken: false })] }),
+    );
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    net[OLD_URL] = { serverId: "CCCCCCCCCCCCCCCC", token: "paired" };
+    await expect(useConnection.getState().addServer(OLD_URL, "paired")).resolves.toEqual({ ok: true });
+    const ids = Object.keys(useConnection.getState().servers).sort();
+    expect(ids).toEqual([HOME, PORTABLE, "CCCCCCCCCCCCCCCC"].sort());
+    expect(registry().servers.some((e) => e.id === synth)).toBe(false);
   });
 });

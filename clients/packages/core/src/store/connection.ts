@@ -638,12 +638,49 @@ let failoverInFlight: Promise<boolean> | null = null;
  */
 let opGen = 0;
 
+/**
+ * 進行中の登録の削除・切断（removeServer / disconnect）。追い越された hydrate が後から commit するときは
+ * これを待ってから確かめ直す（削除の書き込み途中に古い一覧で書き戻して、消したサーバーを復活させない）。
+ */
+let registryChangeInFlight: Promise<void> = Promise.resolve();
+
+function trackRegistryChange<T>(p: Promise<T>): Promise<T> {
+  const done = p.then(
+    () => undefined,
+    () => undefined,
+  );
+  registryChangeInFlight = Promise.all([registryChangeInFlight, done]).then(() => undefined);
+  return p;
+}
+
+/** 削除したサーバーが端末のデータ（キュー）の持ち主なら、キューを消す（そのダウンロードも消えるため）。 */
+function clearPlayerIfOwnedBy(id: string): void {
+  if (dataOwnerId !== id) return;
+  try {
+    usePlayer.getState().clear();
+  } catch (e) {
+    console.warn("[connection] clearing player on server removal failed:", e);
+  }
+}
+
 /** API 成功で lastOkAt を更新する最小間隔（毎リクエストで再描画しないため）。 */
 const LAST_OK_THROTTLE_MS = 5000;
 
 /** 疎通確認の結果（1 サーバー分）。 */
 type ProbeOutcome =
-  | { id: string; ok: true; url: string; token: string | null; health: Health }
+  | {
+      id: string;
+      ok: true;
+      /** 今回つなぐ URL。 */
+      url: string;
+      /**
+       * 登録に保存する URL。登録 URL が外れたと確かめられたときだけ代替 URL に変える
+       * （遅いだけの登録 URL（VPN 等）を LAN の代替 URL で上書きしない）。
+       */
+      entryUrl: string;
+      token: string | null;
+      health: Health;
+    }
   | { id: string; ok: false; error: unknown; mismatch: boolean };
 
 /** テスト用: ストアとモジュール内の状態を初期化する。 */
@@ -655,6 +692,7 @@ export function resetConnection(): void {
   // リスナー（onActiveServerChange / onServerIdRemap）は呼び出し側が解除する。
   recheckInFlight = null;
   failoverInFlight = null;
+  registryChangeInFlight = Promise.resolve();
   opGen++;
   useConnection.setState({
     baseUrl: null,
@@ -728,6 +766,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
    * 1 サーバーを登録 URL（＋ mDNS の代替 URL）で並行して疎通確認する。このサーバーだと確かめられた
    * 最初の応答で決め、残りは打ち切る（届かない URL のタイムアウトを待たない）。
    * 代替 URL が先に応答しても、登録 URL が PRIMARY_GRACE_MS 以内に応答すれば登録 URL を優先する。
+   * 猶予切れで代替 URL を使うときも、登録 URL はまだ外れていないので登録には残す（entryUrl）。
    */
   const probeServer = async (entry: ServerEntry, withAlts: boolean): Promise<ProbeOutcome> => {
     const token = await readToken(entry.id);
@@ -746,7 +785,14 @@ export const useConnection = create<ConnectionState>((set, get) => {
         controller.abort();
         resolve(o);
       };
-      const ok = (url: string, health: Health): ProbeOutcome => ({ id: entry.id, ok: true, url, token, health });
+      const ok = (url: string, health: Health, entryUrl = url): ProbeOutcome => ({
+        id: entry.id,
+        ok: true,
+        url,
+        entryUrl,
+        token,
+        health,
+      });
       const settleAll = () => {
         if (altWin) {
           finish(ok(altWin.url, altWin.health));
@@ -787,7 +833,8 @@ export const useConnection = create<ConnectionState>((set, get) => {
               }
               altWin = { url, health: r.health };
               const win = altWin;
-              grace = setTimeout(() => finish(ok(win.url, win.health)), PRIMARY_GRACE_MS);
+              // 猶予切れ: 今回は代替 URL でつなぐが、登録 URL は外れていないので書き換えない。
+              grace = setTimeout(() => finish(ok(win.url, win.health, entry.baseUrl)), PRIMARY_GRACE_MS);
             }
             pending -= 1;
             if (pending === 0) settleAll();
@@ -801,6 +848,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
    * - health の serverId で既存エントリと突き合わせる（同じ serverId なら URL が変わっても同じサーバー）。
    * - fromId が合成 id で serverId が分かったら付け替える（同じ URL の合成 id エントリも吸収する）。
    * - トークンは対象サーバーの分だけ書く（他サーバーのトークンは触らない）。
+   * - entryUrl は登録に保存する URL（省略時は baseUrl）。今回つなぐ URL（baseUrl）と分けられる。
    * 書き込み順は「トークン → アクティブ → servers JSON → 吸収した旧 id のトークン削除」。
    */
   const commit = async (args: {
@@ -808,8 +856,10 @@ export const useConnection = create<ConnectionState>((set, get) => {
     token: string | null;
     health: Health;
     fromId: string | null;
+    entryUrl?: string;
   }): Promise<void> => {
     const { baseUrl, token, health, fromId } = args;
+    const entryUrl = args.entryUrl ?? baseUrl;
     const realId = serverIdOf(health);
     const cur = get();
     const targetId = realId ?? fromId ?? syntheticServerId(baseUrl);
@@ -817,7 +867,9 @@ export const useConnection = create<ConnectionState>((set, get) => {
     if (fromId && fromId !== targetId) absorbed.add(fromId);
     if (realId) {
       for (const e of Object.values(cur.servers)) {
-        if (e.id !== targetId && isSyntheticServerId(e.id) && e.baseUrl === baseUrl) absorbed.add(e.id);
+        if (e.id !== targetId && isSyntheticServerId(e.id) && (e.baseUrl === baseUrl || e.baseUrl === entryUrl)) {
+          absorbed.add(e.id);
+        }
       }
     }
     const absorbedEntries = [...absorbed].map((id) => cur.servers[id]).filter((e): e is ServerEntry => !!e);
@@ -827,7 +879,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
       id: targetId,
       name: healthName(health) ?? base?.name ?? null,
       alias: base?.alias ?? absorbedEntries.find((e) => e.alias)?.alias ?? null,
-      baseUrl,
+      baseUrl: entryUrl,
       hasToken: !!token,
       lastConnectedAt: now,
       addedAt: Math.min(base?.addedAt ?? now, ...absorbedEntries.map((e) => e.addedAt)),
@@ -883,13 +935,64 @@ export const useConnection = create<ConnectionState>((set, get) => {
    * hydrate 自身のアクティブの確認結果で状態を戻す（"connecting" のまま止まって監視も止まるのを防ぐ）。
    */
   const settleSupersededHydrate = async (active: ServerEntry, res: ProbeOutcome | null) => {
+    // 追い越した削除・切断の書き込みが終わってから確かめる（途中で commit すると消したサーバーを書き戻す）。
+    await registryChangeInFlight;
     const cur = get();
-    if (cur.activeServerId !== active.id || cur.status !== "connecting" || cur.baseUrl !== active.baseUrl) return;
+    if (
+      cur.activeServerId !== active.id ||
+      !cur.servers[active.id] ||
+      cur.status !== "connecting" ||
+      cur.baseUrl !== active.baseUrl
+    ) {
+      return;
+    }
     if (res?.ok) {
-      await commit({ baseUrl: res.url, token: res.token, health: res.health, fromId: active.id });
+      await commit({ baseUrl: res.url, entryUrl: res.entryUrl, token: res.token, health: res.health, fromId: active.id });
       return;
     }
     set(res ? outcomeFailState(res) : { status: "idle" as const });
+  };
+
+  /** removeServer の本体（trackRegistryChange で包む）。 */
+  const removeServerImpl = async (id: string): Promise<void> => {
+    const cur = get();
+    if (!cur.servers[id]) return;
+    opGen++;
+    const servers = { ...cur.servers };
+    delete servers[id];
+    const wasActive = cur.activeServerId === id;
+    // そのサーバーのキュー（ダウンロードも消える）を残さない。
+    clearPlayerIfOwnedBy(id);
+    if (meta.lastServerId === id) meta = { ...meta, lastServerId: null };
+    // 旧ダウンロードの採用先が消えたら、最初に serverId が分かったサーバーへ採用させる（ネイティブと同じ）。
+    const legacyOwner = cur.legacyServerId === id;
+    const legacyServerId = legacyOwner ? null : cur.legacyServerId;
+    if (wasActive) await writeActive(null);
+    await persist(servers, legacyServerId);
+    await deleteToken(id);
+    // そのサーバーのダウンロード等を消す（downloads が購読）。
+    notifyRemoved(id, legacyOwner);
+    if (wasActive) {
+      // 別サーバーへ自動では繋がない: 削除は「このサーバーをやめる」操作で、勝手に別サーバーへ繋ぐと
+      // キューが消える・意図しないライブラリが出るため。接続先は一覧から選んでもらう。
+      set({
+        servers,
+        legacyServerId,
+        activeServerId: null,
+        baseUrl: null,
+        token: null,
+        client: null,
+        serverId: null,
+        status: "idle",
+        error: null,
+        errorKind: null,
+        checking: false,
+        lastOkAt: null,
+        switchingTo: null,
+      });
+    } else {
+      set({ servers, legacyServerId, switchingTo: cur.switchingTo === id ? null : cur.switchingTo });
+    }
   };
 
   /** 届いたサーバーの中から自動選択の対象を選ぶ（unauthorized・別サーバー応答は ok にならない）。 */
@@ -965,7 +1068,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
           return;
         }
         if (res.ok) {
-          await commit({ baseUrl: res.url, token: res.token, health: res.health, fromId: active.id });
+          await commit({ baseUrl: res.url, entryUrl: res.entryUrl, token: res.token, health: res.health, fromId: active.id });
           set({ hydrated: true });
           return;
         }
@@ -981,7 +1084,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
           return;
         }
         if (best && !holdsQueue()) {
-          await commit({ baseUrl: best.url, token: best.token, health: best.health, fromId: best.id });
+          await commit({ baseUrl: best.url, entryUrl: best.entryUrl, token: best.token, health: best.health, fromId: best.id });
           set({ hydrated: true });
           return;
         }
@@ -1090,7 +1193,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
           : { ok: false, error: describeApiError(res.error), errorKind: classifyApiError(res.error) };
       }
       try {
-        await commit({ baseUrl: res.url, token: res.token, health: res.health, fromId: id });
+        await commit({ baseUrl: res.url, entryUrl: res.entryUrl, token: res.token, health: res.health, fromId: id });
       } catch (e) {
         console.warn("[connection] switchServer persist failed:", e);
         set({ switchingTo: null });
@@ -1099,44 +1202,7 @@ export const useConnection = create<ConnectionState>((set, get) => {
       return { ok: true };
     },
 
-    removeServer: async (id) => {
-      const cur = get();
-      if (!cur.servers[id]) return;
-      opGen++;
-      const servers = { ...cur.servers };
-      delete servers[id];
-      const wasActive = cur.activeServerId === id;
-      if (meta.lastServerId === id) meta = { ...meta, lastServerId: null };
-      // 旧ダウンロードの採用先が消えたら、最初に serverId が分かったサーバーへ採用させる（ネイティブと同じ）。
-      const legacyOwner = cur.legacyServerId === id;
-      const legacyServerId = legacyOwner ? null : cur.legacyServerId;
-      if (wasActive) await writeActive(null);
-      await persist(servers, legacyServerId);
-      await deleteToken(id);
-      // そのサーバーのダウンロード等を消す（downloads が購読）。
-      notifyRemoved(id, legacyOwner);
-      if (wasActive) {
-        // 別サーバーへ自動では繋がない: 削除は「このサーバーをやめる」操作で、勝手に別サーバーへ繋ぐと
-        // キューが消える・意図しないライブラリが出るため。接続先は一覧から選んでもらう。
-        set({
-          servers,
-          legacyServerId,
-          activeServerId: null,
-          baseUrl: null,
-          token: null,
-          client: null,
-          serverId: null,
-          status: "idle",
-          error: null,
-          errorKind: null,
-          checking: false,
-          lastOkAt: null,
-          switchingTo: null,
-        });
-      } else {
-        set({ servers, legacyServerId, switchingTo: cur.switchingTo === id ? null : cur.switchingTo });
-      }
-    },
+    removeServer: (id) => trackRegistryChange(removeServerImpl(id)),
 
     renameServer: async (id, alias) => {
       const cur = get().servers[id];
@@ -1150,61 +1216,68 @@ export const useConnection = create<ConnectionState>((set, get) => {
       await persist(servers);
     },
 
-    disconnect: async (opts) => {
-      opGen++;
-      const cur = get();
-      const id = cur.activeServerId;
-      const entry = id ? cur.servers[id] : null;
-      const keepUrl = !!opts?.keepUrl && !!cur.baseUrl;
-      const keepToken = keepUrl && !!opts?.keepToken && !!cur.token;
-      const servers = { ...cur.servers };
-      let legacyServerId = cur.legacyServerId;
-      let removedId: string | null = null;
-      const legacyOwner = id != null && cur.legacyServerId === id;
-      if (entry && id) {
-        if (!keepUrl) {
-          removedId = id;
-          // 既定: 一覧からもトークンごと消す（従来の「接続先を破棄」）。
-          delete servers[id];
-          if (legacyServerId === id) legacyServerId = null;
-          meta = { lastServerId: null, pendingBaseUrl: null };
-        } else {
-          servers[id] = { ...entry, hasToken: keepToken };
-          meta = { lastServerId: id, pendingBaseUrl: null };
-        }
-      } else {
-        // 登録前の入力（接続失敗の再試行中）を切断: 入力値だけを退避として扱う。
-        meta = { lastServerId: null, pendingBaseUrl: keepUrl ? cur.baseUrl : null };
-      }
-      await writeActive(null);
-      await writeRegistry(servers, meta, legacyServerId);
-      if (entry && id) {
-        if (!keepToken) await deleteToken(id);
-        await SecureStore.deleteItemAsync(SERVERS_STORE_KEYS.pendingToken);
-      } else if (keepToken) {
-        await SecureStore.setItemAsync(SERVERS_STORE_KEYS.pendingToken, cur.token as string);
-      } else {
-        await SecureStore.deleteItemAsync(SERVERS_STORE_KEYS.pendingToken);
-      }
-      set({
-        servers,
-        legacyServerId,
-        activeServerId: null,
-        baseUrl: null,
-        token: null,
-        lastBaseUrl: keepUrl ? cur.baseUrl : null,
-        lastToken: keepToken ? cur.token : null,
-        client: null,
-        serverId: null,
-        status: "idle",
-        error: null,
-        errorKind: null,
-        checking: false,
-        lastOkAt: null,
-        switchingTo: null,
-      });
-      if (removedId) notifyRemoved(removedId, legacyOwner);
-    },
+    disconnect: (opts) =>
+      trackRegistryChange(
+        (async () => {
+          opGen++;
+          const cur = get();
+          const id = cur.activeServerId;
+          const entry = id ? cur.servers[id] : null;
+          const keepUrl = !!opts?.keepUrl && !!cur.baseUrl;
+          const keepToken = keepUrl && !!opts?.keepToken && !!cur.token;
+          const servers = { ...cur.servers };
+          let legacyServerId = cur.legacyServerId;
+          let removedId: string | null = null;
+          const legacyOwner = id != null && cur.legacyServerId === id;
+          if (entry && id) {
+            if (!keepUrl) {
+              removedId = id;
+              // 既定: 一覧からもトークンごと消す（従来の「接続先を破棄」）。
+              delete servers[id];
+              if (legacyServerId === id) legacyServerId = null;
+              meta = { lastServerId: null, pendingBaseUrl: null };
+            } else {
+              servers[id] = { ...entry, hasToken: keepToken };
+              meta = { lastServerId: id, pendingBaseUrl: null };
+            }
+          } else {
+            // 登録前の入力（接続失敗の再試行中）を切断: 入力値だけを退避として扱う。
+            meta = { lastServerId: null, pendingBaseUrl: keepUrl ? cur.baseUrl : null };
+          }
+          await writeActive(null);
+          await writeRegistry(servers, meta, legacyServerId);
+          if (entry && id) {
+            if (!keepToken) await deleteToken(id);
+            await SecureStore.deleteItemAsync(SERVERS_STORE_KEYS.pendingToken);
+          } else if (keepToken) {
+            await SecureStore.setItemAsync(SERVERS_STORE_KEYS.pendingToken, cur.token as string);
+          } else {
+            await SecureStore.deleteItemAsync(SERVERS_STORE_KEYS.pendingToken);
+          }
+          set({
+            servers,
+            legacyServerId,
+            activeServerId: null,
+            baseUrl: null,
+            token: null,
+            lastBaseUrl: keepUrl ? cur.baseUrl : null,
+            lastToken: keepToken ? cur.token : null,
+            client: null,
+            serverId: null,
+            status: "idle",
+            error: null,
+            errorKind: null,
+            checking: false,
+            lastOkAt: null,
+            switchingTo: null,
+          });
+          if (removedId) {
+            // 一覧から消したサーバーのキュー・ダウンロードを残さない。
+            clearPlayerIfOwnedBy(removedId);
+            notifyRemoved(removedId, legacyOwner);
+          }
+        })(),
+      ),
 
     recheck: (opts) => {
       if (recheckInFlight) return recheckInFlight;
@@ -1230,16 +1303,16 @@ export const useConnection = create<ConnectionState>((set, get) => {
             return false;
           }
           // 未登録（接続画面での connect が失敗 → オフライン再試行で復帰。round-2 M5）・復帰直後・
-          // URL/名前/id が変わったときだけ保存する（定期的な死活監視では書き直さない）。
+          // 名前/id が変わったときだけ保存する（定期的な死活監視では書き直さない）。
+          // 今の URL が代替 URL（mDNS）でも登録 URL は書き換えない（登録 URL が外れたと確かめたのは probeServer だけ）。
           const needsCommit =
             !entry ||
             cur.status !== "connected" ||
-            entry.baseUrl !== baseUrl ||
             (realId != null && realId !== entry.id) ||
             (healthName(health) != null && healthName(health) !== entry.name);
           if (needsCommit) {
             try {
-              await commit({ baseUrl, token, health, fromId: activeServerId });
+              await commit({ baseUrl, entryUrl: entry?.baseUrl ?? baseUrl, token, health, fromId: activeServerId });
               return true;
             } catch (e) {
               // 保存に失敗しても今回の接続は使える（次の復帰時に保存し直す）。
@@ -1293,7 +1366,13 @@ export const useConnection = create<ConnectionState>((set, get) => {
         const self = outcomes.find((o) => o.id === activeId);
         const target = self?.ok ? self : holdsQueue() ? null : pickReachable(outcomes, activeId);
         if (!target || !target.ok) return false;
-        await commit({ baseUrl: target.url, token: target.token, health: target.health, fromId: target.id });
+        await commit({
+          baseUrl: target.url,
+          entryUrl: target.entryUrl,
+          token: target.token,
+          health: target.health,
+          fromId: target.id,
+        });
         return true;
       };
       failoverInFlight = run()

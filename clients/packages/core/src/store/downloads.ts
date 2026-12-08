@@ -147,6 +147,8 @@ export interface DownloadFailure {
 export interface OtherServersUsage {
   count: number;
   bytes: number;
+  /** 今見えていない保存済みプレイリストの数（曲が無くても消せるように数える）。 */
+  playlists: number;
 }
 
 export interface DownloadsState {
@@ -248,6 +250,11 @@ let hiddenEntries: DownloadEntry[] = [];
 let hiddenPlaylists: DownloadedPlaylist[] = [];
 /** スコープが変わるたびに増える世代（進行中の DL・同期の結果を古いスコープに混ぜない）。 */
 let scopeGen = 0;
+/**
+ * 登録から削除したサーバー id。削除時に進行中だった DL が後から終わっても記録しない（ファイルも消す）。
+ * 同じ id がまた登録されたら外す。
+ */
+const removedServerIds = new Set<string>();
 
 function inScope(serverId: string | undefined, sc: DownloadScope): boolean {
   if (sc.kind === "all") return true;
@@ -261,6 +268,7 @@ function hiddenUsage(): OtherServersUsage {
   return {
     count: hiddenEntries.length,
     bytes: hiddenEntries.reduce((sum, e) => sum + (e.bytes || 0), 0),
+    playlists: hiddenPlaylists.length,
   };
 }
 
@@ -322,6 +330,7 @@ function sameScope(a: DownloadScope, b: DownloadScope): boolean {
 /** テスト用: スコープと退避分を初期化する（全件表示に戻す）。 */
 export function resetDownloadsScope(): void {
   scope = { kind: "all" };
+  removedServerIds.clear();
   hiddenEntries = [];
   hiddenPlaylists = [];
   scopeGen++;
@@ -473,7 +482,7 @@ function failurePatch(
 
 export const useDownloads = create<DownloadsState>((set, get) => ({
   entries: {},
-  otherServers: { count: 0, bytes: 0 },
+  otherServers: { count: 0, bytes: 0, playlists: 0 },
   downloading: {},
   failed: {},
   lastFailure: null,
@@ -574,6 +583,11 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       set((s) => {
         const downloading = { ...s.downloading };
         delete downloading[track.trackId];
+        if (entry.serverId != null && removedServerIds.has(entry.serverId)) {
+          // DL 中にそのサーバーが登録から削除された: 記録せずファイルも消す。
+          deleteFiles([entry]);
+          return { downloading };
+        }
         if (gen !== scopeGen && !inScope(entry.serverId, scope)) {
           // 切替後に終わった別サーバーの DL は退避側へ（記録は残す）。
           hiddenEntries = [...hiddenEntries.filter((e) => !sameTrack(e, entry)), entry];
@@ -871,9 +885,16 @@ function deleteFiles(entries: readonly DownloadEntry[]): void {
   }
 }
 
-/** そのサーバーの記録か（serverId 無しの旧データは、移行元サーバーなら持ち主とみなす）。 */
-function ownedBy(x: { serverId?: string }, serverId: string, legacyOwner: boolean): boolean {
-  return x.serverId === serverId || (legacyOwner && x.serverId == null);
+/**
+ * そのサーバーの記録か。serverId 無しの記録は、移行元サーバーなら #92 以前の旧データ
+ * （移行時刻より前のもの。採用と同じ判定）だけを持ち主とみなす。
+ */
+function ownedBy(
+  x: { serverId?: string; createdAt: number },
+  serverId: string,
+  legacyOwner: boolean,
+): boolean {
+  return x.serverId === serverId || (legacyOwner && isLegacyRecord(x, getLegacyCutoff()));
 }
 
 /** 同じ記録か（同じサーバーの同じ trackId）。 */
@@ -983,6 +1004,10 @@ onServerIdRemap((from, to) => {
 
 // サーバーを登録から削除したら、そのサーバーのダウンロードも消す（見えないまま容量を使い続けない）。
 onServerRemoved((id, legacyOwner) => {
+  // 進行中の DL・同期を止め、終わったものも記録させない。
+  removedServerIds.add(id);
+  // 見せているサーバーなら、そのサーバーの一括 DL・同期も止める（他サーバーの削除では止めない）。
+  if (scope.kind === "server" && scope.id === id) scopeGen++;
   const { entries, playlists } = allRecords();
   const removed = entries.filter((e) => ownedBy(e, id, legacyOwner));
   const removedPlaylists = playlists.filter((p) => ownedBy(p, id, legacyOwner));
@@ -998,6 +1023,7 @@ onServerRemoved((id, legacyOwner) => {
 
 // アクティブサーバーの切替（と合成 id → serverId の付け替え）に追従する。
 useConnection.subscribe((s, prev) => {
+  for (const id of removedServerIds) if (s.servers[id]) removedServerIds.delete(id);
   if (
     s.activeServerId === prev.activeServerId &&
     s.servers === prev.servers &&

@@ -387,7 +387,7 @@ describe("切断状態で再起動したとき", () => {
     await useConnection.getState().hydrate();
     expect(useConnection.getState().activeServerId).toBeNull();
     expect(Object.keys(useDownloads.getState().entries)).toEqual(["1"]);
-    expect(useDownloads.getState().otherServers).toEqual({ count: 1, bytes: 10 });
+    expect(useDownloads.getState().otherServers).toEqual({ count: 1, bytes: 10, playlists: 0 });
   });
 
   it("connection → downloads の順でも同じ", async () => {
@@ -477,7 +477,7 @@ describe("削除したサーバーのダウンロード", () => {
   afterEach(() => deleteSpy.mockRestore());
 
   it("他サーバーの分の件数・容量を出す", () => {
-    expect(useDownloads.getState().otherServers).toEqual({ count: 2, bytes: 20 });
+    expect(useDownloads.getState().otherServers).toEqual({ count: 2, bytes: 20, playlists: 1 });
     expect(useDownloads.getState().serverBytes(PORTABLE)).toBe(20);
     expect(useDownloads.getState().serverBytes(HOME)).toBe(10);
   });
@@ -487,16 +487,89 @@ describe("削除したサーバーのダウンロード", () => {
     expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`)).toEqual([`1@${HOME}`]);
     expect(savedPlaylists()).toEqual([]);
     expect(deleted.sort()).toEqual([dlEntry(2, PORTABLE).localUri, dlEntry(3, PORTABLE).localUri].sort());
-    expect(useDownloads.getState().otherServers).toEqual({ count: 0, bytes: 0 });
+    expect(useDownloads.getState().otherServers).toEqual({ count: 0, bytes: 0, playlists: 0 });
     expect(useDownloads.getState().entries[1]).toBeDefined();
   });
 
-  it("clearOtherServers で今見えていない分だけを消す", async () => {
+  it("clearOtherServers で今見えていない分だけを消す（プレイリストも）", async () => {
     await useDownloads.getState().clearOtherServers();
     expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`)).toEqual([`1@${HOME}`]);
+    expect(savedPlaylists()).toEqual([]);
     expect(deleted).toHaveLength(2);
-    expect(useDownloads.getState().otherServers).toEqual({ count: 0, bytes: 0 });
+    expect(useDownloads.getState().otherServers).toEqual({ count: 0, bytes: 0, playlists: 0 });
     expect(Object.keys(useDownloads.getState().entries)).toEqual(["1"]);
+  });
+
+  it("アクティブを removeServer したら見えている分を消す（他サーバーの分は残す）", async () => {
+    await useConnection.getState().removeServer(HOME);
+    expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`).sort()).toEqual([`2@${PORTABLE}`, `3@${PORTABLE}`]);
+    expect(deleted).toEqual([dlEntry(1, HOME).localUri]);
+    expect(useDownloads.getState().entries).toEqual({});
+  });
+
+  it("「切断して一覧から削除」（disconnect）でもそのサーバーの分を消し、一覧に残す切断では消さない", async () => {
+    useConnection.setState({ baseUrl: "http://10.0.0.1:8787" });
+    await useConnection.getState().disconnect({ keepUrl: true, keepToken: true });
+    expect(deleted).toEqual([]);
+    activate(HOME);
+    useConnection.setState({ baseUrl: "http://10.0.0.1:8787" });
+    await useConnection.getState().disconnect();
+    expect(deleted).toEqual([dlEntry(1, HOME).localUri]);
+    expect(savedIndex().every((e) => e.serverId === PORTABLE)).toBe(true);
+  });
+
+  it("採用された旧データは、採用したサーバーの削除で一緒に消える", async () => {
+    files.set("index.json", JSON.stringify([dlEntry(1, HOME), dlEntry(2, PORTABLE), dlEntry(3)]));
+    await useDownloads.getState().hydrate();
+    activate(HOME, null); // 移行元が無い → 最初に serverId が分かった HOME が採用
+    expect(useDownloads.getState().entries[3].serverId).toBe(HOME);
+    useConnection.setState({ baseUrl: "http://10.0.0.1:8787" });
+    await useConnection.getState().disconnect();
+    expect(deleted.sort()).toEqual([dlEntry(1, HOME).localUri, dlEntry(3).localUri].sort());
+    expect(savedIndex().map((e) => `${e.trackId}@${e.serverId}`)).toEqual([`2@${PORTABLE}`]);
+  });
+
+  it("移行元の削除で消す serverId 無しの記録は、移行時刻より前のもの（旧データ）だけ", async () => {
+    const synth = "url-0badc0de";
+    seedRegistry({ migratedAt: 1000 });
+    await useConnection.getState().hydrate(); // 移行時刻を読み込む
+    useConnection.setState({
+      servers: { ...SERVERS, [synth]: server(synth, "http://10.0.0.3:8787") },
+      activeServerId: HOME,
+      legacyServerId: synth,
+    });
+    const fresh = { ...dlEntry(5), createdAt: 5000 };
+    files.set("index.json", JSON.stringify([dlEntry(1, HOME), dlEntry(4), fresh]));
+    await useDownloads.getState().hydrate();
+    await useConnection.getState().removeServer(synth);
+    expect(savedIndex().map((e) => e.trackId).sort()).toEqual([1, 5]);
+    expect(deleted).toEqual([dlEntry(4).localUri]);
+  });
+
+  it("DL 中にそのサーバー（アクティブ）を削除したら、終わった DL を記録せずファイルも消す", async () => {
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    await until(() => audioCalls().length === 1, "download");
+    await useConnection.getState().removeServer(HOME);
+    finish();
+    await p;
+    expect(useDownloads.getState().entries[7]).toBeUndefined();
+    expect(savedIndex().some((e) => e.trackId === 7)).toBe(false);
+    expect(deleted).toContain("file:///mock/downloaded");
+  });
+
+  it("切替後に DL が終わる前に元のサーバーを削除しても、記録を残さない", async () => {
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().downloadTrack(makeTrack(7) as Track);
+    await until(() => audioCalls().length === 1, "download");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    await useConnection.getState().removeServer(HOME);
+    finish();
+    await p;
+    expect(savedIndex().some((e) => e.trackId === 7)).toBe(false);
+    expect(useDownloads.getState().otherServers.count).toBe(0);
   });
 
   it("移行元サーバーを削除したら、未採用の旧データ（serverId 無し）も消す", async () => {
