@@ -610,6 +610,76 @@ fn file_db_cache_is_shared_across_connections_and_sees_their_writes() {
     assert_similar_matches_reference(&b, "file db");
 }
 
+/// `read_txn` のスナップショットで読む間は、別コネクションが後から読んで覚えた (スナップショットより
+/// 新しい) 行を返さない。C の計算の途中 (世代を読んだ後・行を読む前) に B の書き込みを挟み、
+/// 「古い世代のキーで新しい行を覚える」状況も作る。
+#[test]
+fn read_snapshot_never_sees_newer_cached_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Database::open(dir.path()).unwrap();
+    seed_library(&a);
+    let b = Database::open(dir.path()).unwrap();
+    let c = Database::open(dir.path()).unwrap();
+
+    let snapshot_rows = json(&a.get_all_analysis().unwrap());
+    let tx = a.read_txn().unwrap();
+    // DEFERRED なので最初の読み取りでスナップショットが決まる。
+    assert_eq!(json(&*a.get_all_analysis_cached().unwrap()), snapshot_rows);
+
+    // C が世代 G を読んだ直後に B が解析を追加 (G+1) し、C はその後の行を読む。
+    super::analysis::BEFORE_ANALYSIS_LOAD.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            b.upsert_analysis(&pid(9), &new_analysis(9, 1)).unwrap();
+        }));
+    });
+    let from_c = c.get_all_analysis_cached().unwrap();
+    assert!(from_c.iter().any(|x| x.track_id == 9), "C は B の書き込み後の行を読んでいる");
+    // ほかの自動コミットの読み手でキャッシュを埋める。
+    let fresh = assert_cache_fresh(&c, "c after b's write");
+    assert!(fresh.iter().any(|x| x.track_id == 9));
+
+    // A はスナップショットの内容のまま (キャッシュの新しい行を返さない)。
+    let in_tx = a.get_all_analysis_cached().unwrap();
+    assert_eq!(json(&*in_tx), snapshot_rows, "スナップショット中は時点の行");
+    assert!(in_tx.iter().all(|x| x.track_id != 9));
+    drop(tx);
+    // スナップショットを抜ければ最新 (キャッシュ) を使う。
+    let after = assert_cache_fresh(&a, "after snapshot");
+    assert!(Arc::ptr_eq(&after, &fresh));
+}
+
+/// 世代を読んでから行を読むまでの間に書き込みが入ったら、その行を古い世代のキーで覚えない。
+#[test]
+fn write_between_generation_read_and_load_is_not_cached_under_old_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Database::open(dir.path()).unwrap();
+    seed_library(&a);
+    let b = Database::open(dir.path()).unwrap();
+    let old_key = super::generation::current(&a.conn, "analysis").unwrap();
+
+    super::analysis::BEFORE_ANALYSIS_LOAD.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            b.upsert_analysis(&pid(9), &new_analysis(9, 1)).unwrap();
+        }));
+    });
+    let raced = a.get_all_analysis_cached().unwrap();
+    assert!(raced.iter().any(|x| x.track_id == 9));
+    assert_ne!(
+        a.analysis_cache.stored_key(),
+        Some(old_key),
+        "書き込みを挟んだ計算結果を古い世代で覚えない"
+    );
+
+    // 以後の読み出しは今の内容で、次からはキャッシュが効く。
+    let next = assert_cache_fresh(&a, "after race");
+    assert!(next.iter().any(|x| x.track_id == 9));
+    assert!(!Arc::ptr_eq(&raced, &next), "挟まれた計算の結果は覚えていない");
+    let new_key = super::generation::current(&a.conn, "analysis").unwrap();
+    assert!(new_key.value > old_key.value);
+    assert_eq!(a.analysis_cache.stored_key(), Some(new_key));
+    assert!(Arc::ptr_eq(&next, &a.get_all_analysis_cached().unwrap()));
+}
+
 // ---------------------------------------------------------------------------
 // 6. 復元
 // ---------------------------------------------------------------------------

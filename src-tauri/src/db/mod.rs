@@ -1317,6 +1317,63 @@ mod tests {
         assert_eq!(row, ("AAAAAAAAAAAAAAAA".to_string(), 5, 128.5));
     }
 
+    /// 旧スキーマから migrate した後も、解析キャッシュの世代を進めるトリガが張られていて、
+    /// track_analysis への書き込みで世代が進む (migrate_track_analysis がテーブルを作り直しても消えない)。
+    #[test]
+    fn generation_triggers_exist_after_legacy_migration() {
+        let conn = legacy_analysis_connection();
+        conn.execute_batch(
+            "INSERT INTO tracks (track_id, persistent_id) VALUES (5, 'AAAAAAAAAAAAAAAA');
+             INSERT INTO track_analysis (track_id, version, analyzed_at, bpm)
+             VALUES (5, 2, '2026-01-02T03:04:05Z', 128.5);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let triggers: HashSet<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'cg\\_%' ESCAPE '\\'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for name in [
+            "cg_analysis_insert",
+            "cg_analysis_update_v2",
+            "cg_analysis_delete",
+            "cg_tracks_insert",
+            "cg_tracks_delete",
+            "cg_tracks_update_analysis_v2",
+        ] {
+            assert!(triggers.contains(name), "trigger {name} missing: {triggers:?}");
+        }
+
+        let gen = |conn: &Connection| generation::current(conn, "analysis").unwrap().value;
+        let g0 = gen(&conn);
+        conn.execute(
+            "UPDATE track_analysis SET bpm = 130.0 WHERE persistent_id = 'AAAAAAAAAAAAAAAA'",
+            [],
+        )
+        .unwrap();
+        let g1 = gen(&conn);
+        assert!(g1 > g0, "analysis update");
+        conn.execute(
+            "INSERT INTO tracks (track_id, persistent_id) VALUES (6, 'BBBBBBBBBBBBBBBB')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track_analysis (persistent_id, track_id, version) VALUES ('BBBBBBBBBBBBBBBB', 6, 2)",
+            [],
+        )
+        .unwrap();
+        let g2 = gen(&conn);
+        assert!(g2 > g1, "tracks / analysis insert");
+        conn.execute("DELETE FROM track_analysis WHERE track_id = 6", []).unwrap();
+        assert!(gen(&conn) > g2, "analysis delete");
+    }
+
     #[test]
     fn merge_preserves_app_owned_track_fields() {
         let db = Database::open_memory().unwrap();

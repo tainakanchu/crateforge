@@ -58,6 +58,21 @@ const FROM_ANALYSIS: &str = "track_analysis a LEFT JOIN tracks t ON t.track_id =
 /// 有効性は世代キー ([`generation`]) で判定する。
 pub(crate) type AnalysisCache = Arc<GenSlot<Vec<TrackAnalysis>>>;
 
+#[cfg(test)]
+thread_local! {
+    /// テスト用: [`Database::get_all_analysis_cached`] が世代を読んだ後・行を読む前に 1 回だけ呼ぶ
+    /// (その間に別コネクションの書き込みを挟むため)。
+    pub(crate) static BEFORE_ANALYSIS_LOAD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_before_analysis_load_hook() {
+    if let Some(f) = BEFORE_ANALYSIS_LOAD.with(|h| h.borrow_mut().take()) {
+        f();
+    }
+}
+
 /// DB のスコープごとのキャッシュ。ファイルの DB (`Some(path)`) はパスごとに共有し、
 /// 都度 `Database::open` する別コネクションからも同じものを使う。インメモリ DB (`None`) は個体ごと。
 pub(crate) fn analysis_cache_for(path: Option<&str>) -> AnalysisCache {
@@ -219,17 +234,25 @@ impl Database {
     /// 読み直す。世代が読めない (古い DB で `cache_generation` が無い等) ときはキャッシュせずに
     /// 直接読む。HTTP API の `bypass_list_cache` はここには効かない (Tauri と LAN API で共用する)。
     pub fn get_all_analysis_cached(&self) -> Result<Arc<Vec<TrackAnalysis>>> {
-        // 世代は **データより先に** 読む。読んだ後に書き込みが挟まっても、新しいデータに
-        // 古い世代が付くだけ (= 次回は必ず読み直し) で、古いデータを返すことはない。
+        // トランザクションの中ではキャッシュを一切使わず、このコネクションで直接読む。
+        // - 読み取りスナップショット (`read_txn`: XML 書き出し・USB 書き出し) は、キャッシュの
+        //   エントリ (別コネクションが後から読んだ内容) と時点が一致する保証がない。
+        // - 書き込み中なら、まだコミットしていない (ロールバックされうる) 内容を読んでいる。
+        if !self.conn.is_autocommit() {
+            return Ok(Arc::new(self.get_all_analysis()?));
+        }
+        // 世代は **データより先に** 読み、データを読んだ後にもう一度読む。その間に書き込みが
+        // 入っていたら (世代が進んでいたら)、読んだ行がその世代の内容と言い切れないので覚えない。
         let Some(key) = generation::current(&self.conn, "analysis") else {
             return Ok(Arc::new(self.get_all_analysis()?));
         };
-        // トランザクションの中では、まだコミットしていない (ロールバックされうる) 内容と
-        // 世代を読んでいるかもしれないので覚えない (コミット済みの内容で覚えたエントリは使ってよい:
-        // 世代はコミットのたびに単調に増えるので、未コミットの世代値と一致することはない)。
-        let store = self.conn.is_autocommit();
-        self.analysis_cache
-            .get_or_try_insert(key, store, || self.get_all_analysis())
+        self.analysis_cache.get_or_try_insert_checked(key, || {
+            #[cfg(test)]
+            run_before_analysis_load_hook();
+            let rows = self.get_all_analysis()?;
+            let unchanged = generation::current(&self.conn, "analysis") == Some(key);
+            Ok((rows, unchanged))
+        })
     }
 
     /// 指定曲が「現行バージョンで解析済み」かどうか。未解析・旧バージョンなら true。

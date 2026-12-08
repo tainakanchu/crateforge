@@ -173,24 +173,38 @@ impl<V> GenSlot<V> {
     }
 
     /// `key` と一致するエントリがあれば返す。無ければ `compute` し、`store` なら覚える。
-    ///
-    /// - 計算中はロックを持たない (重い計算で他の読み出しを塞がない)。同時に 2 本が計算した
-    ///   場合は、どちらもその key で正しい値なので、どちらが残っても問題ない。
-    /// - 計算がエラーなら何も覚えない。
-    /// - 覚えているエントリが同じ DB・同じエポックでより新しい世代なら置き換えない
-    ///   (遅れて終わった古い世代の計算で、新しい世代のエントリを追い出さない)。
+    /// ([`Self::get_or_try_insert_checked`] の、覚えるかどうかを先に決める版。テスト用)
+    #[cfg(test)]
     pub(crate) fn get_or_try_insert<E>(
         &self,
         key: GenKey,
         store: bool,
         compute: impl FnOnce() -> std::result::Result<V, E>,
     ) -> std::result::Result<Arc<V>, E> {
+        self.get_or_try_insert_checked(key, || compute().map(|v| (v, store)))
+    }
+
+    /// `key` と一致するエントリがあれば返す。無ければ `compute` し、`compute` が返した
+    /// フラグが true のときだけ覚える (計算の途中で世代が進んでいないか、計算の後に確かめて
+    /// 決めるため)。
+    ///
+    /// - 計算中はロックを持たない (重い計算で他の読み出しを塞がない)。同時に 2 本が計算した
+    ///   場合は、どちらもその key で正しい値なので、どちらが残っても問題ない。
+    /// - 計算がエラーなら何も覚えない。
+    /// - 覚えているエントリが同じ DB・同じエポックでより新しい世代なら置き換えない
+    ///   (遅れて終わった古い世代の計算で、新しい世代のエントリを追い出さない)。
+    pub(crate) fn get_or_try_insert_checked<E>(
+        &self,
+        key: GenKey,
+        compute: impl FnOnce() -> std::result::Result<(V, bool), E>,
+    ) -> std::result::Result<Arc<V>, E> {
         if let Some((k, v)) = self.lock().as_ref() {
             if *k == key {
                 return Ok(Arc::clone(v));
             }
         }
-        let value = Arc::new(compute()?);
+        let (value, store) = compute()?;
+        let value = Arc::new(value);
         if store {
             let mut inner = self.lock();
             let newer_exists = inner.as_ref().is_some_and(|(k, _)| {
@@ -201,6 +215,12 @@ impl<V> GenSlot<V> {
             }
         }
         Ok(value)
+    }
+
+    /// テスト用: 覚えているエントリの世代キー。
+    #[cfg(test)]
+    pub(crate) fn stored_key(&self) -> Option<GenKey> {
+        self.lock().as_ref().map(|(k, _)| *k)
     }
 
     /// テスト用: 覚えている値を捨てる。
