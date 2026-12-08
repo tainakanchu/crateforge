@@ -293,7 +293,7 @@ fn trim_dir(root: &Path, cap: u64, target: u64, now: SystemTime) -> TrimStats {
         Ok(rd) => rd,
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("artwork thumb cache scan failed: {e}");
+                crate::elog!("artwork thumb cache scan failed: {e}");
             }
             return stats;
         }
@@ -312,7 +312,7 @@ fn trim_dir(root: &Path, cap: u64, target: u64, now: SystemTime) -> TrimStats {
         let files = match std::fs::read_dir(&shard_path) {
             Ok(rd) => rd,
             Err(e) => {
-                eprintln!("artwork thumb cache scan failed: {e}");
+                crate::elog!("artwork thumb cache scan failed: {e}");
                 continue;
             }
         };
@@ -329,7 +329,7 @@ fn trim_dir(root: &Path, cap: u64, target: u64, now: SystemTime) -> TrimStats {
                 // クラッシュ等で残った一時ファイル。書き込み中の可能性がある新しいものは残す。
                 match std::fs::remove_file(&path) {
                     Ok(()) => stats.stale_temps += 1,
-                    Err(e) => eprintln!("artwork thumb cache: remove temp failed: {e}"),
+                    Err(e) => crate::elog!("artwork thumb cache: remove temp failed: {e}"),
                 }
             }
         }
@@ -351,7 +351,7 @@ fn trim_dir(root: &Path, cap: u64, target: u64, now: SystemTime) -> TrimStats {
                 }
                 // 並行して消えた場合も「無くなった」ので減算する。
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => total -= len,
-                Err(e) => eprintln!("artwork thumb cache: evict failed: {e}"),
+                Err(e) => crate::elog!("artwork thumb cache: evict failed: {e}"),
             }
         }
     }
@@ -378,7 +378,7 @@ fn trim_locked(guard: &TrimGuard<'_>, root: &Path, now: SystemTime) -> TrimStats
     let stats = trim_dir(root, budget.cap, budget.target, now);
     budget.used.store(stats.remaining_bytes, Ordering::Relaxed);
     if stats.evicted_files > 0 || stats.stale_temps > 0 {
-        eprintln!(
+        crate::elog!(
             "artwork thumb cache trimmed: evicted {} files ({} bytes), {} stale temps, {} bytes remain",
             stats.evicted_files, stats.evicted_bytes, stats.stale_temps, stats.remaining_bytes
         );
@@ -402,7 +402,7 @@ fn spawn_trim(budget: &'static Budget, root: PathBuf, delay: Duration) {
             trim_locked(&guard, &root, SystemTime::now());
         });
     if let Err(e) = spawned {
-        eprintln!("artwork thumb cache: failed to spawn trim thread: {e}");
+        crate::elog!("artwork thumb cache: failed to spawn trim thread: {e}");
     }
 }
 
@@ -471,7 +471,7 @@ fn produce(
                         }
                     }
                     // キャッシュはベストエフォート (書けなくても配信は続ける)。
-                    Err(e) => eprintln!("artwork thumb cache write failed: {e}"),
+                    Err(e) => crate::elog!("artwork thumb cache write failed: {e}"),
                 }
             }
             Some((thumb, thumb_mime.to_string()))

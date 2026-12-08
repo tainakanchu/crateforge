@@ -129,7 +129,7 @@ fn process_batch(ctx: &AppCtx, ids: Vec<i64>, force: bool, pending: &AtomicUsize
     let db = match open_db(ctx) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("analyzer: open db failed: {e}");
+            crate::elog!("analyzer: open db failed: {e}");
             release(pending, submitted);
             return;
         }
@@ -139,7 +139,7 @@ fn process_batch(ctx: &AppCtx, ids: Vec<i64>, force: bool, pending: &AtomicUsize
     let todo = match select_todo(&db, &ids, force) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("analyzer: pre-scan failed: {e}");
+            crate::elog!("analyzer: pre-scan failed: {e}");
             release(pending, submitted);
             return;
         }
@@ -176,7 +176,7 @@ fn process_batch(ctx: &AppCtx, ids: Vec<i64>, force: bool, pending: &AtomicUsize
         let ok = result.is_ok();
         release(pending, 1);
         if let Err(e) = result {
-            eprintln!("analyzer: track {} failed: {e}", item.id);
+            crate::elog!("analyzer: track {} failed: {e}", item.id);
             failed += 1;
         } else {
             analyzed += 1;

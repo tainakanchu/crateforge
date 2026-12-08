@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn alac_to_mp3_keeps_row_identity_tags_and_art_and_trashes_original() {
         let Some(ff) = ffmpeg() else {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         };
         let f = fx();
@@ -755,7 +755,7 @@ mod tests {
     #[test]
     fn aac_to_mp3_is_allowed_with_warning_and_keep_in_replaced() {
         let Some(ff) = ffmpeg() else {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         };
         let f = fx();
@@ -784,7 +784,7 @@ mod tests {
     #[test]
     fn mp3_320_to_mp3_320_is_skipped() {
         let Some(ff) = ffmpeg() else {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         };
         let f = fx();
@@ -808,7 +808,7 @@ mod tests {
     #[test]
     fn shared_original_is_never_touched() {
         let Some(ff) = ffmpeg() else {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         };
         let f = fx();
@@ -838,7 +838,7 @@ mod tests {
     #[test]
     fn trash_failure_falls_back_to_replaced_folder() {
         let Some(ff) = ffmpeg() else {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         };
         let f = fx();
@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn same_extension_conversion_takes_over_original_name() {
         let Some(ff) = ffmpeg() else {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         };
         let f = fx();

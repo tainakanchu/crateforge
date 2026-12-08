@@ -65,7 +65,7 @@ pub fn convert_tracks(
             }
             Err(e) => {
                 failed += 1;
-                eprintln!("convert: track {} failed: {}", t.track_id, e);
+                crate::elog!("convert: track {} failed: {}", t.track_id, e);
             }
         }
 

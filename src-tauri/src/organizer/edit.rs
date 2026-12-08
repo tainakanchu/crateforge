@@ -60,7 +60,7 @@ pub fn relocate_after_edit(
         }
         Ok(_) => Ok(RelocateOutcome::Unchanged),
         Err(e) => {
-            eprintln!("relocate failed for {}: {}", loc, e);
+            crate::elog!("relocate failed for {}: {}", loc, e);
             Ok(RelocateOutcome::Failed)
         }
     }

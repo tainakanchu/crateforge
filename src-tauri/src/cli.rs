@@ -319,7 +319,7 @@ pub fn dispatch() -> Option<i32> {
         Ok(cmd) => cmd,
         Err(e) => {
             attach_parent_console();
-            eprintln!("crateforge: {e}\n\n{USAGE}");
+            crate::elog!("crateforge: {e}\n\n{USAGE}");
             return Some(EXIT_USAGE);
         }
     };
@@ -372,6 +372,14 @@ fn pair_ports(explicit: Option<u16>, app_data_dir: &Path) -> Vec<u16> {
 /// DB の `api_server_port` を読み取り専用で読む。CLI は DB に書かない (マイグレーションも走らせない)
 /// ので `Database::open` は使わない。DB が無ければ `None`。
 fn read_port_setting_readonly(app_data_dir: &Path) -> Option<u16> {
+    read_state_readonly(app_data_dir, crate::commands::api::KEY_PORT)?
+        .parse()
+        .ok()
+}
+
+/// DB の `app_state` の値を読み取り専用で読む ([`read_port_setting_readonly`] と同じ理由で
+/// `Database::open` は使わない)。DB や値が無ければ `None`。
+fn read_state_readonly(app_data_dir: &Path, key: &str) -> Option<String> {
     let path = app_data_dir.join("library.db");
     if !path.exists() {
         return None;
@@ -383,11 +391,9 @@ fn read_port_setting_readonly(app_data_dir: &Path) -> Option<u16> {
     .ok()?;
     conn.query_row(
         "SELECT value FROM app_state WHERE key = ?1",
-        [crate::commands::api::KEY_PORT],
+        [key],
         |r| r.get::<_, String>(0),
     )
-    .ok()?
-    .parse()
     .ok()
 }
 
@@ -437,12 +443,60 @@ impl AdminClient {
     ) -> Result<(u16, serde_json::Value), AdminError> {
         let mut last = AdminError::Other("no port to connect to".into());
         for base in &self.bases {
+            // 管理用シークレットを送る前に、相手がこのデータフォルダの Crateforge か確かめる
+            // (古い server-port のポートで別のプロセスが待ち受けていたら、シークレットを渡さない)。
+            if let Err(e) = self.check_crateforge(base) {
+                last = e;
+                continue;
+            }
             match self.send_to(base, method.clone(), path, body.clone()) {
                 Err(e @ AdminError::Unreachable(_)) => last = e,
                 other => return other,
             }
         }
         Err(last)
+    }
+
+    /// `base` で待ち受けているのが、このデータフォルダのライブラリを開いている Crateforge か。
+    /// `GET /api/health` (ループバックからはトークン不要) を管理用シークレット無しで叩き、
+    /// `serverId` と `version` があること、DB に `server_id` があればそれと一致することを確かめる。
+    /// 違えば `Unreachable` (次の候補へ進む) にする。
+    fn check_crateforge(&self, base: &str) -> Result<(), AdminError> {
+        let url = format!("{base}/api/health");
+        let (status, json) = tauri::async_runtime::block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(5))
+                .no_proxy()
+                .build()
+                .map_err(|e| AdminError::Other(e.to_string()))?;
+            // 応答が無い・HTTP として読めないものは、どれも「繋がらない」扱いで次の候補へ。
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| AdminError::Unreachable(format!("{url}: {e}")))?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            Ok::<_, AdminError>((
+                status,
+                serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default(),
+            ))
+        })?;
+        let server_id = json["serverId"].as_str();
+        if status != 200 || server_id.is_none() || !json["version"].is_string() {
+            return Err(AdminError::Unreachable(format!(
+                "{base} is not a Crateforge server"
+            )));
+        }
+        if let Some(expected) = read_state_readonly(&self.data_dir, "server_id") {
+            if server_id != Some(expected.as_str()) {
+                return Err(AdminError::Unreachable(format!(
+                    "{base} serves a different library (not {})",
+                    self.data_dir.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// 管理 API を `base` へ 1 回叩く。
@@ -486,25 +540,25 @@ impl AdminClient {
     fn report(&self, e: AdminError) -> i32 {
         match e {
             AdminError::NoToken(path) => {
-                eprintln!(
+                crate::elog!(
                     "crateforge: admin token not found: {} (has the server been started with this data directory?)",
                     path.display()
                 );
                 1
             }
             AdminError::Unreachable(msg) => {
-                eprintln!("crateforge: cannot connect to the running server ({msg})");
+                crate::elog!("crateforge: cannot connect to the running server ({msg})");
                 EXIT_PAIR_UNREACHABLE
             }
             AdminError::Http(status, msg) => {
-                eprintln!(
+                crate::elog!(
                     "crateforge: the server rejected the request (HTTP {status}) {msg} (data={})",
                     self.data_dir.display()
                 );
                 1
             }
             AdminError::Other(msg) => {
-                eprintln!("crateforge: {msg}");
+                crate::elog!("crateforge: {msg}");
                 1
             }
         }
@@ -572,7 +626,7 @@ fn pair_approve(code: &str, role: DeviceRole, args: &PairArgs) -> i32 {
             0
         }
         Ok((404, _)) => {
-            eprintln!(
+            crate::elog!(
                 "crateforge: pairing code not found or expired: {}",
                 code.trim().to_uppercase()
             );
@@ -778,12 +832,31 @@ mod tests {
         let ctx = crate::app_ctx::AppCtx::for_test(dir.path());
         let ctrl = crate::api::start(ctx, 0, false, Default::default()).expect("start");
         let live = ctrl.addr.port();
-        // 待ち受けていないポートを作る (bind して閉じる)。
-        let stale = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // 古い server-port のポートでは、Crateforge ではない別のサーバーが待ち受けている
+        // (テストのあいだずっと持っておくので、並行するテストにポートを取られない)。
+        // どの要求にも `{}` を返し、管理用シークレットが届いたかを覚えておく。
+        let impostor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stale = impostor.local_addr().unwrap().port();
+        let got_secret = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let got_secret = got_secret.clone();
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                for conn in impostor.incoming() {
+                    let Ok(mut conn) = conn else { continue };
+                    let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    if req.contains(&crate::api::admin::ADMIN_HEADER.to_ascii_lowercase()) {
+                        got_secret.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let _ = conn.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                }
+            });
+        }
         {
             let db = crate::db::Database::open(dir.path()).unwrap();
             db.set_state(crate::commands::api::KEY_PORT, &live.to_string())
@@ -808,6 +881,10 @@ mod tests {
             Err(e) => panic!("send failed: exit {}", client.report(e)),
         };
         assert_eq!(status, 200);
+        assert!(
+            !got_secret.load(std::sync::atomic::Ordering::SeqCst),
+            "the admin secret was sent to a non-Crateforge server"
+        );
         ctrl.stop();
     }
 }

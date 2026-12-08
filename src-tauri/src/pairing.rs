@@ -88,6 +88,13 @@ impl PairingRegistry {
             .map(|p| (p.device_name.clone(), p.platform.clone()))
     }
 
+    /// 有効期限内で未承認のセッションの数 (`POST /api/pair/start` の受け付け上限に使う)。
+    pub fn pending_count(&self) -> usize {
+        let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        prune(&mut map);
+        map.values().filter(|p| !p.approved).count()
+    }
+
     /// `session_id` でポーリングする。
     /// - `None` → セッション不明 or 有効期限切れ。
     /// - `Some((false, None))` → pending。
