@@ -37,6 +37,10 @@ const REASON_ARTWORK: &str = "画像は保存していないため";
 const REASON_FOLDER: &str = "フォルダの削除は戻せません";
 const REASON_NO_ID: &str = "ID が無いため";
 const REASON_UNDO: &str = "取り消し操作は戻せません";
+const REASON_SENT: &str = "母艦へ送信済み";
+const REASON_FILES_DELETED: &str = "ファイルを削除済み";
+const REASON_ROWS_REMOVED: &str = "曲の情報を保存していないため";
+const REASON_NO_LOCATION: &str = "元の場所が記録されていないため";
 
 /// 曲メタデータとして記録・Undo する項目 (TrackEdit / Track の camelCase 名)。
 const TRACK_FIELDS: [&str; 19] = [
@@ -76,6 +80,8 @@ const STRING_FIELDS: [&str; 7] = [
 pub enum Source {
     Desktop,
     Api,
+    /// federation (母艦への書き戻し・送信・退避)。ローカルの編集と履歴で見分けるため別の出所にする。
+    Sync,
 }
 
 impl Source {
@@ -83,6 +89,7 @@ impl Source {
         match self {
             Source::Desktop => "desktop",
             Source::Api => "api",
+            Source::Sync => "sync",
         }
     }
 }
@@ -96,7 +103,7 @@ pub struct TrackRef {
 }
 
 impl TrackRef {
-    fn of(track: &Track) -> Self {
+    pub(crate) fn of(track: &Track) -> Self {
         TrackRef {
             id: track.track_id,
             pid: track.persistent_id.clone().filter(|p| !p.is_empty()),
@@ -250,6 +257,37 @@ pub enum Change {
         track: TrackRef,
         removed: bool,
     },
+    /// 曲のファイルの場所の変更。`moved` は実ファイルを動かした (整理) か、参照先だけを付け替えた
+    /// (「ファイルの場所を指定…」) か。`size` / `mtime` (UNIX ミリ秒) は移動後のファイルの指紋で、
+    /// Undo 時にファイルが変わっていないかを確かめる (音源はコピーしない)。
+    TrackLocation {
+        track: TrackRef,
+        from: Option<String>,
+        to: String,
+        moved: bool,
+        size: Option<u64>,
+        mtime: Option<i64>,
+    },
+    /// 母艦へ送った (writeback の push) 曲の項目。記録のみ (Undo しない)。
+    MasterTrackField {
+        track: TrackRef,
+        field: String,
+        before: Value,
+        after: Value,
+    },
+    /// 母艦へ送ったプレイリスト操作 (`op` は playlistCreated / playlistName / playlistTracks)。記録のみ。
+    MasterPlaylist {
+        name: String,
+        pid: String,
+        op: String,
+        before: Value,
+        after: Value,
+    },
+    /// 記録だけ残す曲単位の出来事 (`event` は deleted / removed / evicted / pushed / analysisPushed)。
+    TrackEvent {
+        track: TrackRef,
+        event: String,
+    },
 }
 
 impl Change {
@@ -258,7 +296,11 @@ impl Change {
         match self {
             Change::TrackField { track, .. }
             | Change::TrackTag { track, .. }
-            | Change::Artwork { track, .. } => format!("t:{}", track.id),
+            | Change::Artwork { track, .. }
+            | Change::TrackLocation { track, .. }
+            | Change::MasterTrackField { track, .. }
+            | Change::TrackEvent { track, .. } => format!("t:{}", track.id),
+            Change::MasterPlaylist { pid, .. } => format!("mp:{pid}"),
             Change::PlaylistTracks { playlist, .. }
             | Change::PlaylistName { playlist, .. }
             | Change::PlaylistCreated { playlist }
@@ -270,8 +312,26 @@ impl Change {
     fn is_track(&self) -> bool {
         matches!(
             self,
-            Change::TrackField { .. } | Change::TrackTag { .. } | Change::Artwork { .. }
+            Change::TrackField { .. }
+                | Change::TrackTag { .. }
+                | Change::Artwork { .. }
+                | Change::TrackLocation { .. }
+                | Change::MasterTrackField { .. }
+                | Change::TrackEvent { .. }
         )
+    }
+
+    /// 曲の変更なら、その曲の参照。
+    fn track_ref(&self) -> Option<&TrackRef> {
+        match self {
+            Change::TrackField { track, .. }
+            | Change::TrackTag { track, .. }
+            | Change::Artwork { track, .. }
+            | Change::TrackLocation { track, .. }
+            | Change::MasterTrackField { track, .. }
+            | Change::TrackEvent { track, .. } => Some(track),
+            _ => None,
+        }
     }
 
     /// 項目の大きさ (巨大 payload の判定用)。
@@ -358,6 +418,41 @@ impl Change {
                 before: Value::Null,
                 after: Value::Null,
             },
+            Change::TrackLocation { track, from, to, .. } => ChangeView {
+                target: track.name.clone(),
+                field: "location".into(),
+                before: from.clone().map(Value::from).unwrap_or(Value::Null),
+                after: to.clone().into(),
+            },
+            Change::MasterTrackField {
+                track,
+                field,
+                before,
+                after,
+            } => ChangeView {
+                target: track.name.clone(),
+                field: format!("master:{field}"),
+                before: before.clone(),
+                after: after.clone(),
+            },
+            Change::MasterPlaylist {
+                name,
+                op,
+                before,
+                after,
+                ..
+            } => ChangeView {
+                target: name.clone(),
+                field: format!("master:{op}"),
+                before: before.clone(),
+                after: after.clone(),
+            },
+            Change::TrackEvent { track, event } => ChangeView {
+                target: track.name.clone(),
+                field: event.clone(),
+                before: Value::Null,
+                after: Value::Null,
+            },
         }
     }
 
@@ -426,7 +521,24 @@ impl Change {
                 before: after,
                 after: before,
             },
-            c @ Change::Artwork { .. } => c,
+            Change::TrackLocation {
+                track,
+                from,
+                to,
+                moved,
+                ..
+            } => Change::TrackLocation {
+                track,
+                from: Some(to),
+                to: from.unwrap_or_default(),
+                moved,
+                size: None,
+                mtime: None,
+            },
+            c @ (Change::Artwork { .. }
+            | Change::MasterTrackField { .. }
+            | Change::MasterPlaylist { .. }
+            | Change::TrackEvent { .. }) => c,
         }
     }
 }
@@ -610,6 +722,23 @@ impl Journal {
         if let (Some(before), Some(out)) = (&before, &out) {
             self.set_kind("track_edit", None);
             self.push_track_diff(before, &out.track);
+            // 整理でファイルが動いた: 移動前後のパスと移動後のファイルの指紋を残す。
+            if let Some(to) = out.track.location_path.as_deref().filter(|to| {
+                Some(*to) != before.location_path.as_deref()
+            }) {
+                let (size, mtime) = match file_fingerprint(std::path::Path::new(to)) {
+                    Some((size, mtime)) => (Some(size), Some(mtime)),
+                    None => (None, None),
+                };
+                self.changes.push(Change::TrackLocation {
+                    track: TrackRef::of(&out.track),
+                    from: before.location_path.clone().filter(|p| !p.is_empty()),
+                    to: to.to_string(),
+                    moved: true,
+                    size,
+                    mtime,
+                });
+            }
         }
         Ok(out)
     }
@@ -912,6 +1041,154 @@ impl Journal {
         }
     }
 
+    /// 曲の参照先を別のファイルへ付け替える ([`crate::importer::relocate_track`]。
+    /// 「ファイルの場所を指定…」)。ファイルは動かさない。
+    pub fn relink_track(&mut self, db: &Database, track_id: i64, path: &str) -> Result<Track, String> {
+        let before = db.get_track_by_track_id(track_id).ok().flatten();
+        let track = crate::importer::relocate_track(db, track_id, path)?;
+        if let Some(before) = before {
+            let from = before.location_path.clone().filter(|p| !p.is_empty());
+            if from.as_deref() != Some(path) {
+                self.set_kind(
+                    "track_location",
+                    Some(format!("「{}」のファイルの場所を変更", TrackRef::of(&track).name)),
+                );
+                if from.is_none() {
+                    self.not_undoable = Some(REASON_NO_LOCATION);
+                }
+                self.changes.push(Change::TrackLocation {
+                    track: TrackRef::of(&track),
+                    from,
+                    to: path.to_string(),
+                    moved: false,
+                    size: None,
+                    mtime: None,
+                });
+            }
+        }
+        Ok(track)
+    }
+
+    /// 曲をライブラリから削除する ([`crate::library::delete::remove_tracks`])。記録のみ (Undo 不可)。
+    pub fn remove_tracks(
+        &mut self,
+        db: &Database,
+        track_ids: &[i64],
+        delete_files: bool,
+    ) -> Result<crate::library::delete::RemovedTracks, crate::library::delete::DeleteError> {
+        let before = db.get_tracks_by_ids(track_ids).unwrap_or_default();
+        let removed = crate::library::delete::remove_tracks(db, track_ids, delete_files)?;
+        let gone: HashSet<i64> = removed.track_ids.iter().copied().collect();
+        let (event, reason) = if delete_files {
+            ("deleted", REASON_FILES_DELETED)
+        } else {
+            ("removed", REASON_ROWS_REMOVED)
+        };
+        self.record_events(before.iter().filter(|t| gone.contains(&t.track_id)), event);
+        let n = gone.len();
+        let hint = if delete_files {
+            format!("{n} 曲をファイルごと削除")
+        } else {
+            format!("{n} 曲をライブラリから削除")
+        };
+        self.set_kind("track_delete", Some(hint));
+        self.not_undoable = Some(reason);
+        Ok(removed)
+    }
+
+    fn record_events<'a>(&mut self, tracks: impl Iterator<Item = &'a Track>, event: &str) {
+        let mut seen = HashSet::new();
+        for t in tracks {
+            if seen.insert(t.track_id) {
+                self.changes.push(Change::TrackEvent {
+                    track: TrackRef::of(t),
+                    event: event.to_string(),
+                });
+            }
+        }
+    }
+
+    /// 母艦へ曲を送った (`sync::push_tracks`)。記録のみ。
+    pub fn pushed_tracks(&mut self, db: &Database, persistent_ids: &[String]) {
+        let tracks = db.get_tracks_by_persistent_ids(persistent_ids).unwrap_or_default();
+        self.record_events(tracks.iter(), "pushed");
+        self.set_kind("sync_push", Some(format!("母艦へ送信: {} 曲", tracks.len())));
+        self.not_undoable = Some(REASON_SENT);
+    }
+
+    /// 母艦へ解析結果を送った (`sync::push_analyses`)。記録のみ。
+    pub fn pushed_analyses(&mut self, db: &Database, persistent_ids: &[String]) {
+        let tracks = db.get_tracks_by_persistent_ids(persistent_ids).unwrap_or_default();
+        self.record_events(tracks.iter(), "analysisPushed");
+        self.set_kind(
+            "sync_push_analysis",
+            Some(format!("母艦へ解析を送信: {} 曲", tracks.len())),
+        );
+        self.not_undoable = Some(REASON_SENT);
+    }
+
+    /// 同期した曲を退避した (`sync::evict`。ファイルとライブラリの行を消す)。`tracks` は消えた曲。記録のみ。
+    pub fn evicted(&mut self, tracks: &[Track], freed_bytes: u64) {
+        self.record_events(tracks.iter(), "evicted");
+        self.set_kind(
+            "sync_evict",
+            Some(format!("{} 曲 / {} を退避", tracks.len(), format_bytes(freed_bytes))),
+        );
+        self.not_undoable = Some(REASON_FILES_DELETED);
+    }
+
+    /// writeback で母艦へ送った曲の項目 (`(field, 送る前の母艦の値, 送った値)`)。
+    pub fn master_track_fields(&mut self, track: &Track, fields: &[(String, Value, Value)]) {
+        let tref = TrackRef::of(track);
+        for (field, before, after) in fields {
+            self.changes.push(Change::MasterTrackField {
+                track: tref.clone(),
+                field: field.clone(),
+                before: before.clone(),
+                after: after.clone(),
+            });
+        }
+    }
+
+    /// writeback で母艦へ送ったプレイリスト操作。
+    pub fn master_playlist(&mut self, name: &str, pid: &str, op: &str, before: Value, after: Value) {
+        self.changes.push(Change::MasterPlaylist {
+            name: name.to_string(),
+            pid: pid.to_string(),
+            op: op.to_string(),
+            before,
+            after,
+        });
+    }
+
+    /// writeback で母艦の値を手元へ取り込んだ曲 (取り込み前後の行)。ローカルの変更なので Undo できる。
+    pub fn pulled_track(&mut self, before: &Track, after: &Track) {
+        self.push_track_diff(before, after);
+    }
+
+    /// writeback の記録を締める (種類と要約を決める)。手元へ取り込んだ項目が無ければ Undo 不可。
+    pub fn finish_writeback(&mut self) {
+        let tracks: HashSet<i64> = self
+            .changes
+            .iter()
+            .filter_map(|c| c.track_ref().map(|t| t.id))
+            .collect();
+        let playlists = self
+            .changes
+            .iter()
+            .filter(|c| matches!(c, Change::MasterPlaylist { .. }))
+            .count();
+        let mut hint = format!("母艦へ書き戻し: {} 曲", tracks.len());
+        if playlists > 0 {
+            hint.push_str(&format!("、プレイリスト {playlists} 件"));
+        }
+        self.kind = Some("sync_writeback");
+        self.hint = Some(hint);
+        if !self.changes.iter().any(|c| matches!(c, Change::TrackField { .. })) {
+            self.not_undoable = Some(REASON_SENT);
+        }
+    }
+
     /// 記録する。何も変わっていなければ記録しない (`None`)。記録の失敗は操作の失敗にしない
     /// (ログに残して `None`)。
     pub fn commit(self, db: &Database) -> Option<Recorded> {
@@ -1012,7 +1289,7 @@ impl Journal {
 
 /// DB に入っている kind を `&'static str` に戻す (知らない値は track_edit)。
 fn static_kind(kind: &str) -> &'static str {
-    const KINDS: [&str; 12] = [
+    const KINDS: [&str; 18] = [
         "track_edit",
         "rating",
         "genre_tags",
@@ -1025,6 +1302,12 @@ fn static_kind(kind: &str) -> &'static str {
         "smart_criteria",
         "artwork",
         "undo",
+        "track_location",
+        "track_delete",
+        "sync_writeback",
+        "sync_push",
+        "sync_push_analysis",
+        "sync_evict",
     ];
     KINDS.iter().copied().find(|k| *k == kind).unwrap_or("track_edit")
 }
@@ -1112,6 +1395,9 @@ fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
                 Change::PlaylistTracks { playlist: a, .. },
                 Change::PlaylistTracks { playlist: b, .. },
             ) => a.id == b.id,
+            (Change::TrackLocation { track: a, .. }, Change::TrackLocation { track: b, .. }) => {
+                a.id == b.id
+            }
             _ => false,
         });
         match (slot, c) {
@@ -1126,18 +1412,72 @@ fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
             (Some(Change::PlaylistTracks { after, .. }), Change::PlaylistTracks { after: a, .. }) => {
                 *after = a;
             }
+            (
+                Some(Change::TrackLocation {
+                    track,
+                    to,
+                    moved,
+                    size,
+                    mtime,
+                    ..
+                }),
+                Change::TrackLocation {
+                    track: t,
+                    to: nt,
+                    moved: nm,
+                    size: ns,
+                    mtime: nmt,
+                    ..
+                },
+            ) => {
+                *track = t;
+                *to = nt;
+                *moved = *moved || nm;
+                *size = ns;
+                *mtime = nmt;
+            }
             (_, c) => into.push(c),
         }
     }
+    // 移動して元の場所に戻った (A → B → A) なら記録から外す。
+    into.retain(|c| !matches!(c, Change::TrackLocation { from, to, .. } if from.as_deref() == Some(to.as_str())));
+}
+
+/// ファイルの指紋 (サイズ, 更新時刻の UNIX ミリ秒)。読めなければ None。
+fn file_fingerprint(path: &std::path::Path) -> Option<(u64, i64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
+    Some((meta.len(), mtime))
+}
+
+/// 容量の表示 (1.2 GB / 340 MB)。
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    if v < 1024.0 {
+        return format!("{bytes} B");
+    }
+    let mut unit = "B";
+    for u in UNITS {
+        v /= 1024.0;
+        unit = u;
+        if v < 1024.0 {
+            break;
+        }
+    }
+    format!("{v:.1} {unit}")
 }
 
 fn summarize(kind: &str, hint: Option<&str>, changes: &[Change], item_count: i64) -> String {
-    let first_track = changes.iter().find_map(|c| match c {
-        Change::TrackField { track, .. } | Change::TrackTag { track, .. } | Change::Artwork { track, .. } => {
-            Some(track.name.as_str())
-        }
-        _ => None,
-    });
+    let first_track = changes.iter().find_map(|c| c.track_ref().map(|t| t.name.as_str()));
     let subject = match (item_count, first_track) {
         (1, Some(name)) => format!("「{name}」"),
         _ => format!("{item_count} 曲"),
@@ -1163,6 +1503,8 @@ fn summarize(kind: &str, hint: Option<&str>, changes: &[Change], item_count: i64
                 format!("{subject}の評価を変更")
             }
         }
+        "track_location" | "track_delete" | "sync_writeback" | "sync_push" | "sync_push_analysis"
+        | "sync_evict" => hint.map(str::to_string).unwrap_or_else(|| format!("{item_count} 件を更新")),
         "genre_tags" | "tags" | "artwork" => match hint {
             Some(h) => format!("{subject}: {h}"),
             None => format!("{subject}を更新"),
@@ -1271,7 +1613,8 @@ pub struct Conflict {
     pub expected: Value,
     /// 現在の値 (対象が無ければ null)。
     pub current: Value,
-    /// `changed` (その後に変わった) / `missing` (対象が無い)。
+    /// `changed` (その後に変わった) / `missing` (対象が無い) / `occupied` (戻す先のパスに別のファイルがある) /
+    /// `modified` (移動後のファイルが変わった) / `sent` (母艦へ送信済みで戻さない)。
     pub reason: &'static str,
 }
 
@@ -1498,7 +1841,83 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
             }
         }
         Change::Artwork { track, .. } => conflict(&track.name, "artwork", Value::Null, Value::Null, "missing"),
+        Change::TrackLocation {
+            track,
+            from,
+            to,
+            moved,
+            size,
+            mtime,
+        } => {
+            let expected = Value::from(to.clone());
+            match resolve_track(db, track)? {
+                None => conflict(&track.name, "location", expected, Value::Null, "missing"),
+                Some(t) if t.location_path.as_deref() != Some(to.as_str()) => conflict(
+                    &track.name,
+                    "location",
+                    expected,
+                    t.location_path.map(Value::from).unwrap_or(Value::Null),
+                    "changed",
+                ),
+                Some(_) => {
+                    let from_path = from.as_deref().map(std::path::Path::new);
+                    let from_value = from.clone().map(Value::from).unwrap_or(Value::Null);
+                    if *moved {
+                        match file_fingerprint(std::path::Path::new(to)) {
+                            None => conflict(&track.name, "location", expected, Value::Null, "missing"),
+                            Some(fp) if (Some(fp.0), Some(fp.1)) != (*size, *mtime) => {
+                                conflict(&track.name, "location", expected.clone(), expected, "modified")
+                            }
+                            Some(_) => match from_path {
+                                None => conflict(&track.name, "location", expected, Value::Null, "missing"),
+                                // 元の場所が使われている (別のファイルが置かれた)。
+                                Some(p) if p.exists() => {
+                                    conflict(&track.name, "location", from_value.clone(), from_value, "occupied")
+                                }
+                                Some(_) => None,
+                            },
+                        }
+                    } else {
+                        // 参照先の付け替え: 元のファイルが今もあるときだけ戻す。
+                        match from_path {
+                            Some(p) if p.is_file() => None,
+                            _ => conflict(&track.name, "location", from_value, Value::Null, "missing"),
+                        }
+                    }
+                }
+            }
+        }
+        Change::MasterTrackField { track, field, after, .. } => {
+            conflict(&track.name, &format!("master:{field}"), after.clone(), Value::Null, "sent")
+        }
+        Change::MasterPlaylist { name, op, after, .. } => {
+            conflict(name, &format!("master:{op}"), after.clone(), Value::Null, "sent")
+        }
+        Change::TrackEvent { track, event } => conflict(&track.name, event, Value::Null, Value::Null, "missing"),
     })
+}
+
+/// 移動したファイルを元のパスへ戻す。`to` が既にあれば何もせず Err。
+/// rename できない (別ボリューム) ときはコピーしてから元を消す。
+fn move_file_back(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if to.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} already exists", to.display()),
+        ));
+    }
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    if let Err(e) = std::fs::remove_file(from) {
+        // コピーは済んでいる。元が消せなくても戻した側を正とする。
+        eprintln!("activity: failed to remove {} after copy: {e}", from.display());
+    }
+    Ok(())
 }
 
 /// 戻す値から TrackEdit を作る。
@@ -1520,6 +1939,32 @@ fn edit_from_values(fields: &BTreeMap<String, Value>) -> Option<TrackEdit> {
 fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
     // 曲の項目は曲ごとにまとめて 1 回で戻す。
     let mut per_track: BTreeMap<i64, BTreeMap<String, Value>> = BTreeMap::new();
+    // ファイルの場所を戻した曲。メタデータを戻すときに整理で動かし直さない。
+    let mut relocated: HashSet<i64> = HashSet::new();
+    // 場所はメタデータより先に戻す (タグは戻した先のファイルへ書く)。
+    for c in changes {
+        if let Change::TrackLocation {
+            track,
+            from: Some(from),
+            to,
+            moved,
+            ..
+        } = c
+        {
+            let Some(t) = resolve_track(db, track)? else {
+                continue;
+            };
+            if *moved {
+                move_file_back(std::path::Path::new(to), std::path::Path::new(from))
+                    .map_err(|e| UndoError::Db(format!("ファイルを戻せませんでした: {e}")))?;
+                let url = crate::itunes_xml::writer::path_to_file_url(from);
+                db.set_track_location(t.track_id, from, &url)?;
+            } else {
+                crate::importer::relocate_track(db, t.track_id, from).map_err(UndoError::Db)?;
+            }
+            relocated.insert(t.track_id);
+        }
+    }
     for c in changes {
         match c {
             Change::TrackField {
@@ -1601,7 +2046,11 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
                     }
                 }
             }
-            Change::Artwork { .. } => {}
+            Change::Artwork { .. }
+            | Change::TrackLocation { .. }
+            | Change::MasterTrackField { .. }
+            | Change::MasterPlaylist { .. }
+            | Change::TrackEvent { .. } => {}
         }
     }
     for (track_id, fields) in per_track {
@@ -1615,7 +2064,13 @@ fn revert(db: &Database, changes: &[&Change]) -> Result<(), UndoError> {
         let Some(edit) = edit_from_values(&fields) else {
             return Err(UndoError::Db("invalid recorded values".into()));
         };
-        crate::library::edit::apply_track_edit(db, track_id, &edit)?;
+        let checked = crate::library::edit::check_edit(&edit)?;
+        crate::library::edit::apply_checked_edit_with(
+            db,
+            track_id,
+            &checked,
+            !relocated.contains(&track_id),
+        )?;
     }
     Ok(())
 }
@@ -1655,16 +2110,37 @@ pub(crate) fn undo_at(
             _ => None,
         })
         .collect();
-    let mut ok: Vec<&Change> = Vec::new();
-    let mut conflicts: Vec<Conflict> = Vec::new();
+    let mut checked: Vec<(&Change, Option<Conflict>)> = Vec::new();
     for c in &changes {
         if let Change::PlaylistTracks { playlist, .. } = c {
             if created.contains(&playlist.id) {
                 continue;
             }
         }
-        match check(db, c, &changes)? {
+        checked.push((c, check(db, c, &changes)?));
+    }
+    // ファイルの場所を変えた曲は、その曲のメタデータと場所をまとめて戻す (どれかが衝突したら
+    // その曲は何も戻さない)。場所だけ戻ってメタデータが残る、またはその逆で、整理の規則と
+    // ファイルの位置が食い違うのを避ける。
+    let located: HashSet<i64> = changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::TrackLocation { track, .. } => Some(track.id),
+            _ => None,
+        })
+        .collect();
+    let blocked: HashSet<i64> = checked
+        .iter()
+        .filter(|(_, conflict)| conflict.is_some())
+        .filter_map(|(c, _)| c.track_ref().map(|t| t.id))
+        .filter(|id| located.contains(id))
+        .collect();
+    let mut ok: Vec<&Change> = Vec::new();
+    let mut conflicts: Vec<Conflict> = Vec::new();
+    for (c, conflict) in checked {
+        match conflict {
             Some(conflict) => conflicts.push(conflict),
+            None if c.track_ref().is_some_and(|t| blocked.contains(&t.id)) => {}
             None => ok.push(c),
         }
     }

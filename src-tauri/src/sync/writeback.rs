@@ -12,6 +12,7 @@ use crate::db::sync::{
     SyncSelectionRecord, SyncSource, SyncedPlaylistSnapshot, SyncedTrackSnapshot,
 };
 use crate::db::Database;
+use crate::library::activity::Journal;
 use crate::models::{Playlist, Track};
 
 pub(crate) const WRITEBACK_FIELDS: [&str; 15] = [
@@ -839,11 +840,30 @@ fn auth_or_collect(
     }
 }
 
+// 本体は操作履歴つきの経路から呼ぶ。テストと既存の手順の入口として残す。
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn apply<F>(
     db: Database,
     source: SyncSource,
     plan_id: String,
     resolutions: Vec<ConflictResolution>,
+    progress: F,
+) -> Result<WritebackSummary, SyncError>
+where
+    F: Fn(SyncProgress) + Send + Sync,
+{
+    let mut journal = Journal::new(crate::library::activity::Source::Sync, None);
+    apply_recorded(db, source, plan_id, resolutions, &mut journal, progress).await
+}
+
+/// [`apply`] の操作履歴つき版 (#126)。成功した push / pull / プレイリスト操作を `journal` に集める
+/// (途中で失敗して `Err` を返しても、それまでに成立した分は `journal` に残る)。記録は呼び出し側が行う。
+pub async fn apply_recorded<F>(
+    db: Database,
+    source: SyncSource,
+    plan_id: String,
+    resolutions: Vec<ConflictResolution>,
+    journal: &mut Journal,
     progress: F,
 ) -> Result<WritebackSummary, SyncError>
 where
@@ -898,6 +918,18 @@ where
             .await
         {
             Ok(updated) => {
+                if let Some(local) = db
+                    .get_tracks_by_persistent_ids(std::slice::from_ref(&change.persistent_id))
+                    .ok()
+                    .and_then(|t| t.into_iter().next())
+                {
+                    let fields = change
+                        .fields
+                        .iter()
+                        .map(|f| (f.field.clone(), f.previous.clone(), f.value.clone()))
+                        .collect::<Vec<_>>();
+                    journal.master_track_fields(&local, &fields);
+                }
                 if let Some(base) = merged_baselines.get_mut(&change.persistent_id) {
                     let updated_json = track_json(&updated)?;
                     overlay_updated_fields(base, &updated_json, &change.fields);
@@ -939,8 +971,21 @@ where
                 )
             })
             .collect::<Vec<_>>();
+        let local_before = db
+            .get_tracks_by_persistent_ids(std::slice::from_ref(&change.persistent_id))
+            .ok()
+            .and_then(|t| t.into_iter().next());
         match db.apply_writeback_pull(&change.persistent_id, &fields, master_date) {
             Ok(skipped) => {
+                if let Some(before) = &local_before {
+                    if let Some(after) = db
+                        .get_tracks_by_persistent_ids(std::slice::from_ref(&change.persistent_id))
+                        .ok()
+                        .and_then(|t| t.into_iter().next())
+                    {
+                        journal.pulled_track(before, &after);
+                    }
+                }
                 if skipped.len() < fields.len() {
                     summary.pulled += 1;
                 }
@@ -1131,6 +1176,46 @@ where
         };
         if auth_or_collect(result, &mut summary.failures, pid, name)? {
             summary.playlist_ops += 1;
+            match op {
+                PlaylistOp::Create {
+                    persistent_id,
+                    name,
+                    track_persistent_ids,
+                    ..
+                } => journal.master_playlist(
+                    name,
+                    persistent_id,
+                    "playlistCreated",
+                    Value::Null,
+                    track_persistent_ids.len().into(),
+                ),
+                PlaylistOp::Rename {
+                    persistent_id,
+                    from,
+                    to,
+                    ..
+                } => journal.master_playlist(
+                    to,
+                    persistent_id,
+                    "playlistName",
+                    from.clone().into(),
+                    to.clone().into(),
+                ),
+                PlaylistOp::ReplaceTracks {
+                    persistent_id,
+                    name,
+                    track_persistent_ids,
+                    master_track_persistent_ids,
+                    ..
+                } => journal.master_playlist(
+                    name,
+                    persistent_id,
+                    "playlistTracks",
+                    master_track_persistent_ids.len().into(),
+                    track_persistent_ids.len().into(),
+                ),
+                PlaylistOp::SkippedDelete { .. } | PlaylistOp::SkippedConflict { .. } => {}
+            }
         }
         completed += 1;
         progress(SyncProgress {
@@ -1151,6 +1236,7 @@ where
         db.record_sync_track(&pid, source.id, &base_meta)?;
     }
     db.touch_sync_source(source.id)?;
+    journal.finish_writeback();
     progress(SyncProgress {
         phase: "writebackApplying".to_string(),
         current: total,
@@ -1983,7 +2069,8 @@ mod tests {
         .await
         .unwrap();
 
-        let summary = apply(
+        let mut journal = Journal::new(crate::library::activity::Source::Sync, None);
+        let summary = apply_recorded(
             Database::open(slave_dir.path()).unwrap(),
             source.clone(),
             planned.plan_id.clone(),
@@ -1992,10 +2079,21 @@ mod tests {
                 field: "name".to_string(),
                 choose: ResolutionChoice::Local,
             }],
+            &mut journal,
             |_| {},
         )
         .await
         .unwrap();
+        // 操作履歴 (#126): writeback 1 回が 1 件 (出所 sync) になる。
+        let recorded = journal
+            .commit(&Database::open(slave_dir.path()).unwrap())
+            .unwrap();
+        assert_eq!(recorded.kind, "sync_writeback");
+        assert_eq!(recorded.source, "sync");
+        assert_eq!(recorded.summary, "母艦へ書き戻し: 1 曲、プレイリスト 2 件");
+        // 手元へ取り込んだ album があるので Undo できる (母艦へ送った分は戻さない)。
+        assert!(recorded.undoable);
+        let writeback_activity = recorded.id;
         assert_eq!(summary.pushed, 1);
         assert_eq!(summary.pulled, 1);
         assert_eq!(summary.playlist_ops, 2);
@@ -2245,6 +2343,32 @@ mod tests {
             .unwrap()
             .iter()
             .any(|playlist| playlist.name == "Orphan Picks"));
+
+        // 書き戻しの Undo: 既定は母艦へ送った分が衝突 (sent)。partial で取り込んだ album だけ戻る。
+        let slave = Database::open(slave_dir.path()).unwrap();
+        use crate::library::activity::{undo, Source, UndoOutcome};
+        match undo(&slave, writeback_activity, false, Source::Desktop).unwrap() {
+            UndoOutcome::Conflict { conflicts, revertable } => {
+                assert_eq!(revertable, 1);
+                assert!(conflicts.iter().all(|c| c.reason == "sent"));
+                assert!(conflicts.iter().any(|c| c.field == "master:rating"));
+            }
+            other => panic!("expected conflict: {other:?}"),
+        }
+        assert!(matches!(
+            undo(&slave, writeback_activity, true, Source::Desktop).unwrap(),
+            UndoOutcome::Undone { reverted: 1, .. }
+        ));
+        let local = slave
+            .get_tracks_by_persistent_ids(&["AAAABBBBCCCC0001".to_string()])
+            .unwrap();
+        assert_eq!(local[0].album.as_deref(), Some("Base Album"));
+        // 母艦はそのまま。
+        let master_tracks = client
+            .writeback_tracks(&["AAAABBBBCCCC0001".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(master_tracks[0].album.as_deref(), Some("Master Album"));
         server.abort();
     }
 }

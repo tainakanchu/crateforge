@@ -35,6 +35,9 @@ pub struct PushTracksSummary {
     pub already_existed: usize,
     pub analyses_pushed: usize,
     pub failures: Vec<SyncFailure>,
+    /// 送れた (または母艦に既にあった) 曲の persistent ID。操作履歴用で、フロントへは送らない。
+    #[serde(skip)]
+    pub pushed_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,6 +46,9 @@ pub struct PushAnalysesSummary {
     pub pushed: usize,
     pub skipped: usize,
     pub failures: Vec<SyncFailure>,
+    /// 送れた解析の曲の persistent ID。操作履歴用で、フロントへは送らない。
+    #[serde(skip)]
+    pub pushed_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -425,6 +431,7 @@ where
                         let base_meta = serde_json::to_string(&outcome.track)
                             .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
                         db.record_sync_track(&persistent_id, source.id, &base_meta)?;
+                        summary.pushed_ids.push(persistent_id.clone());
                     }
                     Err(error) => {
                         summary
@@ -504,7 +511,10 @@ pub async fn push_analyses(
             Ok(results) => {
                 for result in results {
                     match result.status.as_str() {
-                        "upserted" => summary.pushed += 1,
+                        "upserted" => {
+                            summary.pushed += 1;
+                            summary.pushed_ids.push(result.persistent_id.clone());
+                        }
                         "skipped" => summary.skipped += 1,
                         _ => summary.failures.push(failure(
                             None,

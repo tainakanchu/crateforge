@@ -647,3 +647,360 @@ fn list_pages_newest_first() {
     let next = list(&db, 2, Some(ids[2])).unwrap();
     assert_eq!(next.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ids[1], ids[0]]);
 }
+
+// ===== 第 2 段: ファイルの場所・同期・削除 =====
+
+/// 整理先を設定した一時ディレクトリと、`Unknown Artist/Unknown Album/` に置いた曲 1 つ。
+fn organized_library() -> (tempfile::TempDir, Database, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let src_dir = dir.path().join("Unknown Artist").join("Unknown Album");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let src = src_dir.join("01 Track 01.mp3");
+    std::fs::write(&src, b"dummy audio").unwrap();
+    let db = Database::open_memory().unwrap();
+    let loc = src.to_string_lossy().to_string();
+    db.conn
+        .execute(
+            "INSERT INTO tracks (track_id, persistent_id, name, location_path, location_raw, file_exists)
+             VALUES (1, '000000000000000A', 'Track 01', ?1, ?1, 1)",
+            [&loc],
+        )
+        .unwrap();
+    db.set_state("library_root", &dir.path().to_string_lossy()).unwrap();
+    (dir, db, src)
+}
+
+fn location(db: &Database) -> String {
+    track(db, 1).location_path.unwrap()
+}
+
+/// 整理で動く編集 (曲名・アーティスト・アルバム)。
+fn moving_edit(name: &str) -> TrackEdit {
+    edit(|e| {
+        e.name = Some(name.into());
+        e.artist = Some("Artist".into());
+        e.album = Some("Album".into());
+    })
+}
+
+fn edit_and_commit(db: &Database, e: &TrackEdit) -> Recorded {
+    let mut j = desktop();
+    j.apply_track_edit(db, 1, e).unwrap().unwrap();
+    j.commit(db).unwrap()
+}
+
+fn conflict_reasons(outcome: UndoOutcome) -> Vec<(String, &'static str)> {
+    match outcome {
+        UndoOutcome::Conflict { conflicts, .. } => {
+            conflicts.into_iter().map(|c| (c.field, c.reason)).collect()
+        }
+        other => panic!("expected conflict: {other:?}"),
+    }
+}
+
+#[test]
+fn organized_move_is_recorded_and_undone_to_the_original_path() {
+    let (_dir, db, src) = organized_library();
+    let original = src.to_string_lossy().to_string();
+    let rec = edit_and_commit(&db, &moving_edit("Song"));
+    let moved = location(&db);
+    assert_ne!(moved, original);
+    assert!(!src.exists());
+    assert!(std::path::Path::new(&moved).exists());
+
+    let payload: Vec<Change> = serde_json::from_str(&row(&db, rec.id).payload).unwrap();
+    let loc = payload
+        .iter()
+        .find_map(|c| match c {
+            Change::TrackLocation {
+                from,
+                to,
+                moved,
+                size,
+                mtime,
+                ..
+            } => Some((from.clone(), to.clone(), *moved, *size, *mtime)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(loc.0.as_deref(), Some(original.as_str()));
+    assert_eq!(loc.1, moved);
+    assert!(loc.2);
+    assert_eq!(loc.3, Some(b"dummy audio".len() as u64));
+    assert!(loc.4.is_some());
+    // 詳細には場所の変更が出る。
+    let d = detail(&db, rec.id).unwrap().unwrap();
+    assert!(d.changes.iter().any(|c| c.field == "location"));
+
+    let (_, reverted, _) = undo_ok(&db, rec.id);
+    assert!(reverted >= 2);
+    // 元のパスそのものへ戻り、メタデータを戻しても整理で動き直さない。
+    assert!(src.exists());
+    assert!(!std::path::Path::new(&moved).exists());
+    assert_eq!(location(&db), original);
+    assert_eq!(track(&db, 1).name.as_deref(), Some("Track 01"));
+    assert_eq!(track(&db, 1).artist.filter(|a| !a.is_empty()), None);
+}
+
+#[test]
+fn organized_move_undo_refuses_when_the_original_path_is_occupied() {
+    let (_dir, db, src) = organized_library();
+    let rec = edit_and_commit(&db, &moving_edit("Song"));
+    let moved = location(&db);
+    std::fs::write(&src, b"someone else").unwrap();
+
+    assert_eq!(
+        conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
+        vec![("location".to_string(), "occupied")]
+    );
+    // 曲単位でまとめて判定するので、partial でもこの曲は何も戻さない。
+    assert!(matches!(
+        undo(&db, rec.id, true, Source::Desktop).unwrap(),
+        UndoOutcome::Conflict { revertable: 0, .. }
+    ));
+    assert_eq!(location(&db), moved);
+    assert!(std::path::Path::new(&moved).exists());
+    assert_eq!(std::fs::read(&src).unwrap(), b"someone else");
+    assert_eq!(track(&db, 1).name.as_deref(), Some("Song"));
+    assert_eq!(row(&db, rec.id).undo_state, "available");
+}
+
+#[test]
+fn organized_move_undo_refuses_when_the_moved_file_changed() {
+    let (_dir, db, src) = organized_library();
+    let rec = edit_and_commit(&db, &moving_edit("Song"));
+    let moved = location(&db);
+    // サイズが変わった。
+    std::fs::write(&moved, b"re-encoded audio data").unwrap();
+    assert_eq!(
+        conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
+        vec![("location".to_string(), "modified")]
+    );
+
+    // サイズは同じで更新時刻だけ変わった。
+    let (_dir2, db2, _src2) = organized_library();
+    let rec2 = edit_and_commit(&db2, &moving_edit("Song"));
+    let moved2 = location(&db2);
+    let f = std::fs::OpenOptions::new().write(true).open(&moved2).unwrap();
+    f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+    drop(f);
+    assert_eq!(
+        conflict_reasons(undo(&db2, rec2.id, false, Source::Desktop).unwrap()),
+        vec![("location".to_string(), "modified")]
+    );
+    assert!(!src.exists());
+}
+
+#[test]
+fn organized_move_undo_refuses_after_a_later_move() {
+    let (_dir, db, _src) = organized_library();
+    let first = edit_and_commit(&db, &moving_edit("Song"));
+    let after_first = location(&db);
+    // 別の編集で再び動いた。
+    edit_and_commit(&db, &moving_edit("Other Song"));
+    assert_ne!(location(&db), after_first);
+
+    let reasons = conflict_reasons(undo(&db, first.id, true, Source::Desktop).unwrap());
+    assert!(reasons.contains(&("location".to_string(), "changed")), "{reasons:?}");
+    assert!(reasons.contains(&("name".to_string(), "changed")), "{reasons:?}");
+    // 2 回目の記録はそのまま戻せる (1 回目の後の場所へ)。
+    let second = list(&db, 1, None).unwrap()[0].id;
+    undo_ok(&db, second);
+    assert_eq!(location(&db), after_first);
+    assert_eq!(track(&db, 1).name.as_deref(), Some("Song"));
+}
+
+#[test]
+fn edit_without_organize_root_records_no_location() {
+    let (_dir, db, src) = organized_library();
+    db.set_state("organize_enabled", "0").unwrap();
+    let rec = edit_and_commit(&db, &moving_edit("Song"));
+    assert!(src.exists());
+    let payload: Vec<Change> = serde_json::from_str(&row(&db, rec.id).payload).unwrap();
+    assert!(!payload.iter().any(|c| matches!(c, Change::TrackLocation { .. })));
+    undo_ok(&db, rec.id);
+    assert_eq!(track(&db, 1).name.as_deref(), Some("Track 01"));
+}
+
+#[test]
+fn relink_is_recorded_and_undone_while_the_old_file_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.mp3");
+    let b = dir.path().join("b.mp3");
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+    let db = db_with_tracks(1);
+    let (a_str, b_str) = (a.to_string_lossy().to_string(), b.to_string_lossy().to_string());
+    db.relink_track_location(1, &a_str, &a_str).unwrap();
+
+    let mut j = desktop();
+    j.relink_track(&db, 1, &b_str).unwrap();
+    let rec = j.commit(&db).unwrap();
+    assert!(rec.undoable);
+    assert_eq!(rec.kind, "track_location");
+    assert_eq!(location(&db), b_str);
+    undo_ok(&db, rec.id);
+    assert_eq!(location(&db), a_str);
+    // ファイルは動かさない。
+    assert!(a.exists() && b.exists());
+
+    // 元のファイルが無くなったら戻さない。
+    let mut j = desktop();
+    j.relink_track(&db, 1, &b_str).unwrap();
+    let rec = j.commit(&db).unwrap();
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(
+        conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
+        vec![("location".to_string(), "missing")]
+    );
+    // 参照先がその後に変わっていても戻さない。
+    std::fs::write(&a, b"a").unwrap();
+    db.relink_track_location(1, &a_str, &a_str).unwrap();
+    assert_eq!(
+        conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
+        vec![("location".to_string(), "changed")]
+    );
+}
+
+#[test]
+fn writeback_pull_is_undoable_and_push_is_reported_as_sent() {
+    let db = db_with_tracks(2);
+    let mut j = Journal::new(Source::Sync, None);
+    // 1 曲目: 母艦へ評価を送った。2 曲目: 母艦のアルバムを取り込んだ。
+    j.master_track_fields(&track(&db, 1), &[("rating".into(), 60.into(), 100.into())]);
+    let before = track(&db, 2);
+    db.update_track(
+        2,
+        &CheckedTrackEdit::new(&edit(|e| e.album = Some("Master Album".into()))).unwrap(),
+    )
+    .unwrap();
+    j.pulled_track(&before, &track(&db, 2));
+    j.master_playlist("Picks", "00000000000000P1", "playlistCreated", Value::Null, 2.into());
+    j.finish_writeback();
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.kind, "sync_writeback");
+    assert_eq!(rec.source, "sync");
+    assert_eq!(rec.summary, "母艦へ書き戻し: 2 曲、プレイリスト 1 件");
+    assert!(rec.undoable);
+    let d = detail(&db, rec.id).unwrap().unwrap();
+    assert!(d.changes.iter().any(|c| c.field == "master:rating"));
+    assert!(d.changes.iter().any(|c| c.field == "master:playlistCreated"));
+
+    // 既定では母艦へ送った分が衝突として返る。
+    let reasons = conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap());
+    assert_eq!(
+        reasons,
+        vec![
+            ("master:rating".to_string(), "sent"),
+            ("master:playlistCreated".to_string(), "sent")
+        ]
+    );
+    // partial で取り込んだ分だけ戻る。
+    match undo(&db, rec.id, true, Source::Desktop).unwrap() {
+        UndoOutcome::Undone { reverted, skipped, .. } => {
+            assert_eq!(reverted, 1);
+            assert_eq!(skipped, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(track(&db, 2).album.filter(|a| !a.is_empty()), None);
+}
+
+#[test]
+fn writeback_pull_undo_conflicts_after_a_local_edit() {
+    let db = db_with_tracks(1);
+    let mut j = Journal::new(Source::Sync, None);
+    let before = track(&db, 1);
+    db.update_track(
+        1,
+        &CheckedTrackEdit::new(&edit(|e| e.album = Some("Master Album".into()))).unwrap(),
+    )
+    .unwrap();
+    j.pulled_track(&before, &track(&db, 1));
+    j.finish_writeback();
+    let rec = j.commit(&db).unwrap();
+    let mut e = desktop();
+    e.apply_track_edit(&db, 1, &edit(|e| e.album = Some("Mine".into()))).unwrap();
+    e.commit(&db);
+    assert_eq!(
+        conflict_reasons(undo(&db, rec.id, true, Source::Desktop).unwrap()),
+        vec![("album".to_string(), "changed")]
+    );
+    assert_eq!(track(&db, 1).album.as_deref(), Some("Mine"));
+}
+
+#[test]
+fn writeback_with_only_pushes_is_not_undoable() {
+    let db = db_with_tracks(1);
+    let mut j = Journal::new(Source::Sync, None);
+    j.master_track_fields(&track(&db, 1), &[("name".into(), "A".into(), "B".into())]);
+    j.finish_writeback();
+    let rec = j.commit(&db).unwrap();
+    assert!(!rec.undoable);
+    assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_SENT));
+    assert!(matches!(
+        undo(&db, rec.id, false, Source::Desktop),
+        Err(UndoError::NotUndoable(_))
+    ));
+}
+
+#[test]
+fn push_evict_and_delete_are_recorded_without_undo() {
+    let db = db_with_tracks(3);
+    let pids = vec![format!("{:016X}", 1), format!("{:016X}", 2)];
+
+    let mut j = Journal::new(Source::Sync, None);
+    j.pushed_tracks(&db, &pids);
+    let rec = j.commit(&db).unwrap();
+    assert_eq!((rec.kind.as_str(), rec.source.as_str()), ("sync_push", "sync"));
+    assert_eq!(rec.summary, "母艦へ送信: 2 曲");
+    assert!(!rec.undoable);
+    assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_SENT));
+
+    let mut j = Journal::new(Source::Sync, None);
+    j.pushed_analyses(&db, &pids[..1]);
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.kind, "sync_push_analysis");
+    assert!(!rec.undoable);
+
+    let mut j = Journal::new(Source::Sync, None);
+    j.evicted(&[track(&db, 1), track(&db, 2)], 1_288_490_189);
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.kind, "sync_evict");
+    assert_eq!(rec.summary, "2 曲 / 1.2 GB を退避");
+    assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_FILES_DELETED));
+
+    // ライブラリからの除外のみ。
+    let mut j = desktop();
+    let removed = j.remove_tracks(&db, &[1, 99], false).unwrap();
+    assert_eq!(removed.track_ids, vec![1]);
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.kind, "track_delete");
+    assert_eq!(rec.summary, "1 曲をライブラリから削除");
+    assert_eq!(rec.item_count, 1);
+    assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_ROWS_REMOVED));
+    assert!(matches!(
+        undo(&db, rec.id, false, Source::Desktop),
+        Err(UndoError::NotUndoable(_))
+    ));
+}
+
+#[test]
+fn deleting_with_files_records_files_deleted() {
+    let (dir, db, src) = organized_library();
+    let _ = dir;
+    let mut j = desktop();
+    j.remove_tracks(&db, &[1], true).unwrap();
+    assert!(!src.exists());
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.summary, "1 曲をファイルごと削除");
+    assert_eq!(row(&db, rec.id).undo_reason.as_deref(), Some(REASON_FILES_DELETED));
+}
+
+#[test]
+fn bytes_are_formatted_shortly() {
+    assert_eq!(format_bytes(512), "512 B");
+    assert_eq!(format_bytes(2048), "2.0 KB");
+    assert_eq!(format_bytes(1_288_490_189), "1.2 GB");
+}

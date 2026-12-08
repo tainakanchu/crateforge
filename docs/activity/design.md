@@ -1,4 +1,4 @@
-# 操作履歴と元に戻す (#126 第 1 段)
+# 操作履歴と元に戻す (#126)
 
 ## 目的
 
@@ -6,12 +6,13 @@
 曲の一括編集・プレイリストの組み替えなど、気づいてから戻したい操作を安全に戻すのが主眼。
 
 - 第 1 段: メタデータ・評価・タグ・プレイリスト・スマート条件。
-- 第 2 段 (今回は記録しない): 曲の削除、ファイル移動、同期 (writeback / eviction)。
+- 第 2 段: ファイル移動 (整理・参照先の付け替え) と writeback の条件付き Undo、母艦への送信・退避・曲の削除の記録。
 
 ## 記録
 
 - `activity_log` テーブルに 1 ユーザー操作 = 1 行で記録する。
-- デスクトップ (Tauri コマンド) と HTTP API (LAN / ローカル) の両方を記録し、出所を `source` (`desktop` / `api`) に持つ。
+- デスクトップ (Tauri コマンド) と HTTP API (LAN / ローカル) の両方を記録し、出所を `source` (`desktop` / `api` / `sync`) に持つ。
+  federation の操作 (writeback / 母艦への送信 / 退避) は `sync`。ローカルの編集と履歴で混ざらないようにし、トーストも出さない。
   API は 1 リクエスト = 1 件 (一括 PATCH も 1 件)。
 - 対象は persistent ID (曲・プレイリスト) で識別する。persistent ID の無い古い行は行 ID で引く。
 - 記録するのは実際に変わった項目だけ (Tags の追加で既に付いていた曲は含めない)。
@@ -19,14 +20,32 @@
 ### kind
 
 `track_edit` / `rating` / `genre_tags` / `tags` / `playlist_tracks` / `playlist_rename` / `playlist_create` /
-`playlist_delete` / `playlist_folder_delete` / `smart_criteria` / `artwork` / `undo`
+`playlist_delete` / `playlist_folder_delete` / `smart_criteria` / `artwork` / `undo` /
+`track_location` (参照先の付け替え) / `track_delete` / `sync_writeback` / `sync_push` / `sync_push_analysis` / `sync_evict`
+
+整理によるファイル移動は、それを起こした編集 (`track_edit`) の中に `TrackLocation` として入る。
 
 ### Undo 可 / 不可
 
 - Undo 可: 曲メタデータ編集 (Key 上書き含む)、評価、ジャンルタグ、Tags、プレイリストの曲の追加 / 削除 / 並べ替え / 全置換、
   プレイリスト名変更、プレイリスト作成、単体 (フォルダでない) プレイリストの削除、スマート条件の変更。
+- 条件付き: ファイル移動 (整理)、参照先の付け替え、writeback の pull。下の「ファイル移動」「federation」を参照。
 - 記録のみ (Undo 不可、`undo_reason` に理由): アートワークの設定 / 削除 (画像は保存しない)、フォルダの削除、
-  取り消し操作そのもの (やり直しは無い)、対象が 5000 件を超える操作 (before / after を保存しない)。
+  取り消し操作そのもの (やり直しは無い)、対象が 5000 件を超える操作 (before / after を保存しない)、
+  曲の削除 (ファイルごと「ファイルを削除済み」/ ライブラリからのみ「曲の情報を保存していないため」)、
+  母艦への曲・解析の送信 (「母艦へ送信済み」)、退避 (「ファイルを削除済み」)。
+- 記録しない: follow の再同期 (`sync_resync`)。母艦の状態に合わせる自動追従で、ユーザーの変更ではない。戻しても次の再同期で上書きされる。
+
+### Change の種類
+
+`TrackField` / `TrackTag` / `PlaylistTracks` / `PlaylistName` / `PlaylistCreated` / `PlaylistDeleted` / `SmartCriteria` / `Artwork` に加えて:
+
+| 種類 | 中身 | Undo |
+| --- | --- | --- |
+| `TrackLocation` | `from` / `to` / `moved` (実ファイルを動かしたか) / `size` / `mtime` (移動後のファイルの指紋) | 条件付き |
+| `MasterTrackField` | writeback で母艦へ送った曲の項目 (送る前の母艦の値 → 送った値) | しない (衝突 `sent`) |
+| `MasterPlaylist` | writeback で母艦へ送ったプレイリスト操作 (作成 / 名前 / 曲順) | しない (衝突 `sent`) |
+| `TrackEvent` | 曲単位の出来事 (`deleted` / `removed` / `evicted` / `pushed` / `analysisPushed`) | しない |
 
 ## テーブル
 
@@ -67,7 +86,9 @@ persistent ID の無い古い行だけ行 ID で引く。
 - 曲メタデータならファイルのタグ書き戻し・整理も通常どおり動く。`date_modified` が進むので、federation の writeback 差分も自然に変わる。
 - 既に母艦へ writeback 済みの変更でも、Undo は新しい逆変更として扱われ次回の差分に乗る。履歴と federation が食い違わない。
 - Undo 前に、対象の現在値が記録時の「変更後」と一致するか確かめる。食い違う (その後に別の変更が入った / 対象が消えた) 項目があれば
-  **既定では何もせず拒否** し、衝突一覧 `{ target, field, expected, current, reason: changed | missing }` を返す。
+  **既定では何もせず拒否** し、衝突一覧 `{ target, field, expected, current, reason }` を返す。
+  `reason` は `changed` (その後に変わった) / `missing` (対象・ファイルが無い) / `occupied` (戻す先のパスに別のファイルがある) /
+  `modified` (移動後のファイルのサイズか更新時刻が変わった) / `sent` (母艦へ送信済み)。
   `partial` を指定すると一致する項目だけ戻す。
 - Undo 自体も新しい履歴 (`kind = undo`、`undo_of` で元と紐付け) として残り、元の記録は `undone` になる。取り消し済みは再度 Undo できない。
 
@@ -91,9 +112,38 @@ Get Info の保存のように 1 操作で複数コマンドを呼ぶ場合、�
 persistent ID のある曲はそれで識別し、persistent ID の無い曲だけ track_id で引く。Undo と衝突判定 (いまの曲順が after と同じか、
 戻す先の曲が残っているか) は、persistent ID をいまの track_id に解決してから行うので、再取り込みなどで track_id が振り直されても戻せる。
 
+### ファイル移動
+
+- 編集の副作用の整理 (`organizer::relocate_after_edit`) でファイルが動いたら、`Journal::edit_track` が移動前後のパスと
+  移動後のファイルの指紋 (サイズ + 更新時刻。音源はコピーしない) を `TrackLocation { moved: true }` で残す。
+- Undo の条件: DB の location が `to` のまま、`to` のファイルがあり指紋が同じ、`from` が空いている。満たせば `to` → `from`
+  (同じボリュームは rename、別ボリュームはコピーして元を消す) と DB の location を戻してから、メタデータを
+  **整理を抑止して** 戻す (`apply_checked_edit_with(.., organize = false)`。タグの書き戻しは行う)。
+  抑止しないと、戻したメタデータで整理が動き、元のパスとは別の場所 (同名回避の連番など) へ動いてしまう。
+- 同じ曲のメタデータと場所はまとめて判定する。どれかが衝突したら、partial でもその曲は何も戻さない
+  (場所だけ戻ってメタデータが残る、またはその逆で、整理の規則とファイルの位置が食い違うのを避ける)。
+- group 合流で同じ曲が続けて動いた (A → B → C) ときは `from` = A、`to` = C。A に戻ったら記録から外す。
+- 「ファイルの場所を指定…」(`relocate_track_file`) は `TrackLocation { moved: false }` (kind `track_location`)。
+  ファイルは動かさず、今の参照先が `to` のままで `from` にファイルがあるときだけ参照先を戻す (技術情報も元のファイルから読み直す)。
+
+### federation
+
+- writeback 1 回 = 1 件 (kind `sync_writeback`、出所 `sync`、要約「母艦へ書き戻し: N 曲、プレイリスト M 件」)。
+  失敗で途中終了しても、それまでに成立した分は記録する。
+- pull (母艦 → 手元) は通常の `TrackField` で、第 1 段と同じ「今の値が after のままなら before に戻す」。
+  戻した値は普通のローカル変更なので、次回の writeback で母艦へ送る差分になる。
+- push (手元 → 母艦) とプレイリスト操作は記録のみ (`MasterTrackField` / `MasterPlaylist`)。Undo では衝突 `sent` として出す
+  (partial で pull 分だけ戻せる)。pull が 1 つも無い writeback は Undo 不可 (「母艦へ送信済み」)。
+- 母艦側を戻さない理由: 母艦の値を戻すと、手元の sync 基準 (`sync_track.base_meta` / selection の基準) も同時に戻さないと、
+  次回の 3-way 比較が「母艦が変わった」と判定して古い値を手元へ取り込んでしまう。母艦への PATCH と手元の基準の更新は
+  原子的にできず、母艦側でも整理・タグ書き込みが走り、プレイリストの作成の取り消しは母艦のプレイリスト削除になる。
+  失敗時の食い違いが大きいので、送った分は戻さず、戻したいときは手元で編集し直して再度書き戻す。
+
 ## UI / API
 
 - UI の仕様は `docs/ui-spec.md` の「操作履歴と元に戻す」。
 - API: `GET /api/activity` / `GET /api/activity/{id}` / `POST /api/activity/{id}/undo`。
   LAN からは GET のみ。Undo は `PATCH /api/tracks` と同じくループバック専用 (LAN からは `403`)。
   詳細は `website/src/content/docs/guide/api-server.md` と `plugins/dj-curator/skills/build-set/reference.md`。
+- コマンドパレット「元に戻す」/ `Ctrl/Cmd+Z`: 出所 `desktop` で `available` の最新の記録を戻す (`latestUndoableActivity`)。
+  衝突なら履歴ダイアログで衝突一覧を開く。入力欄の中・ダイアログ表示中の `Ctrl/Cmd+Z` は奪わない。

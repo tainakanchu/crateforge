@@ -15,11 +15,14 @@ import {
   formatActivityValue,
   formatConflict,
   formatItemCount,
+  latestUndoableActivity,
   moreChangesLabel,
+  NOTHING_TO_UNDO,
   nextBeforeId,
   previewChanges,
   shouldToastActivity,
   undoResultMessage,
+  undoLatestActivity,
   undoStateView,
 } from "../../src/lib/activity.ts";
 import { upsertToastList } from "../../src/lib/toastQueue.ts";
@@ -247,4 +250,108 @@ test("appendActivityPage / nextBeforeId: 重複を除いて末尾に足す", () 
   assert.equal(nextBeforeId(next), 7);
   assert.equal(nextBeforeId([]), undefined);
   assert.equal(ACTIVITY_PAGE_SIZE, 50);
+});
+
+// ---- 第 2 段: ファイルの場所・同期・削除 ----
+
+test("新しい項目のラベル: 場所・削除・退避・送信、母艦へ送った項目は「母艦の…」", () => {
+  assert.equal(activityFieldLabel("location"), "場所");
+  assert.equal(activityFieldLabel("deleted"), "ファイルごと削除");
+  assert.equal(activityFieldLabel("removed"), "ライブラリから削除");
+  assert.equal(activityFieldLabel("evicted"), "退避");
+  assert.equal(activityFieldLabel("pushed"), "母艦へ送信");
+  assert.equal(activityFieldLabel("master:rating"), "母艦の評価");
+  assert.equal(activityFieldLabel("master:playlistName"), "母艦の名前");
+  // 母艦の項目も値は元の項目と同じ整形 (評価は星)。
+  assert.equal(formatActivityValue("master:rating", 80), formatActivityValue("rating", 80));
+  assert.equal(
+    formatActivityChange({ target: "Song", field: "location", before: "/a/x.mp3", after: "/b/x.mp3" }),
+    "Song · 場所: /a/x.mp3 → /b/x.mp3",
+  );
+  // 値の無い出来事 (削除・退避) は矢印を出さない。
+  assert.equal(formatActivityChange({ target: "Song", field: "evicted", before: null, after: null }), "Song · 退避");
+});
+
+test("新しい種類の件数と、同期の出所バッジ", () => {
+  assert.equal(formatItemCount("sync_evict", 24), "24 曲");
+  assert.equal(formatItemCount("track_delete", 1), "1 曲");
+  assert.equal(formatItemCount("sync_push", 3), "3 曲");
+  assert.equal(formatItemCount("track_location", 1), "1 曲");
+  assert.equal(formatItemCount("sync_writeback", 9), "9 件");
+  assert.equal(activitySourceLabel("sync"), "同期");
+  // 同期の記録はトーストを出さない。
+  assert.equal(shouldToastActivity({ source: "sync", undoable: true }), false);
+});
+
+test("新しい衝突理由の表示: 元の場所が使用中・ファイルが変更済み・母艦へ送信済み", () => {
+  assert.equal(
+    formatConflict({ target: "Song", field: "location", expected: "/a/x.mp3", current: "/a/x.mp3", reason: "occupied" }),
+    "Song · 場所: 記録時 /a/x.mp3 / 現在 別のファイルあり",
+  );
+  assert.equal(
+    conflictView({ target: "Song", field: "location", expected: "/b/x.mp3", current: "/b/x.mp3", reason: "modified" })
+      .current,
+    "ファイルが変更済み",
+  );
+  assert.equal(
+    formatConflict({ target: "Song", field: "master:rating", expected: 100, current: null, reason: "sent" }),
+    `Song · 母艦の評価: 記録時 ${formatActivityValue("rating", 100)} / 現在 母艦へ送信済み`,
+  );
+});
+
+test("latestUndoableActivity: desktop の戻せる最新だけ (API・同期・取り消し済み・戻せないものは飛ばす)", () => {
+  const list = [
+    summary(9, { source: "api" }),
+    summary(8, { source: "sync" }),
+    summary(7, { kind: "undo", undoState: "unavailable" }),
+    summary(6, { undoState: "undone" }),
+    summary(5, { kind: "track_delete", undoState: "unavailable" }),
+    summary(4),
+    summary(3),
+  ];
+  assert.equal(latestUndoableActivity(list), 4);
+  assert.equal(latestUndoableActivity([summary(1, { source: "api" })]), null);
+  assert.equal(latestUndoableActivity([]), null);
+});
+
+function undoDeps(list: ActivitySummary[], result: UndoResult | Error) {
+  const calls: string[] = [];
+  return {
+    calls,
+    deps: {
+      listActivity: async (limit: number) => {
+        calls.push(`list(${limit})`);
+        return list;
+      },
+      undoActivity: async (id: number) => {
+        calls.push(`undo(${id})`);
+        if (result instanceof Error) throw result;
+        return result;
+      },
+      notify: (kind: string, message: string) => calls.push(`${kind}:${message}`),
+      openActivity: (id: number, conflict: UndoResult) => calls.push(`open(${id},${conflict.status})`),
+    },
+  };
+}
+
+test("undoLatestActivity: 直近の戻せる記録を戻し、要約つきで知らせる", async () => {
+  const done: UndoResult = { status: "undone", activity: summary(10, { kind: "undo" }), reverted: 1, skipped: 0 };
+  const { calls, deps } = undoDeps([summary(2, { summary: "「A」を編集" }), summary(1)], done);
+  await undoLatestActivity(deps);
+  assert.deepEqual(calls, [`list(${ACTIVITY_PAGE_SIZE})`, "undo(2)", "success:元に戻しました: 「A」を編集"]);
+});
+
+test("undoLatestActivity: 衝突なら何もせず履歴で衝突を見せる、戻せるものが無ければ知らせる", async () => {
+  const conflict: UndoResult = { status: "conflict", conflicts: [], revertable: 0 };
+  const a = undoDeps([summary(3)], conflict);
+  await undoLatestActivity(a.deps);
+  assert.deepEqual(a.calls.slice(1), ["undo(3)", "open(3,conflict)"]);
+
+  const b = undoDeps([summary(3, { source: "api" })], conflict);
+  await undoLatestActivity(b.deps);
+  assert.deepEqual(b.calls.slice(1), [`info:${NOTHING_TO_UNDO}`]);
+
+  const c = undoDeps([summary(3)], new Error("boom"));
+  await undoLatestActivity(c.deps);
+  assert.equal(c.calls[2], "error:元に戻せませんでした: Error: boom");
 });

@@ -151,7 +151,7 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 
 桌面與 API 的變更都會記錄在操作歷史中（API 每個請求為 1 筆，來源為 `api`）。
 
-- `GET /api/activity`（`?limit=50`（上限 200）、`?beforeId=`） — 由新到舊的清單 `{ items }`。每筆含 `id` / `createdAt` / `source`（`desktop` / `api`）/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` 等。LAN 也可帶權杖讀取。
+- `GET /api/activity`（`?limit=50`（上限 200）、`?beforeId=`） — 由新到舊的清單 `{ items }`。每筆含 `id` / `createdAt` / `source`（`desktop` / `api` / `sync`（回寫、傳送至母艦、移出））/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` 等。LAN 也可帶權杖讀取。
 - `GET /api/activity/{id}` — 上述內容加上 `changes: [{ target, field, before, after }]` 的詳細資料。不存在為 `404`。LAN 也可讀取。
 - `POST /api/activity/{id}/undo`（本文可選 `{ "partial": true }`） — 對目前狀態套用相反的變更。成功為 `200 { status: "undone", activity, reverted, skipped }`。
   若對象之後已被改動，則不寫入任何內容並回傳 `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }`（`partial: true` 時只還原一致的項目）。

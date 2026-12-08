@@ -61,6 +61,8 @@ pub struct TrackEditOutcome {
 ///
 /// タグ書き戻し・移動の失敗は編集の失敗にせず、[`TrackEditOutcome`] のフラグで知らせる。
 /// 対象が存在しない場合 (0 行更新) は `Ok(None)`。
+// 本体は操作履歴つきの経路から呼ぶ。テストと既存の手順の入口として残す。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn apply_track_edit(
     db: &Database,
     track_id: i64,
@@ -81,6 +83,18 @@ pub fn apply_checked_edit(
     db: &Database,
     track_id: i64,
     edit: &CheckedTrackEdit,
+) -> Result<Option<TrackEditOutcome>, EditError> {
+    apply_checked_edit_with(db, track_id, edit, true)
+}
+
+/// [`apply_checked_edit`] の整理 (手順 3) を抑止できる版。`organize` が false なら
+/// タグの書き戻しまで行い、ファイルは動かさない。操作履歴の Undo がファイルを元のパスへ
+/// 戻した後にメタデータを戻すときに使う (整理で別の場所へ動かし直さないため。#126)。
+pub(crate) fn apply_checked_edit_with(
+    db: &Database,
+    track_id: i64,
+    edit: &CheckedTrackEdit,
+    organize: bool,
 ) -> Result<Option<TrackEditOutcome>, EditError> {
     db.update_track(track_id, edit)?;
     // 更新後の Track を取得。存在しない id は 0 行更新なので空 → None。
@@ -123,7 +137,9 @@ pub fn apply_checked_edit(
 
     // 整理 (フォルダ分け + iTunes 準拠リネーム) と DB location の追従。
     // 整理先未設定 / 無効なら移動しない。移動後の DB 更新失敗だけは Err。
-    let relocated = {
+    let relocated = if !organize {
+        organizer::RelocateOutcome::Skipped
+    } else {
         let meta = organizer::TrackMeta {
             title: track.name.as_deref(),
             artist: track.artist.as_deref(),

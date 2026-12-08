@@ -284,7 +284,7 @@ API 経由の書き込みも 1 リクエスト = 1 件で履歴（`source: "api"
 
 ### `POST /api/activity/{id}/undo`
 ボディ任意 `{ "partial": true }`。現在の状態に逆の変更を適用する → `200 { status: "undone", activity, reverted, skipped }`。
-その後に変更があれば何もせず `409 { error, conflicts: [{ target, field, expected, current, reason: "changed"|"missing" }], revertable }`（`partial: true` なら一致する項目だけ戻す）。取り消し済み・Undo 不可の記録も `409`、無ければ `404`。**ループバック専用**（LAN からは `403`）。
+その後に変更があれば何もせず `409 { error, conflicts: [{ target, field, expected, current, reason: "changed"|"missing"|"occupied"|"modified"|"sent" }], revertable }`（`partial: true` なら一致する項目だけ戻す）。取り消し済み・Undo 不可の記録も `409`、無ければ `404`。**ループバック専用**（LAN からは `403`）。
 ```
 crate-api.sh POST /api/activity/42/undo '{"partial":true}'
 ```

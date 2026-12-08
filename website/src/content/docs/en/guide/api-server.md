@@ -153,7 +153,7 @@ Send `POST /api/library/notify` at the end to apply everything remembered in a s
 
 Changes made from the desktop and the API are kept in the activity history (an API request is one entry, with source `api`).
 
-- `GET /api/activity` (`?limit=50` (max 200), `?beforeId=`) — list, newest first: `{ items }`. Each item has `id` / `createdAt` / `source` (`desktop` / `api`) / `kind` / `summary` / `itemCount` / `undoState` (`available` / `unavailable` / `undone`) / `undoReason`, and so on. Readable from the LAN with a token.
+- `GET /api/activity` (`?limit=50` (max 200), `?beforeId=`) — list, newest first: `{ items }`. Each item has `id` / `createdAt` / `source` (`desktop` / `api` / `sync` (writeback, sending to and evicting from the mothership)) / `kind` / `summary` / `itemCount` / `undoState` (`available` / `unavailable` / `undone`) / `undoReason`, and so on. Readable from the LAN with a token.
 - `GET /api/activity/{id}` — the same plus `changes: [{ target, field, before, after }]`. `404` if not found. Readable from the LAN.
 - `POST /api/activity/{id}/undo` (optional body `{ "partial": true }`) — applies the inverse change to the current state. Success: `200 { status: "undone", activity, reverted, skipped }`.
   If the target has changed since, nothing is written and it returns `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }` (with `partial: true` only the matching items are reverted).

@@ -163,7 +163,9 @@ pub async fn rescan_file_existence(app: AppHandle) -> Result<FileCheckSummary, S
 #[tauri::command(async)]
 pub fn relocate_track_file(app: AppHandle, track_id: i64, path: String) -> Result<Track, String> {
     let db = open_db(&app)?;
-    let track = importer::relocate_track(&db, track_id, &path)?;
+    let mut journal = crate::commands::activity::journal(None);
+    let track = journal.relink_track(&db, track_id, &path)?;
+    crate::commands::activity::commit(&app, &db, journal);
     // 参照先ファイルが変わり埋め込みアートワークも変わりうるので artworkChanged を立てる (#213)。
     let _ = app.emit(
         "library-changed",
@@ -657,8 +659,11 @@ pub fn delete_tracks(
         return Ok(0);
     }
     let db = open_db(&app)?;
-    let removed = crate::library::delete::remove_tracks(&db, &track_ids, delete_files)
+    let mut journal = crate::commands::activity::journal(None);
+    let removed = journal
+        .remove_tracks(&db, &track_ids, delete_files)
         .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
 
     // 再生中 / キューに残っている曲を落とす。対象は要求された id 全部 (消えた曲 removed を
     // 含む。DB に行が無かった id も、キューに古いまま残っていれば一緒に掃除する: 従来どおり)。

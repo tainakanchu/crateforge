@@ -1,7 +1,10 @@
 // 操作履歴 (Activity History + Undo, #126)。バックエンドの JSON は camelCase。
 
-/** 記録の出所。desktop = このアプリの操作、api = 内蔵 API (MCP / スクリプト) 経由。 */
-export type ActivitySource = "desktop" | "api";
+/**
+ * 記録の出所。desktop = このアプリの操作、api = 内蔵 API (MCP / スクリプト) 経由、
+ * sync = federation (母艦への書き戻し・送信・退避)。
+ */
+export type ActivitySource = "desktop" | "api" | "sync";
 
 /** 取り消しの可否。available = 戻せる / unavailable = 戻せない種類・状態 / undone = 取り消し済み。 */
 export type UndoState = "available" | "unavailable" | "undone";
@@ -23,6 +26,12 @@ export type ActivityKind =
   | "smart_criteria"
   | "artwork"
   | "undo"
+  | "track_location"
+  | "track_delete"
+  | "sync_writeback"
+  | "sync_push"
+  | "sync_push_analysis"
+  | "sync_evict"
   | (string & {});
 
 export interface ActivitySummary {
@@ -63,7 +72,11 @@ export interface UndoConflict {
   /** 記録時の変更後の値 (今もこの値なら戻せた)。 */
   expected: unknown;
   current: unknown;
-  reason: "changed" | "missing";
+  /**
+   * changed = その後に変わった / missing = 対象が無い / occupied = 戻す先のパスに別のファイルがある /
+   * modified = 移動後のファイルが変わった / sent = 母艦へ送信済み (戻さない)。
+   */
+  reason: "changed" | "missing" | "occupied" | "modified" | "sent";
 }
 
 export type UndoResult =

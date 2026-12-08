@@ -58,15 +58,28 @@ const FIELD_LABELS: Record<string, string> = {
   playlistDeleted: "削除",
   smartCriteria: "条件",
   artwork: "アートワーク",
+  location: "場所",
+  deleted: "ファイルごと削除",
+  removed: "ライブラリから削除",
+  evicted: "退避",
+  pushed: "母艦へ送信",
+  analysisPushed: "解析を母艦へ送信",
 };
 
-/** 項目名の短い日本語ラベル。知らない項目はそのまま。 */
+/** 母艦へ送った項目 (writeback の push) の field の接頭辞。 */
+const MASTER_PREFIX = "master:";
+
+/** 項目名の短い日本語ラベル。母艦へ送った項目は「母艦の…」。知らない項目はそのまま。 */
 export function activityFieldLabel(field: string): string {
+  if (field.startsWith(MASTER_PREFIX)) {
+    return `母艦の${activityFieldLabel(field.slice(MASTER_PREFIX.length))}`;
+  }
   return FIELD_LABELS[field] ?? field;
 }
 
 /** change の before / after (や衝突の値) の表示文字列。null・空文字は「—」。 */
-export function formatActivityValue(field: string, value: unknown): string {
+export function formatActivityValue(rawField: string, value: unknown): string {
+  const field = rawField.startsWith(MASTER_PREFIX) ? rawField.slice(MASTER_PREFIX.length) : rawField;
   if (value === null || value === undefined) return EMPTY_VALUE;
   if (typeof value === "string") return value.trim() === "" ? EMPTY_VALUE : value;
   if (typeof value === "boolean") {
@@ -142,6 +155,11 @@ const TRACK_KINDS = new Set<string>([
   "tags",
   "artwork",
   "playlist_tracks",
+  "track_location",
+  "track_delete",
+  "sync_push",
+  "sync_push_analysis",
+  "sync_evict",
 ]);
 
 /** 件数の表示 (曲の操作は「N 曲」、それ以外は「N 件」)。0 件・曲以外の 1 件は出さない (null)。 */
@@ -153,7 +171,9 @@ export function formatItemCount(kind: ActivityKind, itemCount: number): string |
 
 /** 出所のバッジ文言。 */
 export function activitySourceLabel(source: ActivitySource): string {
-  return source === "api" ? "API" : "デスクトップ";
+  if (source === "api") return "API";
+  if (source === "sync") return "同期";
+  return "デスクトップ";
 }
 
 /** 行の右端に出すもの: Undo ボタン / 戻せません (理由はツールチップ) / 取り消し済み。 */
@@ -216,12 +236,19 @@ export interface ConflictView {
   current: string;
 }
 
+/** 衝突の理由ごとの「現在」の表示 (値そのものを出す changed 以外)。 */
+const CONFLICT_CURRENT: Partial<Record<UndoConflict["reason"], string>> = {
+  missing: "削除済み",
+  occupied: "別のファイルあり",
+  modified: "ファイルが変更済み",
+  sent: "母艦へ送信済み",
+};
+
 export function conflictView(conflict: UndoConflict): ConflictView {
   return {
     head: activityChangeHead(conflict),
     expected: formatActivityValue(conflict.field, conflict.expected),
-    current:
-      conflict.reason === "missing" ? "削除済み" : formatActivityValue(conflict.field, conflict.current),
+    current: CONFLICT_CURRENT[conflict.reason] ?? formatActivityValue(conflict.field, conflict.current),
   };
 }
 
@@ -241,6 +268,58 @@ export function undoResultMessage(result: UndoResult): string {
   if (result.status === "conflict") return "変更があるため戻せません";
   if (result.skipped > 0) return `元に戻しました（${result.skipped} 件はそのまま）`;
   return "元に戻しました";
+}
+
+/**
+ * コマンドパレット / Ctrl+Z の「元に戻す」が戻す記録: このアプリ (desktop) の操作で、戻せる最新のもの。
+ * 一覧は新しい順。API・同期の記録と、取り消し済み・戻せない記録は飛ばす (続けて押すと 1 つずつ遡る)。
+ */
+export function latestUndoableActivity(
+  list: readonly Pick<ActivitySummary, "id" | "source" | "undoState">[],
+): number | null {
+  return list.find((a) => a.source === "desktop" && a.undoState === "available")?.id ?? null;
+}
+
+/** 「元に戻す」コマンドが使う操作 (DI。テストでは偽物を渡す)。 */
+export interface UndoLatestDeps {
+  listActivity: (limit: number) => Promise<ActivitySummary[]>;
+  undoActivity: (id: number) => Promise<UndoResult>;
+  notify: (kind: "success" | "error" | "info", message: string) => void;
+  /** 衝突したとき、その記録を開いて衝突一覧を見せる。 */
+  openActivity: (id: number, conflict: Extract<UndoResult, { status: "conflict" }>) => void;
+}
+
+/** 戻せる操作が無いときの文言。 */
+export const NOTHING_TO_UNDO = "戻せる操作がありません";
+
+/**
+ * 直近の戻せる操作を取り消す。衝突なら何もせず操作履歴を開いて衝突を見せる (トーストの「元に戻す」と同じ)。
+ */
+export async function undoLatestActivity(deps: UndoLatestDeps): Promise<void> {
+  let list: ActivitySummary[];
+  try {
+    list = await deps.listActivity(ACTIVITY_PAGE_SIZE);
+  } catch (err) {
+    deps.notify("error", `元に戻せませんでした: ${err}`);
+    return;
+  }
+  const id = latestUndoableActivity(list);
+  if (id === null) {
+    deps.notify("info", NOTHING_TO_UNDO);
+    return;
+  }
+  const summary = list.find((a) => a.id === id)?.summary ?? "";
+  try {
+    const result = await deps.undoActivity(id);
+    if (result.status === "undone") {
+      const msg = undoResultMessage(result);
+      deps.notify("success", summary ? `${msg}: ${summary}` : msg);
+    } else {
+      deps.openActivity(id, result);
+    }
+  } catch (err) {
+    deps.notify("error", `元に戻せませんでした: ${err}`);
+  }
 }
 
 /** 「さらに表示」で読んだページを一覧の末尾に足す (id の重複は先にあるほうを残す)。 */
