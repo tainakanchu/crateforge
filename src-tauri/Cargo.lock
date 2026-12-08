@@ -1011,6 +1011,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "dirs",
  "discid",
  "ebur128",
  "encoding_rs",
