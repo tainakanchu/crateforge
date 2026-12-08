@@ -78,6 +78,8 @@ export default function SettingsScreen() {
     (sum, e) => sum + (e.bytes || 0),
     0,
   );
+  // 他のサーバーの分（今は見えない）も容量を出す。
+  const otherServersDownloads = useDownloads((s) => s.otherServers);
 
   const allPendingOps = usePendingEdits((s) => s.ops);
   const allPendingConflicts = usePendingEdits((s) => s.conflicts);
@@ -151,12 +153,21 @@ export default function SettingsScreen() {
 
   // 誤タップ防止の確認。サーバーを一覧に残すか消すかを選べる。
   function handleDisconnect() {
+    // 一覧から削除するとそのサーバーのダウンロードも消える（core）。
+    const removedBytes = activeServerId ? useDownloads.getState().serverBytes(activeServerId) : 0;
     showActionSheet({
       title: "切断しますか？",
       subtitle: activeServer ? serverLabel(activeServer) : (baseUrl ?? undefined),
       actions: [
         { label: "切断（一覧に残す）", onPress: () => void doDisconnect(true) },
-        { label: "切断して一覧から削除", destructive: true, onPress: () => void doDisconnect(false) },
+        {
+          label:
+            removedBytes > 0
+              ? `切断して一覧から削除（ダウンロード ${formatBytes(removedBytes)} も削除）`
+              : "切断して一覧から削除",
+          destructive: true,
+          onPress: () => void doDisconnect(false),
+        },
       ],
     });
   }
@@ -301,6 +312,9 @@ export default function SettingsScreen() {
               <Text style={styles.navLabel}>ダウンロード管理</Text>
               <Text style={styles.navSub}>
                 {downloadCount}曲 ・ {formatBytes(downloadBytes)}
+                {otherServersDownloads.count > 0
+                  ? `（他のサーバー ${formatBytes(otherServersDownloads.bytes)}）`
+                  : ""}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={PALETTE.textDim} />

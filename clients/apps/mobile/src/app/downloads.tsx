@@ -3,7 +3,7 @@
 // Android で再生できない原本（AIFF/CAF）の行には「AAC で再ダウンロード」を出す（design D7）。
 
 import { useMemo } from "react";
-import { FlatList, Platform, Pressable, Text, View, StyleSheet } from "react-native";
+import { Alert, FlatList, Platform, Pressable, Text, View, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { type DownloadEntry, useConnection, useDownloads, usePlayer } from "@crateforge/core";
@@ -20,6 +20,8 @@ export default function DownloadsScreen() {
   const playlists = useDownloads((s) => s.playlists);
   const removeDownload = useDownloads((s) => s.removeDownload);
   const clearAll = useDownloads((s) => s.clearAll);
+  // 他のサーバーの分（今は見えない。削除したサーバーの分も含む）。容量を見えなくしない。
+  const otherServers = useDownloads((s) => s.otherServers);
   const redownloadTrack = useDownloads((s) => s.redownloadTrack);
   const downloading = useDownloads((s) => s.downloading);
   // 再ダウンロードはサーバー接続中のみ可能。
@@ -49,6 +51,22 @@ export default function DownloadsScreen() {
     [playlists, entries],
   );
 
+  function confirmClearOthers() {
+    Alert.alert(
+      "他のサーバーのダウンロードを削除しますか？",
+      `${otherServers.count}曲 ・ ${formatBytes(otherServers.bytes)}`,
+      [
+        { text: "キャンセル", style: "cancel" },
+        {
+          text: "削除",
+          style: "destructive",
+          onPress: () => void useDownloads.getState().clearOtherServers(),
+        },
+      ],
+      { cancelable: true },
+    );
+  }
+
   // 一覧の曲をキューに積んで、タップ位置から再生する。
   function playFrom(index: number) {
     const tracks = list.map((e) => e.track);
@@ -62,6 +80,19 @@ export default function DownloadsScreen() {
         <Text style={styles.subline}>
           {list.length}曲 ・ {formatBytes(totalBytes)}
         </Text>
+        {otherServers.count > 0 ? (
+          <Pressable
+            onPress={confirmClearOthers}
+            accessibilityRole="button"
+            accessibilityLabel="他のサーバーのダウンロードを削除"
+            style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.subline}>
+              他のサーバー {otherServers.count}曲 ・ {formatBytes(otherServers.bytes)}
+            </Text>
+            <Ionicons name="trash-outline" size={16} color={PALETTE.danger} />
+          </Pressable>
+        ) : null}
         {list.length > 0 ? (
           <Pressable
             onPress={() => void clearAll()}
