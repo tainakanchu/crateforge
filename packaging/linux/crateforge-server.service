@@ -1,0 +1,39 @@
+# Crateforge サーバー (Linux サーバー版) の systemd unit の例。
+# Example systemd unit for the Crateforge Linux server build.
+#
+# 使い方 / Usage:
+#   sudo install -m 0755 crateforge /usr/local/bin/crateforge
+#   sudo useradd --system --create-home --home-dir /var/lib/crateforge crateforge
+#   sudo cp crateforge-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now crateforge-server
+#   journalctl -u crateforge-server -f     # ペアリングのコード / pairing codes
+#   sudo -u crateforge crateforge pair approve <CODE> --data-dir /var/lib/crateforge/data
+#
+# 音楽ファイルの置き場所 (例: /srv/music) は crateforge ユーザーが読めるようにしてください。
+# Make sure the crateforge user can read your music folder (e.g. /srv/music).
+
+[Unit]
+Description=Crateforge music library server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=crateforge
+Group=crateforge
+# --lan で LAN に公開する (トークン必須)。ローカルだけなら --no-lan。
+# --lan exposes the API to the LAN (token required). Use --no-lan for localhost only.
+ExecStart=/usr/local/bin/crateforge --server --lan --data-dir /var/lib/crateforge/data
+# SIGTERM でグレースフルに止まる。 / Stops gracefully on SIGTERM.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

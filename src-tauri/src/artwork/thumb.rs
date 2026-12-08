@@ -504,7 +504,7 @@ pub async fn load(
     cache_dir: Option<PathBuf>,
 ) -> Option<(Vec<u8>, String)> {
     let (p, d) = (path.clone(), cache_dir.clone());
-    let fast = tauri::async_runtime::spawn_blocking(move || lookup(&p, bucket, d.as_deref()))
+    let fast = crate::rt::spawn_blocking(move || lookup(&p, bucket, d.as_deref()))
         .await
         .ok()?;
     match fast {
@@ -513,7 +513,7 @@ pub async fn load(
         Lookup::Miss(_) => {}
     }
     let _permit = heavy_permits().acquire().await.ok()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         // 枠を待っている間に、同じ曲/サイズの先行リクエストがキャッシュを書いた
         // (or カバー無しと分かった) かもしれないので、重い処理の前にもう一度だけ見る。
         // 一覧の同じジャケットが一斉に要求されたとき、抽出・縮小の重複を枠の数までに抑える。

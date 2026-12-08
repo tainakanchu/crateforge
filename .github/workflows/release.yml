@@ -227,6 +227,78 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # === Linux サーバー版 (#88): Tauri / GTK を含まない API サーバー専用ビルド（手動 DL 用）===
+  # `--no-default-features` でビルドし、バイナリ・README・systemd unit の例を tar.gz にまとめる。
+  # x86_64 と aarch64 (Orange Pi / Raspberry Pi など) をそれぞれのネイティブランナーでビルドする。
+  # アプリ内アップデータの対象外 (updater は Windows の portable zip / インストーラだけを見る)。
+  # システムパッケージは要らない (rusqlite は bundled、TLS は rustls、libdiscid / ALSA はリンクしない)。
+  build-linux-server:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust
+        # master ブランチの SHA に固定し、toolchain は入力で指定する (README 推奨形)。
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: server-${{ matrix.arch }}
+
+      - name: Cargo build (server, release)
+        working-directory: src-tauri
+        run: cargo build --release --no-default-features --bin crateforge
+        env:
+          CARGO_TERM_COLOR: always
+
+      - name: Verify no GUI / audio libraries are linked
+        run: bash scripts/check-server-ldd.sh src-tauri/target/release/crateforge
+
+      # 起動できること (引数なしは 64、--version は 0) を軽く確かめる。
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          bin=src-tauri/target/release/crateforge
+          "$bin" --version
+          set +e; "$bin"; code=$?; set -e
+          test "$code" -eq 64 || { echo "::error::expected exit code 64 without --server, got $code"; exit 1; }
+
+      - name: Package tar.gz
+        run: |
+          set -euo pipefail
+          ver="$(jq -r .version src-tauri/tauri.conf.json)"
+          name="crateforge-server-${ver}-linux-${{ matrix.arch }}"
+          mkdir -p "$name"
+          cp src-tauri/target/release/crateforge "$name/crateforge"
+          cp packaging/linux/README.server.md "$name/README.md"
+          cp packaging/linux/crateforge-server.service "$name/crateforge-server.service"
+          cp LICENSE "$name/LICENSE"
+          tar -czf "$name.tar.gz" "$name"
+          ls -la "$name" "$name.tar.gz"
+
+      - name: Upload server tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crateforge-server-linux-${{ matrix.arch }}
+          path: crateforge-server-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
   # === macOS: Apple Silicon (arm64) をネイティブビルド（未署名・手動 DL 用）===
   # Intel (macos-13) は GitHub ホストランナーの枯渇でキュー待ちのまま 24h ハングして
   # cancelled になる事象が頻発するため配布対象から外した（Intel Mac 自体も EOL 進行中）。
@@ -325,10 +397,10 @@ jobs:
   # でも落とせない」状態を一瞬見てしまう。全ビルドの完了を待ち、かつ Windows ビルド
   # (アップデータが参照する portable zip / exe を生成) が成功していることを必須にして、
   # 全 OS のアセットを揃えてから 1 回だけ Release を作成する。
-  # always() なので macOS / Linux が失敗しても Windows さえ通れば公開する
+  # always() なので macOS / Linux (サーバー版を含む) が失敗しても Windows さえ通れば公開する
   # (これらは手動 DL 用で、アプリ内アップデータには影響しないため)。
   release:
-    needs: [build, build-linux, build-macos]
+    needs: [build, build-linux, build-linux-server, build-macos]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:

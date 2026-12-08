@@ -187,7 +187,7 @@ pub(crate) fn notify(
         PushAction::ArmTimer(at) => {
             let events = events.clone();
             let coalescer = Arc::clone(coalescer);
-            tauri::async_runtime::spawn(async move {
+            crate::rt::spawn(async move {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
                 let pending = coalescer
                     .lock()

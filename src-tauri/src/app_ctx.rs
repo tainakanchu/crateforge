@@ -47,6 +47,8 @@ pub struct EventSink {
 
 struct EventSinkInner {
     /// デスクトップ起動のときだけ持つ。ヘッドレス / テストでは `None` (WebView へは送らない)。
+    /// サーバー専用ビルド (`desktop` feature 無し) にはフィールドごと無い。
+    #[cfg(feature = "desktop")]
     app: Option<tauri::AppHandle>,
     tx: tokio::sync::broadcast::Sender<ServerEvent>,
 }
@@ -56,18 +58,31 @@ impl EventSink {
     // P0 ではテストからのみ使う。P1 のヘッドレス起動 (Tauri を起動しない) から使う。
     #[allow(dead_code)]
     pub fn headless() -> Self {
-        Self::build(None)
+        #[cfg(feature = "desktop")]
+        return Self::build(None);
+        #[cfg(not(feature = "desktop"))]
+        Self::build()
     }
 
     /// `app.emit` と broadcast の両方へ流す送り先 (デスクトップ用)。
+    #[cfg(feature = "desktop")]
     pub fn with_app(app: tauri::AppHandle) -> Self {
         Self::build(Some(app))
     }
 
+    #[cfg(feature = "desktop")]
     fn build(app: Option<tauri::AppHandle>) -> Self {
         let (tx, _) = tokio::sync::broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             inner: Arc::new(EventSinkInner { app, tx }),
+        }
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    fn build() -> Self {
+        let (tx, _) = tokio::sync::broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            inner: Arc::new(EventSinkInner { tx }),
         }
     }
 
@@ -84,6 +99,7 @@ impl EventSink {
                 });
             }
         }
+        #[cfg(feature = "desktop")]
         if let Some(app) = &self.inner.app {
             use tauri::Emitter; // v2 では emit は Emitter トレイト経由。
             let _ = app.emit(name, payload);
@@ -129,6 +145,7 @@ impl AppCtx {
     /// デスクトップ起動用。Tauri の path API から各ディレクトリを取り、イベントは
     /// `app.emit` と broadcast の両方へ流す。既存コードが `app.path().xxx_dir()` で
     /// 毎回引いていたのと同じ値になる (path API は起動中に変わらない)。
+    #[cfg(feature = "desktop")]
     pub fn from_app(app: &tauri::AppHandle) -> Result<Self, String> {
         use tauri::Manager;
         let path = app.path();
@@ -154,6 +171,7 @@ impl AppCtx {
 
     /// managed state の `AppCtx` を返す (setup で manage 済み)。万一まだ無ければ作る。
     /// Tauri コマンドなど `AppHandle` しか持たない呼び出し側から使う。
+    #[cfg(feature = "desktop")]
     pub fn of(app: &tauri::AppHandle) -> Result<Self, String> {
         use tauri::Manager;
         match app.try_state::<AppCtx>() {

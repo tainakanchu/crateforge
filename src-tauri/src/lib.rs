@@ -1,9 +1,16 @@
+// サーバー専用ビルド (`--no-default-features`、#88) では、デスクトップ (Tauri コマンド・再生) からしか
+// 呼ばれない関数が大量に未使用になる。警告で埋もれないよう、そのビルドに限って黙らせる。
+#![cfg_attr(not(feature = "desktop"), allow(dead_code, unused_imports))]
+
+// GUI・再生・OS 連携 (Tauri / rodio / souvlaki / libdiscid / rbx-cli) に依存するモジュールは
+// `desktop` feature のときだけ入れる。API サーバー・DB・解析・ペアリング・CLI はどちらのビルドにも残る。
 mod analyzer;
 mod api;
 mod app_ctx;
 mod artwork;
 mod audio;
 mod cast;
+#[cfg(feature = "desktop")]
 mod cd_ripper;
 mod cli;
 mod commands;
@@ -11,6 +18,7 @@ mod converter;
 mod db;
 mod devices;
 mod ffmpeg;
+#[cfg(feature = "desktop")]
 mod fonts;
 mod importer;
 mod library;
@@ -23,29 +31,40 @@ mod metadata;
 mod models;
 mod natural_sort;
 mod now_playing;
+#[cfg(feature = "desktop")]
 mod open_with;
 mod organizer;
 mod pairing;
+#[cfg(feature = "desktop")]
 mod playback_target;
 mod playlist_rules;
 mod proc;
 mod rating;
+mod rt;
+#[cfg(feature = "desktop")]
 mod rbx_cli;
 mod server_mode;
 mod smart;
+#[cfg(feature = "desktop")]
 mod smtc;
 mod sync;
 mod text_fold;
+#[cfg(feature = "desktop")]
 mod traktor_nml;
 mod transient;
+#[cfg(feature = "desktop")]
 mod updater;
+#[cfg(feature = "desktop")]
 mod usb_export;
 
+#[cfg(feature = "desktop")]
 use std::sync::Mutex;
 
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
 /// アートワークが無い / 読めない場合の 404 レスポンス。
+#[cfg(feature = "desktop")]
 fn not_found() -> tauri::http::Response<Vec<u8>> {
     tauri::http::Response::builder()
         .status(404)
@@ -60,7 +79,16 @@ pub fn run() {
     if let Some(code) = cli::dispatch() {
         std::process::exit(code);
     }
+    // サーバー専用ビルドでは cli::dispatch が必ず終了コードを返す (引数なしの起動も使い方の誤り)。
+    #[cfg(feature = "desktop")]
+    run_desktop();
+    #[cfg(not(feature = "desktop"))]
+    std::process::exit(cli::EXIT_USAGE);
+}
 
+/// デスクトップアプリ (Tauri) を起動する。
+#[cfg(feature = "desktop")]
+fn run_desktop() {
     // 前回のポータブル自己アップデートで残った旧 exe を掃除する。
     updater::cleanup_stale();
 

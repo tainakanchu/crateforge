@@ -5,14 +5,24 @@
 //!   - `api_server_port`    : 数値文字列 (既定 8787)
 //! 稼働中の [`api::ServerControl`] は managed state (`Mutex<Option<ServerControl>>`)
 //! に保持する。
+//!
+//! 設定キーと設定の読み書き ([`read_config_from_db`] / [`ensure_lan_token`]) はサーバー専用ビルド
+//! (`--no-default-features`、#88) でも使うので残し、Tauri コマンドと AppHandle を使う部分だけを
+//! `desktop` feature で切る。
 
+#[cfg(feature = "desktop")]
 use std::sync::Mutex;
 
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager, State};
 
+#[cfg(feature = "desktop")]
 use crate::api;
+#[cfg(feature = "desktop")]
 use crate::commands::library::open_db;
+#[cfg(feature = "desktop")]
 use crate::devices::ValidTokens;
+#[cfg(feature = "desktop")]
 use crate::pairing::PairingRegistry;
 
 /// API サーバーの設定キー: 有効フラグ。
@@ -27,6 +37,7 @@ pub const KEY_LAN_ENABLED: &str = "api_lan_enabled";
 pub const KEY_TOKEN: &str = "api_token";
 
 /// フロントへ返すサーバー状態。
+#[cfg(feature = "desktop")]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiServerStatus {
@@ -57,6 +68,7 @@ fn gen_token() -> String {
 
 /// API サーバーの停止 / LAN 公開 OFF を Cast に伝える (Receiver が音源を取れなくなるので
 /// チケットを失効させて切断する)。再起動後も LAN で待受中なら何もしない。
+#[cfg(feature = "desktop")]
 fn notify_cast(app: &AppHandle) {
     if let Some(c) = app.try_state::<crate::playback_target::PlaybackCoordinator>() {
         let c = c.inner().clone();
@@ -67,6 +79,7 @@ fn notify_cast(app: &AppHandle) {
 /// API サーバーを起動する。`api::start` は AppHandle を受け取らない (#88) ので、
 /// ここで managed state から AppCtx と共有物 (Media Ticket・解析ワーカ・今の曲・
 /// 間引きの状態) を集め、デスクトップ専用のサービスとして AppHandle を添えて渡す。
+#[cfg(feature = "desktop")]
 fn start_server(
     app: &AppHandle,
     port: u16,
@@ -99,6 +112,7 @@ fn start_server(
 }
 
 /// 設定 (enabled, port, lan_enabled, token) を DB から読む。
+#[cfg(feature = "desktop")]
 fn read_full_config(app: &AppHandle) -> Result<(bool, u16, bool, Option<String>), String> {
     let db = open_db(app)?;
     read_config_from_db(&db)
@@ -128,6 +142,7 @@ pub(crate) fn read_config_from_db(
 }
 
 /// 現在のサーバー状態を返す。設定値 + managed state の有無から組み立てる。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn get_api_server_status(
     app: AppHandle,
@@ -196,6 +211,7 @@ pub fn get_api_server_status(
 /// - 既存の稼働ハンドルがあれば必ず停止する。
 /// - enabled なら新たに bind + serve を開始し managed state に格納する。
 ///   bind 失敗 (ポート使用中など) はエラー文字列を返す (enabled の保存自体は済んでいる)。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_api_server_config(
     app: AppHandle,
@@ -255,6 +271,7 @@ pub fn set_api_server_config(
 
 /// アプリ起動時に「前回 enabled」だった場合へ自動起動する (setup から呼ぶ)。
 /// 失敗は非致命で、呼び出し側でログするだけに留める。
+#[cfg(feature = "desktop")]
 pub fn start_if_enabled(
     app: &AppHandle,
     server: &Mutex<Option<api::ServerControl>>,
@@ -297,6 +314,7 @@ pub(crate) fn ensure_lan_token(
 }
 
 /// LAN 公開の有効/無効を切り替えて、サーバーを再起動する。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_api_lan_enabled(
     app: AppHandle,
@@ -358,6 +376,7 @@ pub fn set_api_lan_enabled(
 }
 
 /// API トークンを再生成して、サーバーを再起動する。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn regenerate_api_token(
     app: AppHandle,
@@ -419,6 +438,7 @@ pub fn regenerate_api_token(
 
 /// 指定文字列 (URL など) から QR コードの SVG 文字列を生成して返す。
 /// フロントが `<img src="data:image/svg+xml,...">` などとして表示する用途を想定。
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn lan_qr_svg(data: String) -> Result<String, String> {
     use qrcode::render::svg;

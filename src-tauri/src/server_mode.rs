@@ -133,8 +133,9 @@ pub fn acquire_lock(app_data_dir: &Path) -> std::io::Result<Option<std::fs::File
 /// `--server` を実行して終了コードを返す。
 pub fn run(args: ServerArgs) -> i32 {
     // GTK を初期化してよいか (= Tauri の App を作れるか) を判定する。
+    // サーバー専用ビルド (`desktop` feature 無し) には Tauri が無いので、常に `--headless` 扱い。
     let headless = crate::cli::should_run_headless(
-        args.headless,
+        args.headless || cfg!(not(feature = "desktop")),
         crate::cli::USES_X11_OR_WAYLAND,
         std::env::var_os("DISPLAY").as_deref(),
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
@@ -273,7 +274,7 @@ fn run_headless(args: ServerArgs) -> i32 {
     }
 
     // 7. ペアリング要求を標準出力とログに出す (承認する画面が無いので、承認のしかたも添える)。
-    tauri::async_runtime::spawn(async move {
+    crate::rt::spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
         loop {
             match events.recv().await {
@@ -295,7 +296,7 @@ fn run_headless(args: ServerArgs) -> i32 {
 
     // 8. Ctrl+C / SIGTERM でグレースフルに止める。`ServerControl::stop` は中で block_on するので、
     //    待ち合わせの block_on を抜けてから呼ぶ (入れ子の block_on は panic する)。
-    tauri::async_runtime::block_on(wait_for_shutdown_signal());
+    crate::rt::block_on(wait_for_shutdown_signal());
     //    標準出力へ書くのは止めた後 (標準出力が閉じていても止める処理を飛ばさないように)。
     crate::logging::write_line("info", "server mode shutdown requested");
     ctrl.stop();

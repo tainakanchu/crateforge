@@ -1,3 +1,9 @@
+//! ローカル再生エンジン (rodio) と再生キュー。
+//!
+//! 再生エンジン ([`AudioPlayer`] など) はデスクトップ (`desktop` feature) のときだけ入れる。
+//! [`RepeatMode`] とキューの純粋な処理 ([`is_permutation`] / [`prune_queue`]) は DB (再生状態の
+//! 永続化) でも使うので、サーバー専用ビルド (#88) にも残す。
+
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::BufReader;
@@ -7,12 +13,15 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[cfg(feature = "desktop")]
 use rodio::stream::MixerDeviceSink;
+#[cfg(feature = "desktop")]
 use rodio::{Decoder, Player, Source};
 use serde::{Deserialize, Serialize};
 
 use crate::models::PlaybackState;
 
+#[cfg(feature = "desktop")]
 pub mod output;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -25,6 +34,7 @@ pub enum RepeatMode {
 
 /// 「いま終わった (停止/差し替えられた) 曲」の再生実績の要約。
 /// コマンド層がこれを見て play_count / skip_count を更新する。
+#[cfg(feature = "desktop")]
 #[derive(Debug, Clone, Copy)]
 pub struct PlayReport {
     pub track_id: i64,
@@ -37,6 +47,7 @@ pub struct PlayReport {
     pub preview: bool,
 }
 
+#[cfg(feature = "desktop")]
 pub struct AudioPlayer {
     /// 既定の出力デバイス (cpal Stream を内包)。drop すると再生が止まるので保持する。
     /// rodio 0.22 では `OutputStream` + `OutputStreamHandle` の 2 つではなく、
@@ -92,16 +103,21 @@ pub struct AudioPlayer {
 
 /// 出力デバイスが無いときの再生エラー。リモート API (`/api/remote/*`) の本文にもそのまま
 /// 載ってモバイルに表示されうるので日本語にする (E9)。
+#[cfg(feature = "desktop")]
 pub const NO_AUDIO_OUTPUT: &str = "音声出力が見つかりません（出力デバイスを確認してください）";
 /// 外部出力モード中に `play` / `load_paused` を呼んだときのエラー。
 /// Playback Coordinator はこの状態をロック下で判定して Cast へ振り替える。
+#[cfg(feature = "desktop")]
 pub const EXTERNAL_OUTPUT_ACTIVE: &str = "EXTERNAL_OUTPUT_ACTIVE: 外部出力 (Cast) で再生中です";
 
 // MixerDeviceSink internally holds a cpal Stream which is !Send on some platforms
 // but we guarantee single-threaded access via Mutex
+#[cfg(feature = "desktop")]
 unsafe impl Send for AudioPlayer {}
+#[cfg(feature = "desktop")]
 unsafe impl Sync for AudioPlayer {}
 
+#[cfg(feature = "desktop")]
 impl AudioPlayer {
     pub fn new() -> Self {
         // デバイスが無ければ None で継続 (再生不可だがアプリは動く)。
@@ -971,6 +987,7 @@ impl AudioPlayer {
 }
 
 /// 永続化用に `AudioPlayer` から写し取った状態 (#159)。
+#[cfg(feature = "desktop")]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerSnapshot {
     pub queue: Vec<i64>,
@@ -1047,11 +1064,13 @@ pub(crate) fn prune_queue(
 }
 
 /// dB ゲインを線形倍率へ。
+#[cfg(feature = "desktop")]
 fn db_to_linear(db: f64) -> f32 {
     10f32.powf((db as f32) / 20.0)
 }
 
 /// Fisher-Yates シャッフル (`rand` 依存を増やさず軽量 PRNG で)。
+#[cfg(feature = "desktop")]
 fn shuffle_in_place(v: &mut [usize]) {
     let n = v.len();
     if n <= 1 {
@@ -1065,6 +1084,7 @@ fn shuffle_in_place(v: &mut [usize]) {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn rng_seed() -> u64 {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1073,6 +1093,7 @@ fn rng_seed() -> u64 {
     nanos | 1
 }
 
+#[cfg(feature = "desktop")]
 fn xorshift64(mut x: u64) -> u64 {
     x ^= x << 13;
     x ^= x >> 7;
@@ -1080,7 +1101,7 @@ fn xorshift64(mut x: u64) -> u64 {
     x
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 
@@ -1459,7 +1480,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod external_tests {
     use super::*;
 

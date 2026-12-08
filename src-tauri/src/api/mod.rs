@@ -18,6 +18,48 @@ pub mod error;
 pub(crate) mod events;
 pub(crate) mod handlers;
 pub(crate) mod notify;
+#[cfg(feature = "desktop")]
+pub(crate) mod remote;
+
+/// サーバー専用ビルド (`--no-default-features`、#88) の `/api/remote/*`。再生エンジンが無いので、
+/// デスクトップ版と同じ名前のハンドラがすべて [`ApiState::desktop`] の 503 を返す
+/// (ボディは読まない)。ルートの登録・認証の掛かり方はデスクトップ版と同じ。
+#[cfg(not(feature = "desktop"))]
+pub(crate) mod remote {
+    use axum::extract::State;
+    use axum::http::StatusCode;
+
+    use super::error::ApiError;
+    use super::ApiState;
+
+    macro_rules! unavailable {
+        ($($name:ident),* $(,)?) => {
+            $(
+                pub async fn $name(State(state): State<ApiState>) -> Result<StatusCode, ApiError> {
+                    // DesktopServices は作れない型なので、ここは常に 503。
+                    state.desktop().map(|d| match *d {})
+                }
+            )*
+        };
+    }
+
+    unavailable!(
+        remote_get_queue,
+        remote_get_state,
+        remote_play,
+        remote_pause,
+        remote_resume,
+        remote_stop,
+        remote_next,
+        remote_prev,
+        remote_seek,
+        remote_set_queue,
+        remote_play_at,
+        remote_volume,
+        remote_shuffle,
+        remote_repeat,
+    );
+}
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -34,10 +76,17 @@ pub use crate::app_ctx::AppCtx;
 /// リモート再生 (`/api/remote/*`) は再生エンジン・Cast の切り替え・キュー操作の Tauri コマンドを
 /// そのまま呼ぶので `AppHandle` と managed state が要る。ヘッドレス (Tauri を起動しない) では
 /// `ApiState::desktop` を `None` にし、これらのエンドポイントは 503 を返す ([`ApiState::desktop`])。
+#[cfg(feature = "desktop")]
 #[derive(Clone)]
 pub struct DesktopServices {
     pub app: tauri::AppHandle,
 }
+
+/// サーバー専用ビルド (`--no-default-features`) では値を作れない型にする。`desktop` は常に `None`
+/// になり、デスクトップ専用のエンドポイントは 503 を返す。
+#[cfg(not(feature = "desktop"))]
+#[derive(Clone)]
+pub enum DesktopServices {}
 
 /// [`start`] / [`ApiState::new`] に渡す、コンテキスト以外の共有物。
 /// 承認・失効やチケット発行を即時に反映するため、どれも Tauri コマンド側と Arc を共有する。
@@ -968,20 +1017,20 @@ pub fn router(state: ApiState) -> Router {
             )),
         )
         // リモートコントロール
-        .route("/api/remote/queue", get(handlers::remote_get_queue))
-        .route("/api/remote/state", get(handlers::remote_get_state))
-        .route("/api/remote/play", post(handlers::remote_play))
-        .route("/api/remote/pause", post(handlers::remote_pause))
-        .route("/api/remote/resume", post(handlers::remote_resume))
-        .route("/api/remote/stop", post(handlers::remote_stop))
-        .route("/api/remote/next", post(handlers::remote_next))
-        .route("/api/remote/prev", post(handlers::remote_prev))
-        .route("/api/remote/seek", post(handlers::remote_seek))
-        .route("/api/remote/set-queue", post(handlers::remote_set_queue))
-        .route("/api/remote/play-at", post(handlers::remote_play_at))
-        .route("/api/remote/volume", post(handlers::remote_volume))
-        .route("/api/remote/shuffle", post(handlers::remote_shuffle))
-        .route("/api/remote/repeat", post(handlers::remote_repeat))
+        .route("/api/remote/queue", get(remote::remote_get_queue))
+        .route("/api/remote/state", get(remote::remote_get_state))
+        .route("/api/remote/play", post(remote::remote_play))
+        .route("/api/remote/pause", post(remote::remote_pause))
+        .route("/api/remote/resume", post(remote::remote_resume))
+        .route("/api/remote/stop", post(remote::remote_stop))
+        .route("/api/remote/next", post(remote::remote_next))
+        .route("/api/remote/prev", post(remote::remote_prev))
+        .route("/api/remote/seek", post(remote::remote_seek))
+        .route("/api/remote/set-queue", post(remote::remote_set_queue))
+        .route("/api/remote/play-at", post(remote::remote_play_at))
+        .route("/api/remote/volume", post(remote::remote_volume))
+        .route("/api/remote/shuffle", post(remote::remote_shuffle))
+        .route("/api/remote/repeat", post(remote::remote_repeat))
         // 変換して置き換え (バックグラウンドジョブ)。ファイルを移動・削除するので
         // auth_guard でループバック専用にしている (LAN はロール・トークンに関係なく 403)。
         .route(
@@ -1020,7 +1069,7 @@ pub struct ServerControl {
     /// 開いている SSE も閉じる。
     shutdown: tokio_util::sync::CancellationToken,
     /// serve タスクのハンドル。`stop` でタスク終了を待ち合わせる (ポート解放の同期)。
-    handle: tauri::async_runtime::JoinHandle<()>,
+    handle: crate::rt::JoinHandle<()>,
     /// LAN 公開時の mDNS 広告 (None = LAN 無効 / 広告失敗)。
     /// `ServerControl` が drop されると `MdnsAdvertiser` の `Drop` が走り、
     /// ネットワークから広告を取り下げる (停止に追従)。
@@ -1070,7 +1119,7 @@ impl ServerControl {
         // JoinHandle は Unpin かつ Future なので `&mut handle` を await でき、
         // タイムアウト時 (Err) にも handle 本体が残るので abort を呼べる。
         let mut handle = self.handle;
-        tauri::async_runtime::block_on(async move {
+        crate::rt::block_on(async move {
             if tokio::time::timeout(Duration::from_secs(3), &mut handle)
                 .await
                 .is_err()
@@ -1099,12 +1148,12 @@ pub fn start(
     let writes_port_file = ctx.mode == crate::app_ctx::RunMode::Server;
     let tokens = services.tokens.clone();
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
-    // bind は同期的に確定させたいので block_on で待つ (tauri は内部で tokio を使う)。
+    // bind は同期的に確定させたいので block_on で待つ (crate::rt。デスクトップでは tauri の tokio)。
     // SO_REUSEADDR (unix では SO_REUSEPORT も) を立てて bind することで、直前の
     // ソケットが TIME_WAIT/teardown 中でも再 bind できるようにする。それでも
     // 失敗する場合 (使用中 / Windows の予約ポート範囲) は候補ポートへフォールバックする。
     let listener =
-        tauri::async_runtime::block_on(async move { bind_with_fallback(ip, port).await })
+        crate::rt::block_on(async move { bind_with_fallback(ip, port).await })
             .map_err(|e| format!("bind 127.0.0.1:{port} failed: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
 
@@ -1153,7 +1202,7 @@ pub fn start(
     let shutdown = state.shutdown.clone();
     let graceful = shutdown.clone();
     let svc = router(state).into_make_service_with_connect_info::<SocketAddr>();
-    let handle = tauri::async_runtime::spawn(async move {
+    let handle = crate::rt::spawn(async move {
         let _ = axum::serve(listener, svc)
             .with_graceful_shutdown(graceful.cancelled_owned())
             .await;
@@ -5269,9 +5318,10 @@ mod tests {
     }
 
     /// #B3: 停止後の resume はキューの現在位置 (無ければ先頭) から再生し直す。
+    #[cfg(feature = "desktop")]
     #[test]
     fn resume_after_stop_plays_from_queue_position() {
-        use handlers::{plan_resume, ResumePlan};
+        use remote::{plan_resume, ResumePlan};
         // 一時停止中 (曲が読み込まれている) は通常の resume。
         assert_eq!(plan_resume(Some(42), Some(1), 3), ResumePlan::Resume);
         // 停止中 (曲なし) はキュー位置から再生。
@@ -5331,7 +5381,11 @@ mod tests {
             Some(json!({ "index": -1 })),
         )
         .await;
+        // デスクトップ版はボディを先に検証する (4xx)。サーバー専用ビルドの 503 スタブはボディを読まない。
+        #[cfg(feature = "desktop")]
         assert!(status.is_client_error(), "{status}");
+        #[cfg(not(feature = "desktop"))]
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         // set-queue の play フラグは省略可 (後方互換) かつ受理される。
         let (status, _) = lan_req(
             app,
