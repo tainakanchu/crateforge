@@ -802,11 +802,18 @@ export const useConnection = create<ConnectionState>((set, get) => {
    * 先頭（最後につながった URL）以外が先に応答しても、先頭が PRIMARY_GRACE_MS 以内に応答すれば先頭を使う。
    * どの URL で決めても登録からは何も消さない（commit がつながった URL を先頭へ動かすだけ）。
    */
-  const probeServer = async (entry: ServerEntry, withAlts: boolean): Promise<ProbeOutcome> => {
-    const token = await readToken(entry.id);
-    const known = serverUrls(entry);
+  const probeServer = async (
+    entry: ServerEntry,
+    withAlts: boolean,
+    /** 今の接続（recheck）。その URL を先頭として一緒に確かめ、トークンもその接続のものを使う。 */
+    session?: { url: string; token: string | null },
+  ): Promise<ProbeOutcome> => {
+    const token = session ? session.token : await readToken(entry.id);
+    const known = session
+      ? [session.url, ...serverUrls(entry).filter((u) => u !== session.url)]
+      : serverUrls(entry);
     // mDNS の候補は TXT の serverId がこのサーバーと一致したものだけ（altUrlsFor）。
-    const urls = [...known, ...(withAlts ? altUrlsFor(entry) : [])];
+    const urls = [...known, ...(withAlts ? altUrlsFor(entry).filter((u) => !known.includes(u)) : [])];
     const controller = new AbortController();
     return new Promise<ProbeOutcome>((resolve) => {
       let done = false;
@@ -850,8 +857,8 @@ export const useConnection = create<ConnectionState>((set, get) => {
             if (done) return;
             const matched = r.health != null && sameServer(entry.id, serverIdOf(r.health));
             if (r.health != null && !matched) otherServerAnswered = true;
-            if (r.error instanceof ApiError && !isConnectivityError(r.error)) {
-              // 401 等。断ったのがこのサーバーか: 応答の serverId（新しいデスクトップ）で分かればそれで決め、
+            if (r.error instanceof ApiError && classifyApiError(r.error) === "unauthorized") {
+              // 401。断ったのがこのサーバーか: 応答の serverId（新しいデスクトップ）で分かればそれで決め、
               // 分からなければ先頭のアドレスか mDNS の候補（TXT の serverId が一致）からのものだけ信じる
               // （他の既知のアドレスには、もう別の Crateforge がいるかもしれない）。
               const by = r.error.serverId;
@@ -1457,21 +1464,14 @@ export const useConnection = create<ConnectionState>((set, get) => {
         if (!silent) set({ checking: true });
         try {
           const entry0 = activeServerId ? get().servers[activeServerId] : null;
-          // まず今の URL で確かめる（定期的な死活監視で全アドレスを叩かない）。
           let url = baseUrl;
           let tok = token;
           let health: Health;
-          try {
-            health = await probe(baseUrl, token);
-            if (entry0 && !sameServer(entry0.id, serverIdOf(health))) {
-              throw new Error("another server answered at the session URL");
-            }
-          } catch (first) {
-            if (changed()) return false;
-            if (!entry0) throw first;
-            // 今の URL で届かない・別のサーバーがいる（IP の再割当て）・401: 既知のアドレス全部と
-            // mDNS の候補で確かめ直す（先頭のアドレスが別の Crateforge に渡っても、別のアドレスで戻る）。
-            const res = await probeServer(entry0, true);
+          if (entry0) {
+            // 今の URL を先頭に、既知のアドレス全部と mDNS の候補を一度に確かめる（今の URL が届けば猶予内に
+            // それで決まる。届かない・別のサーバーがいる・401 でも、別のアドレスで戻る）。全部並行なので、
+            // 全部届かなくても 1 回のタイムアウト（PROBE_TIMEOUT_MS）で決まる。
+            const res = await probeServer(entry0, true, { url: baseUrl, token });
             if (changed()) return false;
             if (!res.ok) {
               set(outcomeFailState(res));
@@ -1480,6 +1480,8 @@ export const useConnection = create<ConnectionState>((set, get) => {
             url = res.url;
             tok = res.token;
             health = res.health;
+          } else {
+            health = await probe(baseUrl, token);
           }
           // 確認中に切断/別ホストへ接続し直された場合は結果を捨てる。
           if (changed()) return false;

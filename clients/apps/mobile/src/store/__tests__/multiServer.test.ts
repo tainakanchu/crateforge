@@ -55,6 +55,8 @@ interface FakeServer {
   token?: string;
   /** 401 に X-Crateforge-Server-Id を付ける（新しいデスクトップ）。 */
   idOn401?: boolean;
+  /** 常にこのステータスで答える（500 等）。 */
+  status?: number;
 }
 let net: Record<string, FakeServer>;
 /** origin → 応答を止めておく Promise（gate() で作り、release で解く）。 */
@@ -78,10 +80,10 @@ const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
   const srv = net[u.origin];
   if (!srv) throw new TypeError("Network request failed");
   const sent = (init?.headers as Record<string, string> | undefined)?.["X-API-Token"] ?? null;
-  const status = srv.token !== undefined && sent !== srv.token ? 401 : 200;
+  const status = srv.status ?? (srv.token !== undefined && sent !== srv.token ? 401 : 200);
   const body =
-    status === 401
-      ? { error: "unauthorized" }
+    status !== 200
+      ? { error: status === 401 ? "unauthorized" : "error" }
       : { name: srv.name ?? "crateforge", version: "1", trackCount: 1, ...(srv.serverId ? { serverId: srv.serverId } : {}) };
   const headers = new Map<string, string>();
   if (status === 401 && srv.idOn401 && srv.serverId) headers.set("x-crateforge-server-id", srv.serverId);
@@ -1462,6 +1464,16 @@ describe("probeServer は最初に確かめられた応答で決める", () => {
     });
   });
 
+  it("401 以外のエラー（500 等）は届かないより優先しない（先頭のエラーのまま）", async () => {
+    seedTwoServers({ active: PORTABLE });
+    net[PORTABLE_URL] = { serverId: PORTABLE, token: "portable-tok" };
+    await useConnection.getState().hydrate();
+    net[OTHER] = { serverId: HOME, token: "home-tok", status: 500 };
+    useConnection.getState().reportDiscovered([{ host: "10.0.0.7", port: 8787, serverId: HOME }]);
+    const res = await useConnection.getState().switchServer(HOME);
+    expect(res).toMatchObject({ ok: false, errorKind: "network" });
+  });
+
   it("先頭でも mDNS の候補でもない既知のアドレスの 401（serverId 無し）は、このサーバーのものとは信じない", async () => {
     await homeWithTwoUrls();
     net[OTHER] = { serverId: "CCCCCCCCCCCCCCCC", token: "x" }; // 古いデスクトップの別サーバー
@@ -1526,6 +1538,39 @@ describe("先頭のアドレスが別の Crateforge に渡ったとき（401 の
     await expect(useConnection.getState().recheck()).resolves.toBe(true);
     expect(useConnection.getState().baseUrl).toBe(ALT);
     expect(useConnection.getState().servers[HOME].urls).toEqual([ALT, HOME_URL]);
+  });
+
+  it("全アドレスが応答しないとき、recheck は 1 回のタイムアウト（6 秒）程度で失敗する", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    useConnection.setState((st) => ({
+      servers: { ...st.servers, [HOME]: { ...st.servers[HOME], urls: [HOME_URL, ALT] } },
+    }));
+    net[ALT] = { serverId: HOME, token: "home-tok" };
+    const releases = [gate(HOME_URL), gate(ALT)];
+    try {
+      const t0 = Date.now();
+      await expect(useConnection.getState().recheck()).resolves.toBe(false);
+      const elapsed = Date.now() - t0;
+      expect(elapsed).toBeGreaterThanOrEqual(5500);
+      expect(elapsed).toBeLessThan(9000); // 今の URL を別に確かめてから全アドレスを確かめると 12 秒
+      expect(useConnection.getState().status).toBe("error");
+    } finally {
+      releases.forEach((r) => r());
+    }
+  }, 20000);
+
+  it("recheck は今の URL が既知のアドレスに無くても、それも確かめる", async () => {
+    seedTwoServers({ active: HOME });
+    net[HOME_URL] = { serverId: HOME, token: "home-tok" };
+    await useConnection.getState().hydrate();
+    // 今の URL（HOME_URL）が一覧から外れている（忘れさせた等）。
+    useConnection.setState((st) => ({
+      servers: { ...st.servers, [HOME]: { ...st.servers[HOME], baseUrl: ALT, urls: [ALT] } },
+    }));
+    await expect(useConnection.getState().recheck()).resolves.toBe(true);
+    expect(useConnection.getState().baseUrl).toBe(HOME_URL);
   });
 
   it("recheck で今の URL が 401 でも、別のアドレスで通ればそちらでつながる", async () => {
