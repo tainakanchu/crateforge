@@ -264,10 +264,12 @@ fn run_headless(args: ServerArgs) -> i32 {
         "{LISTENING_PREFIX}{bound} (mode=server, data={})",
         dirs.data.display()
     );
-    println!("{line}");
     crate::logging::write_line("info", &line);
+    say(&line);
     if lan {
-        println!("crateforge server: LAN access enabled on port {bound} (token required)");
+        say(&format!(
+            "crateforge server: LAN access enabled on port {bound} (token required)"
+        ));
     }
 
     // 7. ペアリング要求を標準出力とログに出す (承認する画面が無いので、承認のしかたも添える)。
@@ -282,8 +284,8 @@ fn run_headless(args: ServerArgs) -> i32 {
                     let msg = format!(
                         "pairing requested: code={code} device={device:?} — approve with: crateforge pair approve {code}"
                     );
-                    println!("{msg}");
                     crate::logging::write_line("info", &msg);
+                    say(&msg);
                 }
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
@@ -294,11 +296,25 @@ fn run_headless(args: ServerArgs) -> i32 {
     // 8. Ctrl+C / SIGTERM でグレースフルに止める。`ServerControl::stop` は中で block_on するので、
     //    待ち合わせの block_on を抜けてから呼ぶ (入れ子の block_on は panic する)。
     tauri::async_runtime::block_on(wait_for_shutdown_signal());
-    println!("crateforge server: shutting down");
+    //    標準出力へ書くのは止めた後 (標準出力が閉じていても止める処理を飛ばさないように)。
     crate::logging::write_line("info", "server mode shutdown requested");
     ctrl.stop();
     crate::logging::write_line("info", "server mode stopped");
+    say("crateforge server: stopped");
     0
+}
+
+/// 標準出力へ 1 行書く。書けなくても無視する。`println!` は標準出力が閉じている
+/// (`| head -n1` で読み手が先に終わった・journald が再起動した) と EPIPE で panic し、
+/// ペアリング要求を知らせるタスクや停止の処理が途中で止まってしまうため。
+/// 同じ内容はログ (`logging::write_line`) にも先に書いておくこと。
+fn say(line: &str) {
+    write_line_to(&mut std::io::stdout(), line);
+}
+
+fn write_line_to(out: &mut impl std::io::Write, line: &str) {
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
 }
 
 /// Ctrl+C (全 OS) か SIGTERM (unix: systemd の stop / kill) を待つ。
@@ -318,7 +334,23 @@ async fn wait_for_shutdown_signal() {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // 起動元のコンソールにつないだときは Ctrl+C を無視している (`cli::ignore_console_ctrl_c`)
+        // ので、Ctrl+Break でも止められるようにする。
+        match tokio::signal::windows::ctrl_break() {
+            Ok(mut brk) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = brk.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
     }
@@ -327,6 +359,21 @@ async fn wait_for_shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 標準出力が閉じている (EPIPE) ときに書いても panic しない。
+    #[test]
+    fn say_ignores_broken_pipe() {
+        struct Closed;
+        impl std::io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        write_line_to(&mut Closed, "crateforge server: stopped");
+    }
 
     #[test]
     fn identifier_matches_tauri_conf() {
@@ -339,10 +386,13 @@ mod tests {
 
     #[test]
     fn data_dir_override_puts_everything_under_it() {
-        let d = resolve_dirs(Some(Path::new("/srv/cf"))).unwrap();
-        assert_eq!(d.data, PathBuf::from("/srv/cf"));
-        assert_eq!(d.local_data, PathBuf::from("/srv/cf"));
-        assert_eq!(d.cache, PathBuf::from("/srv/cf/cache"));
+        // 絶対パスは OS ごとに形が違う (`/srv/cf` は Windows では絶対パスでない) ので tempdir で作る。
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("cf");
+        let d = resolve_dirs(Some(&root)).unwrap();
+        assert_eq!(d.data, root);
+        assert_eq!(d.local_data, root);
+        assert_eq!(d.cache, root.join("cache"));
         // 相対パスはカレントディレクトリから。
         let rel = resolve_dirs(Some(Path::new("rel/dir"))).unwrap();
         assert_eq!(rel.data, std::env::current_dir().unwrap().join("rel/dir"));
