@@ -26,6 +26,8 @@ import { usePlaylistReorder } from "../hooks/usePlaylistReorder";
 import { useTrackListKeys } from "../hooks/useTrackListKeys";
 import { useTrackColumns } from "../hooks/useTrackColumns";
 import { TrackFieldCell } from "./TrackFieldCell";
+import { useCurrentTrack } from "../hooks/useCurrentTrack";
+import { effectiveKeyCamelot } from "../lib/keyNotation";
 import { selectionTooLargeMessage } from "../lib/selectionLimit";
 import { LoadRetry } from "./LoadRetry";
 import { InlineEditInput } from "./InlineEditInput";
@@ -138,6 +140,11 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
     })),
   );
   const currentTrackId = useStore((s) => s.playback.currentTrackId);
+  // 再生中の曲のキー。一覧のキー列で相性の良いキーを強調する (#321)。
+  const nowTrack = useCurrentTrack();
+  const playingKey = nowTrack
+    ? effectiveKeyCamelot(nowTrack, analysisByTrack.get(nowTrack.trackId))
+    : null;
   // グローバルトースト通知
   const pushToast = useStore((s) => s.pushToast);
   const run = useTrackActionRunner();
@@ -909,6 +916,7 @@ export function TrackTable({ onTracksChanged, onEditTrack, onConvert }: TrackTab
                     rowIndex={virtualRow.index}
                     analysis={analysisByTrack.get(t.trackId)}
                     keyNotation={keyNotation}
+                    playingKey={playingKey}
                     onFilterTag={addFilterTag}
                     onEditGenre={openGenreEdit}
                     onSetRating={handleSetRating}
