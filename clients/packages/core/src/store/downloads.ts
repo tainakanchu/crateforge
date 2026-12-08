@@ -583,11 +583,7 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       set((s) => {
         const downloading = { ...s.downloading };
         delete downloading[track.trackId];
-        if (entry.serverId != null && removedServerIds.has(entry.serverId)) {
-          // DL 中にそのサーバーが登録から削除された: 記録せずファイルも消す。
-          deleteFiles([entry]);
-          return { downloading };
-        }
+        if (discardIfServerRemoved(entry)) return { downloading };
         if (gen !== scopeGen && !inScope(entry.serverId, scope)) {
           // 切替後に終わった別サーバーの DL は退避側へ（記録は残す）。
           hiddenEntries = [...hiddenEntries.filter((e) => !sameTrack(e, entry)), entry];
@@ -635,7 +631,13 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
       const serverId = old.serverId ?? currentServerId();
       if (old.serverId && old.serverId !== currentServerId()) throw new Error("server changed");
       const entry = await fetchTrackFiles(client, old.track, quality, serverId);
-      if (gen !== scopeGen) throw new Error("server changed");
+      if (discardIfServerRemoved(entry)) throw new Error("server removed");
+      if (gen !== scopeGen) {
+        // 切替後も旧記録は退避側に残る。別のパスに書いた新ファイルはどこからも参照されないので消す
+        // （同じパスなら旧記録が指しているので残す）。
+        if (entry.localUri !== old.localUri) deleteFiles([entry]);
+        throw new Error("server changed");
+      }
       // 新ファイルの保存に成功してから旧ファイルを消す（同じパスなら上書き済みなので残す）。
       if (old.localUri !== entry.localUri) {
         try {
@@ -874,6 +876,16 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
 }));
 
 /** 音源ファイルを消す（個別の失敗は無視）。 */
+/**
+ * 取得し終えた記録のサーバーが、DL 中に登録から削除されていたら新しいファイルを消して true
+ * （呼び出し側は記録しない）。downloadTrack / redownloadTrack 共通。
+ */
+function discardIfServerRemoved(entry: DownloadEntry): boolean {
+  if (entry.serverId == null || !removedServerIds.has(entry.serverId)) return false;
+  deleteFiles([entry]);
+  return true;
+}
+
 function deleteFiles(entries: readonly DownloadEntry[]): void {
   for (const e of entries) {
     try {

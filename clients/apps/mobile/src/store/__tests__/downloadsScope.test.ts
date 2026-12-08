@@ -572,6 +572,55 @@ describe("削除したサーバーのダウンロード", () => {
     expect(useDownloads.getState().otherServers.count).toBe(0);
   });
 
+  it("取り直し（redownloadTrack）中にそのサーバー（アクティブ）を削除したら、新しいファイルを消して記録しない", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().redownloadTrack(1, "aac192");
+    await until(() => audioCalls().length === 1, "download");
+    await useConnection.getState().removeServer(HOME);
+    finish();
+    expect(await p).toBe(false);
+    expect(deleted.sort()).toEqual([dlEntry(1, HOME).localUri, "file:///mock/downloaded"].sort());
+    expect(useDownloads.getState().entries[1]).toBeUndefined();
+    expect(savedIndex().some((e) => e.trackId === 1)).toBe(false);
+    expect(useDownloads.getState().downloading[1]).toBeUndefined();
+    warn.mockRestore();
+  });
+
+  it("取り直し先が同じパスでも、削除の後に書き終えたファイルを消す", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const same = "file:///mock/downloaded";
+    files.set("index.json", JSON.stringify([{ ...dlEntry(1, HOME), localUri: same }, dlEntry(2, PORTABLE)]));
+    await useDownloads.getState().hydrate();
+    activate(HOME);
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().redownloadTrack(1, "aac192");
+    await until(() => audioCalls().length === 1, "download");
+    await useConnection.getState().removeServer(HOME);
+    const before = deleted.length; // 削除で旧ファイル（同じパス）は消えた。DL がこの後に書き直す。
+    finish();
+    expect(await p).toBe(false);
+    expect(deleted.slice(before)).toEqual([same]);
+    expect(savedIndex().some((e) => e.trackId === 1)).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("取り直し中にサーバーを切り替えたら、別パスの新しいファイルだけ消して旧記録は元のサーバー側に残す", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    setTestConnection({ baseUrl: "http://10.0.0.1:8787", serverId: HOME });
+    const finish = holdNextDownload();
+    const p = useDownloads.getState().redownloadTrack(1, "aac192");
+    await until(() => audioCalls().length === 1, "download");
+    setTestConnection({ baseUrl: "http://10.0.0.2:8787", serverId: PORTABLE });
+    finish();
+    expect(await p).toBe(false);
+    expect(deleted).toEqual(["file:///mock/downloaded"]);
+    expect(savedIndex().find((e) => e.trackId === 1 && e.serverId === HOME)?.localUri).toBe(dlEntry(1, HOME).localUri);
+    warn.mockRestore();
+  });
+
   it("移行元サーバーを削除したら、未採用の旧データ（serverId 無し）も消す", async () => {
     const synth = "url-0badc0de";
     // 移行元（合成 id）がまだ繋がっていない間は採用されない。
