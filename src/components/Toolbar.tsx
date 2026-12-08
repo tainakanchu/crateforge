@@ -2,8 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { open, save } from "@tauri-apps/plugin-dialog";
 import * as libraryApi from "../api/library";
 import * as playlistsApi from "../api/playlists";
-import { openAssistWindow } from "../api/nowPlaying";
+import { openAssist } from "../lib/openAssist";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import { useTrackListCount } from "../hooks/useTrackList";
 import { useElementWidth } from "../hooks/useElementWidth";
 import { Icon } from "./Icon";
@@ -13,6 +14,7 @@ import type { MenuEntry } from "./Menu";
 import { MAX_FIT_LEVEL, toolbarFold } from "./toolbarFold";
 import { command, commandShortcut } from "../commands/registry";
 import type { CommandId } from "../commands/registry";
+import { registerCommandHandler } from "../commands/handlers";
 import type { SettingsSection } from "./SettingsDialog";
 import { SmartRestoreDialog } from "./SmartRestoreDialog";
 import { useArtistsResult } from "./ArtistsView";
@@ -145,7 +147,36 @@ export function Toolbar({
     setAutoExport,
     rightRailVisible,
     toggleRightRail,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      viewMode: s.viewMode,
+      displayMode: s.displayMode,
+      setDisplayMode: s.setDisplayMode,
+      searchQuery: s.searchQuery,
+      setSearchQuery: s.setSearchQuery,
+      searchScope: s.searchScope,
+      setSearchScope: s.setSearchScope,
+      filterTags: s.filterTags,
+      removeFilterTag: s.removeFilterTag,
+      clearFilterTags: s.clearFilterTags,
+      sortField: s.sortField,
+      sortOrder: s.sortOrder,
+      toggleSort: s.toggleSort,
+      setSortField: s.setSortField,
+      setSortOrder: s.setSortOrder,
+      fields: s.fields,
+      selectedPlaylistId: s.selectedPlaylistId,
+      playlists: s.playlists,
+      libraryRevision: s.libraryRevision,
+      selectedTrackIds: s.selectedTrackIds,
+      analysisActive: s.analysisActive,
+      autoExportEnabled: s.autoExportEnabled,
+      autoExportPath: s.autoExportPath,
+      setAutoExport: s.setAutoExport,
+      rightRailVisible: s.rightRailVisible,
+      toggleRightRail: s.toggleRightRail,
+    })),
+  );
   // 表示中の曲の一覧の全件数 (一覧と同じ条件で数える。未確定のあいだは null)。
   const listCount = useTrackListCount();
 
@@ -457,6 +488,35 @@ export function Toolbar({
     }
   }, [setStatus]);
 
+  // コマンドパレットから同じ処理を呼べるよう登録する (処理中の多重実行はボタンの無効化と同じ条件で止める)。
+  const busyRef = useRef({ importing, importingFiles, importingFolders, exporting, checkingFiles });
+  busyRef.current = { importing, importingFiles, importingFolders, exporting, checkingFiles };
+  const handlersRef = useRef({ handleImport, handleImportFiles, handleImportFolders, handleExport, handleRescanFiles });
+  handlersRef.current = { handleImport, handleImportFiles, handleImportFolders, handleExport, handleRescanFiles };
+  useEffect(() => {
+    const h = handlersRef;
+    const b = busyRef;
+    const offs = [
+      registerCommandHandler("importFiles", () => {
+        if (!b.current.importingFiles) void h.current.handleImportFiles();
+      }),
+      registerCommandHandler("importFolders", () => {
+        if (!b.current.importingFolders) void h.current.handleImportFolders();
+      }),
+      registerCommandHandler("importItunesXml", () => {
+        if (!b.current.importing) void h.current.handleImport();
+      }),
+      registerCommandHandler("restoreSmart", () => setSmartRestoreOpen(true)),
+      registerCommandHandler("exportItunesXml", () => {
+        if (!b.current.exporting) void h.current.handleExport();
+      }),
+      registerCommandHandler("rescanFiles", () => {
+        if (!b.current.checkingFiles) void h.current.handleRescanFiles();
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  }, []);
+
   // View title + subcount.
   const activePlaylist =
     viewMode === "playlist"
@@ -572,11 +632,7 @@ export function Toolbar({
   });
 
   // メニュー項目 (ラベル・アイコンは commands/registry の静的メタデータから引く)。
-  const handleOpenAssist = () => {
-    openAssistWindow().catch((e) =>
-      useStore.getState().pushToast("error", `DJ アシストを開けません: ${e}`),
-    );
-  };
+  const handleOpenAssist = openAssist;
 
   const cmdItem = (
     id: CommandId,
