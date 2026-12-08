@@ -101,15 +101,28 @@ const FIELD_LABELS: Record<string, string> = {
   playlistDeleted: "削除",
   smartCriteria: "条件",
   artwork: "アートワーク",
+  location: "場所",
+  deleted: "ファイルごと削除",
+  removed: "ライブラリから削除",
+  evicted: "退避",
+  pushed: "母艦へ送信",
+  analysisPushed: "解析を母艦へ送信",
 };
 
-/** 項目名の短い日本語ラベル。知らない項目はそのまま。 */
+/** 母艦へ送った項目 (writeback の push) の field の接頭辞。 */
+const MASTER_PREFIX = "master:";
+
+/** 項目名の短い日本語ラベル。母艦へ送った項目は「母艦の…」。知らない項目はそのまま。 */
 export function activityFieldLabel(field: string): string {
+  if (field.startsWith(MASTER_PREFIX)) {
+    return `母艦の${activityFieldLabel(field.slice(MASTER_PREFIX.length))}`;
+  }
   return FIELD_LABELS[field] ?? field;
 }
 
 /** change の before / after (や衝突の値) の表示文字列。null・空文字は「—」。 */
-export function formatActivityValue(field: string, value: unknown): string {
+export function formatActivityValue(rawField: string, value: unknown): string {
+  const field = rawField.startsWith(MASTER_PREFIX) ? rawField.slice(MASTER_PREFIX.length) : rawField;
   if (value === null || value === undefined) return EMPTY_VALUE;
   if (typeof value === "string") return value.trim() === "" ? EMPTY_VALUE : value;
   if (typeof value === "boolean") {
@@ -185,6 +198,11 @@ const TRACK_KINDS = new Set<string>([
   "tags",
   "artwork",
   "playlist_tracks",
+  "track_location",
+  "track_delete",
+  "sync_push",
+  "sync_push_analysis",
+  "sync_evict",
 ]);
 
 /** 件数の表示 (曲の操作は「N 曲」、それ以外は「N 件」)。0 件・曲以外の 1 件は出さない (null)。 */
@@ -196,7 +214,9 @@ export function formatItemCount(kind: ActivityKind, itemCount: number): string |
 
 /** 出所のバッジ文言。 */
 export function activitySourceLabel(source: ActivitySource): string {
-  return source === "api" ? "API" : "デスクトップ";
+  if (source === "api") return "API";
+  if (source === "sync") return "同期";
+  return "デスクトップ";
 }
 
 /** 行の右端に出すもの: Undo ボタン / 戻せません (理由はツールチップ) / 取り消し済み。 */
@@ -259,12 +279,19 @@ export interface ConflictView {
   current: string;
 }
 
+/** 衝突の理由ごとの「現在」の表示 (値そのものを出す changed 以外)。 */
+const CONFLICT_CURRENT: Partial<Record<UndoConflict["reason"], string>> = {
+  missing: "削除済み",
+  occupied: "別のファイルあり",
+  modified: "ファイルが変更済み",
+  sent: "母艦へ送信済み",
+};
+
 export function conflictView(conflict: UndoConflict): ConflictView {
   return {
     head: activityChangeHead(conflict),
     expected: formatActivityValue(conflict.field, conflict.expected),
-    current:
-      conflict.reason === "missing" ? "削除済み" : formatActivityValue(conflict.field, conflict.current),
+    current: CONFLICT_CURRENT[conflict.reason] ?? formatActivityValue(conflict.field, conflict.current),
   };
 }
 
@@ -284,6 +311,107 @@ export function undoResultMessage(result: UndoResult): string {
   if (result.status === "conflict") return "変更があるため戻せません";
   if (result.skipped > 0) return `元に戻しました（${result.skipped} 件はそのまま）`;
   return "元に戻しました";
+}
+
+/** 「元に戻す」コマンドが使う操作 (DI。テストでは偽物を渡す)。 */
+export interface UndoLatestDeps {
+  /**
+   * desktop の戻せる最新の記録 (バックエンドで探す。一覧の 1 ページに限らない)。
+   * `exclude` の記録 (今も衝突している記録) は飛ばす。
+   */
+  latestUndoable: (exclude: number[]) => Promise<ActivitySummary | null>;
+  undoActivity: (id: number) => Promise<UndoResult>;
+  notify: (kind: "success" | "error" | "info", message: string) => void;
+  /** 衝突したとき、その記録を開いて衝突一覧を見せる。 */
+  openActivity: (id: number, conflict: Extract<UndoResult, { status: "conflict" }>) => void;
+}
+
+/**
+ * 操作履歴に記録されなかった (変更が無かった) 操作の成功の文言。記録されたときは記録のトーストが
+ * 知らせるので null。
+ */
+export function relocateFallbackToast(result: { name: string | null; recorded: boolean }): string | null {
+  if (result.recorded) return null;
+  return `「${result.name || "(unknown)"}」のファイルの場所を更新しました`;
+}
+
+/** 曲の削除で 1 曲も消えなかった (既に無かった) とき、記録のトーストの代わりに出す文言。 */
+export function deleteFallbackToast(removedCount: number): string | null {
+  return removedCount > 0 ? null : "選んだ曲は既にライブラリにありません";
+}
+
+/** 戻せる操作が無いときの文言。 */
+export const NOTHING_TO_UNDO = "戻せる操作がありません";
+
+/** 1 回の「元に戻す」で、衝突した記録を飛ばして遡る上限 (念のため)。 */
+const MAX_SKIPPED_CONFLICTS = 50;
+
+/**
+ * 「元に戻す」(コマンド / Ctrl+Z) の実行役。状態 (実行中か・衝突した記録) を持つので、
+ * アプリでは 1 つ ([`undoLatestActivity`]) を使い、テストは作り直す。
+ */
+export function createUndoLatest() {
+  let inFlight = false;
+  /** 衝突を見せた記録。もう一度衝突したら黙って飛ばし、その前の記録を戻す。 */
+  const conflicted = new Set<number>();
+
+  /**
+   * 直近の戻せる操作を取り消す。衝突なら何もせず操作履歴を開いて衝突を見せる (トーストの「元に戻す」と同じ)。
+   * 前に衝突を見せた記録は、もう一度取り消してみて (衝突なら何も書かれない) 戻ればそれで終わり、
+   * また衝突すれば飛ばしてその前の記録を戻す (衝突で止まり続けない・解消した記録は順番どおり戻す)。
+   * 取り消しの途中にもう一度呼ばれたら何もしない (Ctrl+Z の連打で 2 件続けて戻さない)。戻したら true。
+   */
+  async function run(deps: UndoLatestDeps): Promise<boolean> {
+    if (inFlight) return false;
+    inFlight = true;
+    try {
+      const skip: number[] = [];
+      for (let n = 0; n <= MAX_SKIPPED_CONFLICTS; n++) {
+        let latest: ActivitySummary | null;
+        try {
+          latest = await deps.latestUndoable(skip);
+        } catch (err) {
+          deps.notify("error", `元に戻せませんでした: ${err}`);
+          return false;
+        }
+        if (!latest || latest.source !== "desktop" || latest.undoState !== "available") break;
+        let result: UndoResult;
+        try {
+          result = await deps.undoActivity(latest.id);
+        } catch (err) {
+          deps.notify("error", `元に戻せませんでした: ${err}`);
+          return false;
+        }
+        if (result.status === "undone") {
+          conflicted.delete(latest.id);
+          const msg = undoResultMessage(result);
+          deps.notify("success", latest.summary ? `${msg}: ${latest.summary}` : msg);
+          return true;
+        }
+        if (conflicted.has(latest.id)) {
+          skip.push(latest.id);
+          continue;
+        }
+        // 衝突: 何もせず衝突一覧を見せる (戻せる分は履歴の「衝突しない分だけ戻す」で)。
+        conflicted.add(latest.id);
+        deps.openActivity(latest.id, result);
+        return false;
+      }
+      deps.notify("info", NOTHING_TO_UNDO);
+      return false;
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  return { run };
+}
+
+const sharedUndoLatest = createUndoLatest();
+
+/** アプリの「元に戻す」(コマンド / Ctrl+Z)。 */
+export function undoLatestActivity(deps: UndoLatestDeps): Promise<boolean> {
+  return sharedUndoLatest.run(deps);
 }
 
 /** 「さらに表示」で読んだページを一覧の末尾に足す (id の重複は先にあるほうを残す)。 */

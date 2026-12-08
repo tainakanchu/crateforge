@@ -158,19 +158,35 @@ pub async fn rescan_file_existence(app: AppHandle) -> Result<FileCheckSummary, S
     Ok(summary)
 }
 
+/// [`relocate_track_file`] の結果。`recorded` が false (同じパスを指定し直した = 変更なし) なら
+/// 操作履歴に記録しておらず記録のトーストも出ないので、画面が成功を知らせる。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocatedTrack {
+    #[serde(flatten)]
+    pub track: Track,
+    pub recorded: bool,
+}
+
 /// 曲の実ファイルの場所を手動で指定し直す (「ファイルの場所を指定…」)。
 /// 指定パスが実在するファイルか検証してから location を書き換え、`file_exists = 1` にする。
 /// 更新後の Track を返し、`library-changed` を送る (一覧・ジャケットを再読み込みさせる)。
 #[tauri::command(async)]
-pub fn relocate_track_file(app: AppHandle, track_id: i64, path: String) -> Result<Track, String> {
+pub fn relocate_track_file(
+    app: AppHandle,
+    track_id: i64,
+    path: String,
+) -> Result<RelocatedTrack, String> {
     let db = open_db(&app)?;
-    let track = importer::relocate_track(&db, track_id, &path)?;
+    let mut journal = crate::commands::activity::journal(None);
+    let track = journal.relink_track(&db, track_id, &path)?;
+    let recorded = crate::commands::activity::commit(&app, &db, journal);
     // 参照先ファイルが変わり埋め込みアートワークも変わりうるので artworkChanged を立てる (#213)。
     let _ = app.emit(
         "library-changed",
         serde_json::json!({ "playlistId": null, "artworkChanged": true }),
     );
-    Ok(track)
+    Ok(RelocatedTrack { track, recorded })
 }
 
 #[tauri::command(async)]
@@ -683,8 +699,11 @@ pub fn delete_tracks(
         return Ok(0);
     }
     let db = open_db(&app)?;
-    let removed = crate::library::delete::remove_tracks(&db, &track_ids, delete_files)
+    let mut journal = crate::commands::activity::journal(None);
+    let removed = journal
+        .remove_tracks(&db, &track_ids, delete_files)
         .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
 
     // 再生中 / キューに残っている曲を落とす。対象は要求された id 全部 (消えた曲 removed を
     // 含む。DB に行が無かった id も、キューに古いまま残っていれば一緒に掃除する: 従来どおり)。

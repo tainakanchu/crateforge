@@ -5616,6 +5616,11 @@ select optgroup {
   border-color: var(--ac-d);
   background: var(--ac-09);
 }
+.activity-badge--sync {
+  color: var(--tx);
+  border-color: var(--bd-strong);
+  border-style: dashed;
+}
 .activity-undo {
   flex-shrink: 0;
   min-width: 92px;

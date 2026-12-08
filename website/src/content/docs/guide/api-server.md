@@ -155,7 +155,7 @@ API 経由の変更は `library-changed` イベントで起動中アプリの UI
 
 デスクトップと API の変更は操作履歴に残ります（API は 1 リクエスト = 1 件、出所は `api`）。
 
-- `GET /api/activity`（`?limit=50`（最大 200）、`?beforeId=`） — 新しい順の一覧 `{ items }`。各要素は `id` / `createdAt` / `source`（`desktop` / `api`）/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` など。LAN からもトークン付きで読めます。
+- `GET /api/activity`（`?limit=50`（最大 200）、`?beforeId=`） — 新しい順の一覧 `{ items }`。各要素は `id` / `createdAt` / `source`（`desktop` / `api` / `sync`（母艦への書き戻し・送信・退避））/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` など。LAN からもトークン付きで読めます。
 - `GET /api/activity/{id}` — 上記に `changes: [{ target, field, before, after }]` を加えた詳細。無ければ `404`。LAN からも読めます。
 - `POST /api/activity/{id}/undo`（ボディ任意 `{ "partial": true }`） — 現在の状態に逆の変更を適用します。成功は `200 { status: "undone", activity, reverted, skipped }`。
   対象がその後に変わっていたら何もせず `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }`（`partial: true` なら一致する項目だけ戻す）。

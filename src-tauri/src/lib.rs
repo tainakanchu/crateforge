@@ -354,6 +354,7 @@ pub fn run() {
             commands::library::reveal_in_file_manager,
             // artwork
             commands::activity::list_activity,
+            commands::activity::latest_undoable_activity,
             commands::activity::get_activity,
             commands::activity::undo_activity,
             commands::artwork::set_artwork_from_data,

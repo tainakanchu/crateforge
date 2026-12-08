@@ -27,8 +27,31 @@ pub(crate) fn migrate_activity_table(conn: &Connection) -> Result<()> {
              undo_of INTEGER
          );
          CREATE INDEX IF NOT EXISTS idx_activity_log_group ON activity_log(group_key);
-         CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at);",
+         CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at);
+         -- アプリが曲のファイルを書き換えた直後の指紋 (曲ごとに最後の 1 回)。整理で動いたファイルを
+         -- 戻すとき、記録時から変わっていても「アプリ自身の書き込み」なら変更扱いにしない。
+         CREATE TABLE IF NOT EXISTS activity_file_writes (
+             track_id INTEGER PRIMARY KEY,
+             path TEXT NOT NULL,
+             size INTEGER NOT NULL,
+             mtime INTEGER NOT NULL
+         );",
     )
+}
+
+/// ファイルの指紋 (サイズ, 更新時刻の UNIX ミリ秒)。読めなければ None。
+pub(crate) fn file_fingerprint(path: &std::path::Path) -> Option<(u64, i64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
+    Some((meta.len(), mtime))
 }
 
 /// `activity_log` の 1 行。
@@ -103,6 +126,31 @@ fn row_to_activity(r: &rusqlite::Row) -> Result<ActivityRow> {
 }
 
 impl Database {
+    /// アプリが曲のファイルをその場で書き換えた直後 (タグの書き戻し・アートワーク) の指紋を残す。
+    /// 読めなければ何もしない。
+    pub fn note_app_file_write(&self, track_id: i64, path: &str) -> Result<()> {
+        let Some((size, mtime)) = file_fingerprint(std::path::Path::new(path)) else {
+            return Ok(());
+        };
+        self.conn.execute(
+            "INSERT INTO activity_file_writes (track_id, path, size, mtime) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(track_id) DO UPDATE SET path = excluded.path, size = excluded.size, mtime = excluded.mtime",
+            params![track_id, path, size as i64, mtime],
+        )?;
+        Ok(())
+    }
+
+    /// アプリが最後に書き換えたときの `path` の指紋 `(size, mtime)` (別のパスなら None)。
+    pub fn app_file_write(&self, track_id: i64, path: &str) -> Result<Option<(u64, i64)>> {
+        self.conn
+            .query_row(
+                "SELECT size, mtime FROM activity_file_writes WHERE track_id = ?1 AND path = ?2",
+                params![track_id, path],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+    }
+
     pub fn insert_activity(&self, a: &NewActivity) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO activity_log
@@ -165,6 +213,24 @@ impl Database {
         ))?;
         let rows = stmt.query_map(params![before_id, limit], row_to_activity)?;
         rows.collect()
+    }
+
+    /// `source` の戻せる (available) 最新の行 (payload なし)。保持の上限で行数は数千までなので索引は張らない。
+    /// `exclude` の id は除く。
+    pub fn latest_undoable_activity(&self, source: &str, exclude: &[i64]) -> Result<Option<ActivityRow>> {
+        let exclude = serde_json::to_string(exclude).unwrap_or_else(|_| "[]".into());
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {LIST_COLUMNS} FROM activity_log
+                     WHERE source = ?1 AND undo_state = 'available'
+                       AND id NOT IN (SELECT value FROM json_each(?2))
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                params![source, exclude],
+                row_to_activity,
+            )
+            .optional()
     }
 
     /// 同じ group_key・source で最も新しい行。

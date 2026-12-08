@@ -155,6 +155,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: "ヘルプ・設定",
     // ラベルとキー表記は commands/registry から引く (ツールバー・サイドバー・パレットと同じ定義)。
-    items: [...shortcutRows("openShortcutHelp"), ...shortcutRows("openSettings", "設定を開く")],
+    items: [
+      ...shortcutRows("openShortcutHelp"),
+      ...shortcutRows("openSettings", "設定を開く"),
+      ...shortcutRows("undo", "直前の操作を元に戻す (入力欄の外で)"),
+    ],
   },
 ];

@@ -33,6 +33,8 @@ import { DeleteTracksDialog } from "./components/DeleteTracksDialog";
 import { AddGenreTagDialog } from "./components/AddGenreTagDialog";
 import { GigReadinessDialog } from "./components/GigReadinessDialog";
 import { runCommand } from "./commands/actions";
+import * as activityApi from "./api/activity";
+import { undoLatestActivity } from "./lib/activity";
 import type { CommandApi, CommandContext } from "./commands/actions";
 import type { CommandId } from "./commands/registry";
 import { hasCommandHandler, invokeCommandHandler } from "./commands/handlers";
@@ -1077,6 +1079,13 @@ export default function App() {
         openSettings: () => setSettingsSection((cur) => cur ?? "general"),
         openShortcutHelp: () => setHelpOpen(true),
         openActivity: () => st.openActivity(),
+        undoLatest: () =>
+          undoLatestActivity({
+            latestUndoable: (exclude) => activityApi.latestUndoableActivity(exclude),
+            undoActivity: (id) => activityApi.undoActivity(id),
+            notify: (kind, message) => useStore.getState().pushToast(kind, message),
+            openActivity: (id, conflict) => useStore.getState().openActivity(id, conflict),
+          }),
         openGetInfo: (ids) => {
           // 選択中の曲は一覧に読み込まれているとは限らないので、ID で取り直す (一覧の表示順)。
           // 曲の情報を読み込むので、選択が大きすぎるときは行わない。
@@ -1295,6 +1304,17 @@ export default function App() {
       // Other shortcuts: skip when typing in an input.
       if (isInput) {
         if (e.key === "Escape") (target as HTMLInputElement).blur();
+        return;
+      }
+
+      // Ctrl/Cmd+Z: 直前の操作を元に戻す (#126)。入力欄の中では文字の取り消しに任せる (上で return 済み)。
+      // ダイアログを開いている間は効かせない (ダイアログの外の操作を裏で戻さない)。
+      // 押しっぱなしの自動リピートでは戻さない (1 回押すごとに 1 件)。取り消し中の連打は undoLatestActivity が無視する。
+      if (cmd && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        if (document.querySelector(".modal-overlay") !== null) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        run("undo");
         return;
       }
 

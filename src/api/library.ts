@@ -140,7 +140,14 @@ export async function onFileCheckProgress(
  * Rust 側で実在するファイルか検証し、location を書き換えて `fileExists` を true にする。
  * 更新後の Track を返す (`library-changed` も飛ぶ)。
  */
-export async function relocateTrackFile(trackId: number, path: string): Promise<Track> {
+/**
+ * 更新後の Track。`recorded` が false (同じパスを指定し直した = 変更なし) なら操作履歴に記録しておらず、
+ * 記録のトーストも出ない。
+ */
+export async function relocateTrackFile(
+  trackId: number,
+  path: string,
+): Promise<Track & { recorded: boolean }> {
   return invoke("relocate_track_file", { trackId, path });
 }
 

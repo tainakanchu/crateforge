@@ -11,7 +11,6 @@
 // 破壊的な操作 (deleteTracks) の run は確認 UI を開くだけで、API は呼ばない。
 //
 // 追加のしかた: registry.ts の CommandId / COMMANDS に 1 つ、ここの COMMAND_SPECS に 1 つ足す。
-// 例: #126 の Undo は `undo: { enabled: (ctx) => ..., run: (ctx) => ctx.ui.undo() }` を足すだけでよい。
 
 import type { CommandId } from "./registry.ts";
 import * as trackActions from "../lib/trackActions.ts";
@@ -51,6 +50,8 @@ export interface CommandUi {
   openShortcutHelp: () => void;
   /** 操作履歴ダイアログを開く (#126)。 */
   openActivity: () => void;
+  /** 直近の戻せる操作を取り消す (#126。衝突なら操作履歴で衝突を見せる)。 */
+  undoLatest: () => unknown;
   /** Get Info (TrackEditor) を開く (曲の取得・件数の上限は実装側)。 */
   openGetInfo: (trackIds: number[]) => void;
   openConvert: (trackIds: number[], mode: "export" | "replace") => void;
@@ -313,6 +314,7 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
   openSettings: { run: (ctx) => ctx.ui.openSettings() },
   openShortcutHelp: { run: (ctx) => ctx.ui.openShortcutHelp() },
   openActivity: { run: (ctx) => ctx.ui.openActivity() },
+  undo: { run: (ctx) => ctx.ui.undoLatest() },
   newPlaylist: viaHandler("newPlaylist"),
   newFolder: viaHandler("newFolder"),
   newSmartPlaylist: { run: (ctx) => ctx.ui.openSmartEditor() },
