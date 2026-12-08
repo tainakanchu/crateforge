@@ -22,6 +22,7 @@ Each release is documented in both Japanese and English.
 
 #### デスクトップ
 - **サーバー名の設定**: 設定「モバイル・API」にサーバー名を追加（空欄はホスト名）。モバイル / TV のサーバー一覧に出る。mDNS の TXT に `id`（serverId）と `name` を載せる。 (#92)
+- **再生中の画面の負荷を減らした**: 再生位置は 250ms ごとに更新されるが、そのたびに画面全体（サイドバー・ツールバー・一覧・右ペイン・プレイヤーバー）が描き直され、設定全体を localStorage に書き直していた。再生位置を読むのはシークバー（経過時間・波形・残り時間）だけにし、各画面はストアの必要な値だけを購読するようにした。設定は永続化する値が変わったときだけ書き込む。サイドバーのセット履歴の件数は描画のたびに localStorage を読まず、保存・削除のときだけ読み直す。アルバム・アーティスト単位の Crate 追加は 1 回の更新で行う。見た目と操作は変わらない。 (#293)
 
 ### English
 
@@ -35,6 +36,7 @@ Each release is documented in both Japanese and English.
 
 #### Desktop
 - **Server name setting**: added a server name to the "Mobile / API" settings (empty = host name). It is shown in the mobile / TV server list. The mDNS TXT record now carries `id` (serverId) and `name`. (#92)
+- **Less work while playing**: the playback position updates every 250 ms, and each update re-rendered the whole window (sidebar, toolbar, list, right rail, player bar) and rewrote all settings to localStorage. Only the seek bar (elapsed time, waveform, remaining time) now reads the position, and each view subscribes to just the store values it uses. Settings are written only when a persisted value changes. The sidebar's set-history count is no longer read from localStorage on every render; it is re-read only on save/delete. Adding an album or artist to the Crate is one store update. No visible or behavioural change. (#293)
 
 ## [v0.24.0] - 2026-12-07
 
