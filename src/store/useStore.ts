@@ -3,6 +3,7 @@ import { LOCAL_CAST_STATUS, type CastDevice, type CastStatus } from "../api/cast
 import type { SnapshotSyncMode } from "../api/library";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { upsertToastList } from "../lib/toastQueue";
+import { skipUnchangedStorage } from "../lib/skipUnchangedStorage";
 import type {
   UndoConflictResult,
   Track,
@@ -810,7 +811,7 @@ export const useStore = create<AppState>()(
         }),
       setIsLoading: (loading) => set({ isLoading: loading }),
       // 一時停止・停止中は毎回同じ値が返るので、変化がなければ set しない
-      // （全体再レンダーと persist の書き込みを避ける）。
+      // （購読側の再レンダーを避ける）。
       setPlayback: (playback) => {
         if (samePlayback(get().playback, playback)) return;
         set({ playback });
@@ -1134,7 +1135,8 @@ export const useStore = create<AppState>()(
     }),
     {
       name: "itunes-viewer-settings",
-      storage: createJSONStorage(() => localStorage),
+      // 永続化対象が変わっていない set() (再生位置の更新など) では書き込まない (#293)。
+      storage: skipUnchangedStorage(createJSONStorage<PersistedSettings>(() => localStorage)!),
       version: 25,
       partialize: (state) =>
         ({

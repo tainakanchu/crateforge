@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as playlistsApi from "../api/playlists";
 import { newActivityGroup } from "../api/activity";
 import { Icon } from "./Icon";
@@ -10,7 +19,7 @@ import { command, commandShortcut } from "../commands/registry";
 import { getTrackIdsData, hasTrackIdsData } from "../lib/trackDrag";
 import appIcon from "../assets/app-icon.png";
 import type { Playlist, ViewMode } from "../types";
-import { listSetHistories } from "../lib/setHistoryStore";
+import { setHistoryCount, subscribeSetHistories } from "../lib/setHistoryStore";
 
 interface SidebarProps {
   onPlaylistsChanged: () => void;
@@ -184,7 +193,22 @@ export function Sidebar({
     inboxCount,
     exitTriage,
     pushRecentPlaylist,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      viewMode: s.viewMode,
+      playlists: s.playlists,
+      selectedPlaylistId: s.selectedPlaylistId,
+      setViewMode: s.setViewMode,
+      setSelectedPlaylistId: s.setSelectedPlaylistId,
+      setSearchQuery: s.setSearchQuery,
+      collapsedFolders: s.collapsedFolders,
+      toggleFolder: s.toggleFolder,
+      pushToast: s.pushToast,
+      inboxCount: s.inboxCount,
+      exitTriage: s.exitTriage,
+      pushRecentPlaylist: s.pushRecentPlaylist,
+    })),
+  );
 
   // 一覧からドラッグしてきたトラックのドロップ先ハイライト (playlistId)。
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
@@ -231,8 +255,9 @@ export function Sidebar({
     };
   }, [hasSmart, playlists, reloadKey, refocusTick]);
 
-  // Set History badge (#123) — cheap localStorage read; updates when re-entering History.
-  const historyCount = listSetHistories().length;
+  // Set History badge (#123)。件数はキャッシュし、保存・削除のときだけ読み直す
+  // (以前は描画のたびに localStorage を読んで JSON.parse していた #293)。
+  const historyCount = useSyncExternalStore(subscribeSetHistories, setHistoryCount);
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingName, setEditingName] = useState("");
@@ -461,9 +486,19 @@ export function Sidebar({
     [canDropTracks, onPlaylistsChanged, pushRecentPlaylist, pushToast],
   );
 
-  const rootPlaylists = playlists.filter((p) => !p.parentPersistentId);
-  const childrenOf = (parentId: string | null) =>
-    playlists.filter((p) => p.parentPersistentId === parentId);
+  const rootPlaylists = useMemo(() => playlists.filter((p) => !p.parentPersistentId), [playlists]);
+  // 親 → 子の一覧。ノードごとに playlists 全体を filter すると O(P²) になるので一度だけ組む (#293)。
+  const childrenByParent = useMemo(() => {
+    const m = new Map<string | null, Playlist[]>();
+    for (const p of playlists) {
+      const key = p.parentPersistentId;
+      const list = m.get(key);
+      if (list) list.push(p);
+      else m.set(key, [p]);
+    }
+    return m;
+  }, [playlists]);
+  const childrenOf = (parentId: string | null) => childrenByParent.get(parentId) ?? [];
 
   const renderPlaylist = (pl: Playlist, depth: number): React.ReactNode => {
     const children = childrenOf(pl.persistentId);

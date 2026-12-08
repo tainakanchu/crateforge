@@ -14,11 +14,13 @@ Each release is documented in both Japanese and English.
 
 #### デスクトップ
 - **操作履歴と元に戻す（第 1 段）**: 曲の編集・評価・ジャンルタグ / Tags・プレイリストの変更・スマート条件の変更を、デスクトップと API の両方で操作履歴に残し、取り消せるようにした。操作の直後に「元に戻す」トーストが 8 秒出て、サイドバー下部の「履歴」で履歴を開ける（変更内容の確認・「元に戻す」）。元に戻すのは現在の状態への逆の変更で、その後に同じ項目が変わっていたら何もせず衝突一覧を出す（「衝突しない分だけ戻す」も選べる）。アートワーク・フォルダ削除・5000 件超の操作は記録のみで戻せない。保持は最新 1000 件・90 日。曲の削除・ファイル移動・同期は今回は記録しない。API: `GET /api/activity` / `GET /api/activity/{id}` / `POST /api/activity/{id}/undo`（Undo はループバック専用、LAN からは `403`）。 (#126)
+- **再生中の画面の負荷を減らした**: 再生位置は 250ms ごとに更新されるが、そのたびに画面全体（サイドバー・ツールバー・一覧・右ペイン・プレイヤーバー）が描き直され、設定全体を localStorage に書き直していた。再生位置を読むのはシークバー（経過時間・波形・残り時間）だけにし、各画面はストアの必要な値だけを購読するようにした。設定は永続化する値が変わったときだけ書き込む。サイドバーのセット履歴の件数は描画のたびに localStorage を読まず、保存・削除のときだけ読み直す。アルバム・アーティスト単位の Crate 追加は 1 回の更新で行う。見た目と操作は変わらない。 (#293)
 
 ### English
 
 #### Desktop
 - **Activity history and undo (phase 1)**: edits to tracks, ratings, genre tags / Tags, playlist changes and smart criteria changes are now recorded in an activity history, from both the desktop and the API, and can be undone. An "Undo" toast appears for 8 seconds after an operation, and "History" at the bottom of the sidebar opens the history (see what changed, and undo). Undo applies the inverse change to the current state; if the same item has changed since, nothing is written and the conflicts are shown (you can also "undo the non-conflicting items"). Artwork, folder deletion and operations on more than 5000 items are recorded only. The history keeps the latest 1000 entries or 90 days. Deleting tracks, moving files and sync are not recorded yet. API: `GET /api/activity` / `GET /api/activity/{id}` / `POST /api/activity/{id}/undo` (undo is loopback only: `403` from the LAN). (#126)
+- **Less work while playing**: the playback position updates every 250 ms, and each update re-rendered the whole window (sidebar, toolbar, list, right rail, player bar) and rewrote all settings to localStorage. Only the seek bar (elapsed time, waveform, remaining time) now reads the position, and each view subscribes to just the store values it uses. Settings are written only when a persisted value changes. The sidebar's set-history count is no longer read from localStorage on every render; it is re-read only on save/delete. Adding an album or artist to the Crate is one store update. No visible or behavioural change. (#293)
 
 ## [v0.24.0] - 2026-12-07
 
