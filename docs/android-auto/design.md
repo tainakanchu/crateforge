@@ -158,6 +158,7 @@ CREATE TABLE playback_state(id INTEGER PRIMARY KEY CHECK(id=1), queue_version IN
 - scope = サーバーの `/api/health.serverId`（16 桁 HEX）。無い旧サーバーは `"legacy"`。正規表現 `^[A-Za-z0-9_-]{1,64}$`。
 - 既存 `index.json`/`playlists.json` の行は serverId を持たない → `meta.legacy.adoptedScope`（未設定なら `"legacy"`）に割り当て。**最初に serverId 付き `setConnection` を受けた時点で `legacy` を採用 scope に一括付け替え**（`UPDATE … SET scope=?` 同一トランザクション、既存衝突行は legacy 側を削除）し `adoptedScope` を記録。以後のインポートも `entry.serverId ?? adoptedScope ?? "legacy"`。
 - J は新規 DL 時に `DownloadEntry.serverId` / `DownloadedPlaylist.serverId`（optional, 追加のみ）を書く。
+- **複数サーバー（#92）**: クライアントは複数サーバーを登録できる。`index.json` は全サーバー分のダウンロードを `serverId` 付きで保持し、新規 DL の保存先は `downloads/<serverId>/` 配下。JS 側は「今のサーバーの分だけ」を見せる。ネイティブの scope 切替は `setConnection` の `serverId` が変わることで起こる（`SCOPE_MISMATCH` の判定対象もその時点の activeScope）。
 - 端末ローカル解決は JS と同じく **trackId 主体**: `(scope, trackId)` 完全一致 → 無ければ同 trackId の downloads 行（created_at 最新）を採用。
 
 ### 2.6 JSON 移行（`LegacyJsonImporter`）
@@ -576,7 +577,7 @@ export function addProgressListener(l: (p: NativeProgressEvent) => void): Androi
 | D8 | トークンを Keystore へ「移行・共有」| JS SecureStore は維持し、JS 起動時にネイティブ Keystore 暗号化ストアへ複製。**アップデート後 JS 未起動の間は LAN ストリーム不可**（オフラインは可）|
 | D9 | 段階的初回同期 | 差分 API が無く全量同期（ローカル即応答 + 後追い、6h スロットル）|
 | D10 | repeat-all+shuffle | 折返し時のみ ENDED→再シャッフル（ギャップレスでない。JS と同挙動）|
-| D11 | 複数ライブラリ | 現アプリは接続先 1 つ。legacy データは最初の serverId に採用（§2.5）|
+| D11 | 複数ライブラリ | #92 でクライアントは複数サーバーを持つ（§2.5）。legacy データは最初の serverId に採用 |
 | D12 | ExoPlayer の shuffle | 自前の再生順を常に ExoPlayer の ShuffleOrder として与えるため ExoPlayer は常時 shuffle ON で動かす（shuffle OFF でも「次に再生」等で順序が自然順でなくなるため）。コントローラへは実際の shuffle ON/OFF を報告 |
 | D13 | 前後曲の再生状態 | 車載/通知の next/prev は現在の再生/一時停止を維持。JS は従来どおり常に再生。repeat off の末尾ではホストの next を無効化 |
 | D14 | スキーマ | `server_tracks_staging` テーブルと `tracks(track_id)` インデックスを追加 |

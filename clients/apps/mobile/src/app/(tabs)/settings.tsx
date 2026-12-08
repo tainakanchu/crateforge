@@ -12,13 +12,22 @@ import { Ionicons } from "@expo/vector-icons";
 import Screen from "@/components/Screen";
 import { showActionSheet } from "@/components/ActionSheet";
 import { REAUTH_HREF, connectionLabel } from "@/lib/connectionStatus";
-import { type ArtistGrouping, type TrackMetaField, formatDuration, useConnection, useDownloads, useSettings } from "@crateforge/core";
+import {
+  type ArtistGrouping,
+  type TrackMetaField,
+  formatDuration,
+  selectActiveServer,
+  serverLabel,
+  useConnection,
+  useDownloads,
+  useSettings,
+} from "@crateforge/core";
 import QualityPicker from "@/features/offline/QualityPicker";
 import { formatBytes } from "@/features/offline/format";
 import { formatRatingConflict } from "@/features/triage/conflict";
 import { describePendingOp } from "@/features/triage/labels";
 import { flushPending, keepMine, keepServer } from "@/features/triage/syncPending";
-import { usePendingEdits } from "@/store/pendingEdits";
+import { belongsTo, usePendingEdits } from "@/store/pendingEdits";
 import { BRAND, PALETTE } from "@/constants/brand";
 
 /** トークンを先頭/末尾だけ残してマスクする。 */
@@ -45,6 +54,10 @@ export default function SettingsScreen() {
   const checking = useConnection((s) => s.checking);
   const lastOkAt = useConnection((s) => s.lastOkAt);
   const client = useConnection((s) => s.client);
+  const activeServerId = useConnection((s) => s.activeServerId);
+  const legacyServerId = useConnection((s) => s.legacyServerId);
+  const activeServer = useConnection(selectActiveServer);
+  const serverCount = useConnection((s) => Object.keys(s.servers).length);
 
   const connected = status === "connected";
   const connecting = status === "connecting" || checking;
@@ -65,9 +78,18 @@ export default function SettingsScreen() {
     (sum, e) => sum + (e.bytes || 0),
     0,
   );
+  // 他のサーバーの分（今は見えない）も容量を出す。
+  const otherServersDownloads = useDownloads((s) => s.otherServers);
 
-  const pendingOps = usePendingEdits((s) => s.ops);
-  const pendingConflicts = usePendingEdits((s) => s.conflicts);
+  const allPendingOps = usePendingEdits((s) => s.ops);
+  const allPendingConflicts = usePendingEdits((s) => s.conflicts);
+  // 編集キューは今のサーバーの分だけ見せる・送る（#92）。アクティブが無い間は全件を見せる（送れない）。
+  const mine = <T extends { serverId?: string | null }>(op: T) =>
+    activeServerId == null || belongsTo(op, activeServerId, legacyServerId);
+  const pendingOps = allPendingOps.filter(mine);
+  const pendingConflicts = allPendingConflicts.filter((c) => mine(c.op));
+  const otherServerEdits =
+    allPendingOps.length - pendingOps.length + (allPendingConflicts.length - pendingConflicts.length);
   const flushing = usePendingEdits((s) => s.flushing);
   const [syncNote, setSyncNote] = useState<string | null>(null);
 
@@ -83,7 +105,7 @@ export default function SettingsScreen() {
       Alert.alert("未接続", "同期するにはホストへ接続してください");
       return;
     }
-    const result = await flushPending(client);
+    const result = await flushPending(client, activeServerId);
     setSyncNote(
       `適用 ${result.applied} / 衝突 ${result.conflicts} / 失敗 ${result.failed}` +
         (result.skippedUnsupported > 0 ? ` / 未対応 ${result.skippedUnsupported}` : ""),
@@ -95,7 +117,7 @@ export default function SettingsScreen() {
       Alert.alert("未接続", "端末の値を送るには接続が必要です");
       return;
     }
-    const ok = await keepMine(client, conflictId);
+    const ok = await keepMine(client, activeServerId, conflictId);
     if (!ok) Alert.alert("反映に失敗しました", "しばらくしてから再試行してください");
   }
 
@@ -120,21 +142,32 @@ export default function SettingsScreen() {
     router.push(REAUTH_HREF);
   }
 
+  // keepTarget: サーバー一覧に残す（トークンも残すので一覧から選び直せる）。false は一覧からも消す。
   async function doDisconnect(keepTarget: boolean) {
     await useConnection
       .getState()
       .disconnect(keepTarget ? { keepUrl: true, keepToken: true } : undefined);
-    router.replace("/connect");
+    const remaining = Object.keys(useConnection.getState().servers).length > 0;
+    router.replace(remaining ? "/servers" : "/connect");
   }
 
-  // 誤タップ防止の確認。接続先（URL / トークン）を残すか消すかを選べる。
+  // 誤タップ防止の確認。サーバーを一覧に残すか消すかを選べる。
   function handleDisconnect() {
+    // 一覧から削除するとそのサーバーのダウンロードも消える（core）。
+    const removedBytes = activeServerId ? useDownloads.getState().serverBytes(activeServerId) : 0;
     showActionSheet({
       title: "切断しますか？",
-      subtitle: baseUrl ?? undefined,
+      subtitle: activeServer ? serverLabel(activeServer) : (baseUrl ?? undefined),
       actions: [
-        { label: "切断（接続先を残す）", onPress: () => void doDisconnect(true) },
-        { label: "切断して接続情報を消す", destructive: true, onPress: () => void doDisconnect(false) },
+        { label: "切断（一覧に残す）", onPress: () => void doDisconnect(true) },
+        {
+          label:
+            removedBytes > 0
+              ? `切断して一覧から削除（ダウンロード ${formatBytes(removedBytes)} も削除）`
+              : "切断して一覧から削除",
+          destructive: true,
+          onPress: () => void doDisconnect(false),
+        },
       ],
     });
   }
@@ -164,9 +197,29 @@ export default function SettingsScreen() {
               </Text>
             </View>
           </Row>
-          <Row label="サーバー">
-            <Text style={styles.value}>{baseUrl ?? "（未設定）"}</Text>
-          </Row>
+          <Pressable
+            onPress={() => router.push("/servers")}
+            accessibilityRole="button"
+            accessibilityLabel="サーバー"
+            accessibilityHint="サーバーの切り替え・追加"
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+          >
+            <Text style={styles.rowLabel}>サーバー</Text>
+            <View style={styles.serverValue}>
+              <View style={styles.rowValue}>
+                <Text style={styles.value} numberOfLines={1}>
+                  {activeServer ? serverLabel(activeServer) : (baseUrl ?? "（未設定）")}
+                </Text>
+                {activeServer && serverLabel(activeServer) !== activeServer.baseUrl.replace(/^https?:\/\//i, "") ? (
+                  <Text style={styles.valueSub} numberOfLines={1}>
+                    {activeServer.baseUrl}
+                  </Text>
+                ) : null}
+              </View>
+              {serverCount > 1 ? <Text style={styles.badge}>{serverCount}</Text> : null}
+              <Ionicons name="chevron-forward" size={18} color={PALETTE.textDim} />
+            </View>
+          </Pressable>
           <Row label="トークン">
             <Text style={styles.value}>{maskToken(token)}</Text>
           </Row>
@@ -259,6 +312,9 @@ export default function SettingsScreen() {
               <Text style={styles.navLabel}>ダウンロード管理</Text>
               <Text style={styles.navSub}>
                 {downloadCount}曲 ・ {formatBytes(downloadBytes)}
+                {otherServersDownloads.count > 0 || otherServersDownloads.playlists > 0
+                  ? `（他のサーバー ${formatBytes(otherServersDownloads.bytes)}）`
+                  : ""}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={PALETTE.textDim} />
@@ -271,6 +327,13 @@ export default function SettingsScreen() {
           <Row label="未同期">
             <Text style={styles.value}>{pendingOps.length} 件</Text>
           </Row>
+          {otherServerEdits > 0 ? (
+            <Row label="他のサーバー">
+              <Text style={styles.value} accessibilityHint="そのサーバーに接続すると同期します">
+                {otherServerEdits} 件
+              </Text>
+            </Row>
+          ) : null}
           <Row label="衝突">
             <Text
               style={[
@@ -479,6 +542,28 @@ const styles = StyleSheet.create({
     color: PALETTE.text,
     fontSize: 15,
     textAlign: "right",
+  },
+  serverValue: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+  },
+  valueSub: {
+    color: PALETTE.textDim,
+    fontSize: 12,
+    textAlign: "right",
+    marginTop: 2,
+  },
+  badge: {
+    color: PALETTE.textDim,
+    fontSize: 12,
+    fontWeight: "700",
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 8,
+    backgroundColor: PALETTE.surfaceAlt,
+    overflow: "hidden",
   },
   statusRow: {
     flexDirection: "row",

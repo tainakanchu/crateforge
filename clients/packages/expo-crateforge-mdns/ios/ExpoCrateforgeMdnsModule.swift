@@ -102,14 +102,22 @@ public final class ExpoCrateforgeMdnsModule: Module, NetServiceBrowserDelegate, 
       removeResolving(sender)
       return
     }
-    sendEvent(
-      "onServiceFound",
-      [
-        "name": sender.name,
-        "host": host,
-        "port": sender.port
-      ]
-    )
+    var payload: [String: Any] = [
+      "name": sender.name,
+      "host": host,
+      "port": sender.port
+    ]
+    // TXT records (`id` = serverId, `name` = server name). Omit the key when absent.
+    if let txt = sender.txtRecordData() {
+      let records = NetService.dictionary(fromTXTRecord: txt)
+      if let id = records["id"].flatMap({ String(data: $0, encoding: .utf8) }), !id.isEmpty {
+        payload["serverId"] = id
+      }
+      if let name = records["name"].flatMap({ String(data: $0, encoding: .utf8) }), !name.isEmpty {
+        payload["serverName"] = name
+      }
+    }
+    sendEvent("onServiceFound", payload)
     removeResolving(sender)
   }
 

@@ -88,7 +88,9 @@ export function stopDiscovery(): void {
 
 /**
  * Subscribe to discovered (resolved) Crateforge servers. The listener receives a
- * {@link DiscoveredService} with an already-resolved IP `host` and `port`.
+ * {@link DiscoveredService} with an already-resolved IP `host` and `port`, plus
+ * `serverId` / `serverName` when the server advertises them in its mDNS TXT record
+ * (`id` / `name`). Older servers omit them, so treat both as optional.
  *
  * Returns a {@link Subscription}; call `remove()` to unsubscribe. When the native
  * module is unavailable this returns an inert subscription that never fires.

@@ -53,6 +53,40 @@ describe("gateTarget", () => {
     expect(gateTarget({ status: "connecting", offline: false, onConnect: false })).toBeNull();
     expect(gateTarget({ status: "connecting", offline: false, onConnect: true })).toBeNull();
   });
+
+  describe("複数サーバー（#92）", () => {
+    test("接続先が無く（切断・削除）登録済みサーバーがあればサーバー一覧へ", () => {
+      expect(gateTarget({ status: "idle", offline: false, onConnect: false, hasServers: true })).toBe("/servers");
+      expect(
+        gateTarget({ status: "idle", offline: false, onConnect: false, onServers: true, hasServers: true }),
+      ).toBeNull();
+      // 接続画面を自分で開いているときもそのまま。
+      expect(gateTarget({ status: "idle", offline: false, onConnect: true, hasServers: true })).toBeNull();
+    });
+
+    test("一覧にいても登録が無くなったら接続画面へ", () => {
+      expect(
+        gateTarget({ status: "idle", offline: false, onConnect: false, onServers: true, hasServers: false }),
+      ).toBe("/connect");
+    });
+
+    test("トークン不一致でもサーバー一覧にいる間は別サーバーへ切り替えられるのでそのまま", () => {
+      expect(
+        gateTarget({ status: "error", offline: false, onConnect: false, onServers: true, hasServers: true }),
+      ).toBeNull();
+      expect(gateTarget({ status: "error", offline: false, onConnect: false, hasServers: true })).toBe("/connect");
+    });
+
+    test("サーバー追加モードの接続画面は接続済みでも / へ戻さない", () => {
+      expect(gateTarget({ status: "connected", offline: false, onConnect: true, adding: true })).toBeNull();
+    });
+
+    test("接続中のサーバー一覧はそのまま", () => {
+      expect(
+        gateTarget({ status: "connected", offline: false, onConnect: false, onServers: true, hasServers: true }),
+      ).toBeNull();
+    });
+  });
 });
 
 describe("ConnectionBanner", () => {

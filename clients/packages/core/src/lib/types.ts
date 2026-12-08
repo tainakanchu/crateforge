@@ -316,3 +316,48 @@ export interface PairPollResponse {
   status: "pending" | "approved" | "expired";
   token?: string;
 }
+
+/**
+ * 登録済みサーバー（複数サーバー対応 #92）。トークンは含めない（SecureStore にサーバーごとに別保管）。
+ * id は /api/health の serverId。serverId を返さない旧サーバーは baseUrl 由来の合成 id（`url-…`）で、
+ * 後で serverId が分かった時点で付け替える。
+ */
+export interface ServerEntry {
+  id: string;
+  /** /api/health の name（デスクトップ側で設定したサーバー名）。未取得は null。 */
+  name: string | null;
+  /** 端末側で付けた表示名（リネーム）。未設定は null。 */
+  alias: string | null;
+  /** 優先して使う URL（最後につながった URL）。`urls` があれば常にその先頭と同じ。 */
+  baseUrl: string;
+  /**
+   * このサーバーとして分かっているアドレス（最後につながった順、先頭 = baseUrl）。つながった URL を足して
+   * 先頭へ動かす。mDNS で覚えたアドレスは古いものから外れ（上限あり）、利用者が入力したアドレスは
+   * 自動では外さない（`pinnedUrls`）。無ければ [baseUrl]（旧データ）。
+   */
+  urls?: string[];
+  /**
+   * urls のうち利用者が入力した（または旧データから引き継いだ）アドレス。VPN・Tailscale 等の固定の
+   * アドレスを、DHCP で変わる LAN のアドレスに押し出させない。無ければ urls 全部（旧データ）。
+   */
+  pinnedUrls?: string[];
+  /** トークンを保存しているか（トークン自体は持たない）。 */
+  hasToken: boolean;
+  /** 最後に疎通確認が通ってアクティブになった時刻（epoch ms）。自動選択の優先度に使う。 */
+  lastConnectedAt: number | null;
+  /** 登録時刻（epoch ms）。 */
+  addedAt: number;
+}
+
+/** mDNS（`_crateforge._tcp.`）で見つかったサービス。TXT 由来の serverId / serverName は新しいサーバーのみ。 */
+export interface DiscoveredService {
+  /** 解決済みの IP アドレス。 */
+  host: string;
+  port: number;
+  /** TXT の serverId（/api/health と同じ値）。 */
+  serverId?: string;
+  /** TXT のサーバー名。 */
+  serverName?: string;
+  /** mDNS のサービスインスタンス名。 */
+  name?: string;
+}

@@ -76,16 +76,8 @@ fn display_artist(first: Option<&str>, second: Option<&str>) -> String {
 pub async fn health(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let db = state.db()?;
     let stats = db.library_stats()?;
-    let server_id = match db.get_state("server_id")? {
-        Some(server_id) => server_id,
-        None => {
-            let generated = crate::db::generate_persistent_id(stats.track_count as u64);
-            db.get_or_create_state("server_id", &generated)?
-        }
-    };
-    let name = db
-        .get_state("server_name")?
-        .unwrap_or_else(|| "crateforge".to_string());
+    let server_id = crate::server_identity::ensure_server_id(&db)?;
+    let name = crate::server_identity::effective_server_name(&db)?;
     // mode / pid / capabilities は #88 で追加 (既存フィールドは変えない)。
     // health は public パスではない (LAN はトークン必須) ので、pid もそのまま返す。
     Ok(Json(json!({

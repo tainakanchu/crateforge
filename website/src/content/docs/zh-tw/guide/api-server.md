@@ -300,6 +300,11 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 方針是 AI **專注於候選池的篩選**，**曲序由人類用 GUI 細修**。
 詳情請參閱 [dj-curator 的 README](https://github.com/tainakanchu/crateforge/tree/main/plugins/dj-curator)。
 
+## 伺服器名稱
+
+在設定的 **「モバイル・API」** 中可設定 **伺服器名稱**。這是顯示在行動版 / TV 伺服器清單中的名稱，未設定（留空）時為這台 PC 的主機名稱（也會用於 `/api/health` 的 `name` 與 mDNS 的 TXT）。
+
+
 ## 投放用媒體 URL
 
 為了 [Google Cast 投放播放](../playback/)，有一個供投放裝置取得音源的端點 `GET /api/cast/media/{ticket}`（支援 `HEAD` 與 `Range`）。

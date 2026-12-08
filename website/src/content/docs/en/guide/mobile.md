@@ -24,6 +24,21 @@ From mobile, connect in one of the following ways.
 - While connected, the app checks the connection about every 25 seconds and switches to the offline view when the desktop
   becomes unreachable (it reconnects automatically). "Last connected" in settings is the last time a request to the desktop succeeded.
 
+## Multiple servers
+
+You can register several desktops (for example home and work) and switch between them. This works on both mobile and Android TV.
+
+- **List**: Settings → **Server** lists the registered servers. Each shows the desktop's "server name", or its host name if none is set ([setting the server name](../api-server/#server-name)).
+- **Add**: add one from the list via "nearby servers" or manual entry. Your current connection stays as it is.
+- **Switch**: just pick one in the list. No need to pair again. The playback queue is cleared.
+- **Rename / delete**: do it from the list. Deleting a server also deletes the downloads from it.
+- **Automatic choice at launch**: the app connects to the last server and, if it is unreachable, switches to another reachable one (it never switches while there is a queue, playing or paused).
+- **Remembers several addresses**: every address that reached the same server (for example your home LAN and a VPN for outside) is remembered. When connecting, all of them are tried at once and the first to answer is used. If the IP changes, the new address found via mDNS is added. Addresses learned via mDNS are kept up to the 5 most recent, but addresses you typed in yourself (a VPN or Tailscale address, for example) are never dropped automatically (only once you have typed more than 5, the oldest goes). If a different Crateforge now answers at an old address and rejects the app, the other known addresses and mDNS are tried again. On mobile, unused addresses can be removed from the server list menu ("Forget …").
+- **Kept per server**: downloads, pins and offline edits (pending tags and ratings) are separate for each server. After switching, you see only that server's. The space used by other servers' downloads is shown in "Downloads", where you can delete them.
+- **Disconnect**: in settings, "Disconnect" lets you choose **keep in the list** (the token is kept, so you can pick it again) or **remove from the list**. On TV, "Disconnect" always keeps it in the list.
+- **Pair again**: a server whose token no longer matches appears as "registered" under "nearby servers" on the connect screen and in the server list. Pick it and approve on the desktop to update that server's token.
+
+
 ## Browsing
 
 While connected, you can browse the desktop library in the following units.

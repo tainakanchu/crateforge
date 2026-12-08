@@ -140,14 +140,18 @@ class ExpoCrateforgeMdnsModule : Module() {
           if (inetAddress != null) {
             val rawHost = inetAddress.hostAddress ?: return
             val host = if (inetAddress is java.net.Inet6Address) "[$rawHost]" else rawHost
-            sendEvent(
-              "onServiceFound",
-              mapOf(
-                "name" to (serviceInfo.serviceName ?: ""),
-                "host" to host,
-                "port" to serviceInfo.port
-              )
+            val payload = mutableMapOf<String, Any>(
+              "name" to (serviceInfo.serviceName ?: ""),
+              "host" to host,
+              "port" to serviceInfo.port
             )
+            // TXT records (`id` = serverId, `name` = server name). Omit the key when absent.
+            val attributes = serviceInfo.attributes
+            attributes?.get("id")?.let { String(it, Charsets.UTF_8) }
+              ?.takeIf { it.isNotEmpty() }?.let { payload["serverId"] = it }
+            attributes?.get("name")?.let { String(it, Charsets.UTF_8) }
+              ?.takeIf { it.isNotEmpty() }?.let { payload["serverName"] = it }
+            sendEvent("onServiceFound", payload)
           }
         } catch (_: Throwable) {
         } finally {
