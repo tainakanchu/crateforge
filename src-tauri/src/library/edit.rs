@@ -61,6 +61,8 @@ pub struct TrackEditOutcome {
 ///
 /// タグ書き戻し・移動の失敗は編集の失敗にせず、[`TrackEditOutcome`] のフラグで知らせる。
 /// 対象が存在しない場合 (0 行更新) は `Ok(None)`。
+// 本体は操作履歴つきの経路から呼ぶ。テストと既存の手順の入口として残す。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn apply_track_edit(
     db: &Database,
     track_id: i64,
@@ -88,44 +90,7 @@ pub fn apply_checked_edit(
         return Ok(None);
     };
 
-    // BPM / Key もファイルタグへ書く (#164)。BPM はトラック自身の値 (ユーザーが編集した
-    // 可能性がある) を優先し、未設定なら解析結果へフォールバックする。Key は実効キー
-    // (手動上書き ?? 解析値, #172) を DJ ソフトが読む音楽表記 ("Am" 等) に変換して InitialKey へ書く。
-    let analysis = db.get_analysis(track_id).ok().flatten();
-    let bpm = track
-        .bpm
-        .filter(|n| *n > 0)
-        .map(|n| n as f64)
-        .or_else(|| analysis.as_ref().and_then(|a| a.bpm));
-    let key =
-        organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
-
-    let file_write_failed = {
-        let w = organizer::TagWrite {
-            title: track.name.as_deref(),
-            artist: track.artist.as_deref(),
-            album_artist: track.album_artist.as_deref(),
-            composer: track.composer.as_deref(),
-            album: track.album.as_deref(),
-            genre: track.genre.as_deref(),
-            comments: track.comments.as_deref(),
-            year: track.year,
-            track_number: track.track_number,
-            track_count: track.track_count,
-            disc_number: track.disc_number,
-            disc_count: track.disc_count,
-            compilation: Some(track.compilation),
-            bpm,
-            key,
-        };
-        let failed = organizer::write_tags_to_location(track.location_path.as_deref(), &w);
-        if !failed {
-            if let Some(loc) = track.location_path.as_deref() {
-                let _ = db.record_file_size_after_write(track_id, loc);
-            }
-        }
-        failed
-    };
+    let file_write_failed = write_back_tags(db, &track);
 
     // 整理 (フォルダ分け + iTunes 準拠リネーム) と DB location の追従。
     // 整理先未設定 / 無効なら移動しない。移動後の DB 更新失敗だけは Err。
@@ -153,6 +118,49 @@ pub fn apply_checked_edit(
         file_write_failed,
         relocate_failed,
     }))
+}
+
+/// 手順 2: **いまの DB の値** を最終値として実ファイルのタグへ書き戻す (全項目)。
+/// 書けたらファイルサイズを DB に揃える (#291)。書き込みを試みて失敗したら true
+/// (ファイルが無い曲は試みないので false)。整理 (移動) はしない。
+/// 操作履歴の Undo も、DB を戻したあとにこれでタグだけを書き戻す (#126)。
+pub(crate) fn write_back_tags(db: &Database, track: &Track) -> bool {
+    // BPM / Key もファイルタグへ書く (#164)。BPM はトラック自身の値 (ユーザーが編集した
+    // 可能性がある) を優先し、未設定なら解析結果へフォールバックする。Key は実効キー
+    // (手動上書き ?? 解析値, #172) を DJ ソフトが読む音楽表記 ("Am" 等) に変換して InitialKey へ書く。
+    let analysis = db.get_analysis(track.track_id).ok().flatten();
+    let bpm = track
+        .bpm
+        .filter(|n| *n > 0)
+        .map(|n| n as f64)
+        .or_else(|| analysis.as_ref().and_then(|a| a.bpm));
+    let key =
+        organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
+
+    let w = organizer::TagWrite {
+        title: track.name.as_deref(),
+        artist: track.artist.as_deref(),
+        album_artist: track.album_artist.as_deref(),
+        composer: track.composer.as_deref(),
+        album: track.album.as_deref(),
+        genre: track.genre.as_deref(),
+        comments: track.comments.as_deref(),
+        year: track.year,
+        track_number: track.track_number,
+        track_count: track.track_count,
+        disc_number: track.disc_number,
+        disc_count: track.disc_count,
+        compilation: Some(track.compilation),
+        bpm,
+        key,
+    };
+    let failed = organizer::write_tags_to_location(track.location_path.as_deref(), &w);
+    if !failed {
+        if let Some(loc) = track.location_path.as_deref() {
+            let _ = db.record_file_size_after_write(track.track_id, loc);
+        }
+    }
+    failed
 }
 
 #[cfg(test)]

@@ -101,6 +101,13 @@ fn start_server(
 /// 設定 (enabled, port, lan_enabled, token) を DB から読む。
 fn read_full_config(app: &AppHandle) -> Result<(bool, u16, bool, Option<String>), String> {
     let db = open_db(app)?;
+    read_config_from_db(&db)
+}
+
+/// [`read_full_config`] の本体。ヘッドレス起動 (#88) は AppHandle を持たないので DB から直接読む。
+pub(crate) fn read_config_from_db(
+    db: &crate::db::Database,
+) -> Result<(bool, u16, bool, Option<String>), String> {
     let enabled = db
         .get_state(KEY_ENABLED)
         .map_err(|e| e.to_string())?
@@ -258,13 +265,9 @@ pub fn start_if_enabled(
     if !enabled {
         return Ok(());
     }
-    // LAN 有効でトークンが未生成の場合は生成して保存する。
-    // (生成した legacy トークンは api::start 内の reload で集合へ反映される。)
     if lan_enabled && token.is_none() {
-        let new_token = gen_token();
         let db = open_db(app)?;
-        db.set_state(KEY_TOKEN, &new_token)
-            .map_err(|e| e.to_string())?;
+        ensure_lan_token(&db, lan_enabled, token.as_deref())?;
     }
     let ctrl = start_server(
         app,
@@ -275,6 +278,21 @@ pub fn start_if_enabled(
     )?;
     let mut guard = server.lock().map_err(|e| e.to_string())?;
     *guard = Some(ctrl);
+    Ok(())
+}
+
+/// LAN 有効でトークンが未生成の場合は生成して保存する (起動時の自動起動とヘッドレス起動で共通)。
+/// 生成した legacy トークンは api::start 内の reload で有効集合へ反映される。
+pub(crate) fn ensure_lan_token(
+    db: &crate::db::Database,
+    lan_enabled: bool,
+    token: Option<&str>,
+) -> Result<(), String> {
+    if lan_enabled && token.is_none() {
+        let new_token = gen_token();
+        db.set_state(KEY_TOKEN, &new_token)
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 

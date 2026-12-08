@@ -32,13 +32,141 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 寫入類的操作前提為 **僅限本機（同一台 PC）**。LAN 公開時的瀏覽以讀取為主。
 :::
 
+## 以伺服器常駐（無頭啟動）
+
+也可以不開視窗，只讓 API 伺服器常駐。適合把音樂庫放在沒有螢幕的 Linux 機器（NAS、Orange Pi 等）上，再從手機 / TV / AI 代理使用的情境。
+
+```bash
+crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
+```
+
+- **`--headless`**：不初始化 GUI（GTK）。在 Linux 上，若 `DISPLAY` 與 `WAYLAND_DISPLAY` 都沒有設定，即使不加此選項也會自動以無頭方式執行。有顯示環境時目前也以相同的無頭方式執行（常駐系統匣的 `--server` 預計日後提供）。
+- **`--port N`** / **`--lan`** / **`--no-lan`**：取代設定中的值，指定監聽連接埠與 LAN 公開（不指定則使用設定的值）。
+- **`--data-dir PATH`**：將音樂庫資料庫、快取、記錄檔放在 `PATH` 下。不指定時使用與桌面版相同的位置，因此可直接使用同一個音樂庫。
+- 即使設定中的「啟用 API 伺服器」為 OFF 也會啟動。
+- 同一個資料資料夾無法啟動第二個（以 `server.lock` 防止）。
+
+啟動後，標準輸出會顯示下面這一行。
+
+```text
+crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
+```
+
+啟用 LAN 公開時，會接著顯示相關說明的一行。實際使用的連接埠也會寫入資料資料夾的 `server-port`（以 Ctrl+C / SIGTERM 停止時會刪除；強制結束時會留下，但 `crateforge pair` 連不上該連接埠時會改用設定中的連接埠）。以 **Ctrl+C** 或 **SIGTERM** 停止。
+
+在 Windows 上從命令提示字元 / PowerShell 啟動時，伺服器與殼層共用同一個主控台，為了不讓在殼層按下的 Ctrl+C 停止伺服器，會忽略 Ctrl+C。要停止時請按 **Ctrl+Break**、關閉該主控台，或使用 `taskkill`。
+
+無頭啟動與桌面版有以下不同。
+
+- 遠端播放（`/api/remote/*`）因為沒有播放引擎，會回傳 `503`。
+- 解析只在以 `POST /api/tracks/analyze` 加入佇列時才會執行（不會自動執行）。
+- `GET /api/health` 的 `mode` 為 `server`，`capabilities` 的 `remotePlayback` 為 `false`。
+
+### 無螢幕進行配對
+
+因為沒有可顯示核准對話框的畫面，所以從終端機（例如 SSH）核准。
+
+1. 從手機 / TV 的 App 嘗試連線到伺服器（`POST /api/pair/start`）。裝置上會顯示代碼。
+2. 伺服器的標準輸出會顯示一行，通知有請求進來。
+
+   ```text
+   pairing requested: code=K7QM4D device="Pixel 9" — approve with: crateforge pair approve K7QM4D
+   ```
+
+3. 在這台 PC（伺服器機器）的終端機核准代碼。
+
+   ```bash
+   crateforge pair list                    # 等待核准的清單（代碼、經過秒數、裝置名稱、OS）
+   crateforge pair approve K7QM4D          # 核准（角色預設為 remote）
+   crateforge pair approve K7QM4D --role sync
+   ```
+
+`crateforge pair` 對執行中的實例運作，無頭伺服器與有畫面的桌面版都可使用。可用 `--port` 指定連接埠。未指定時，會先嘗試無頭伺服器寫入的 `server-port` 中的連接埠，連不上（或沒有該檔案）時改連設定中的連接埠。桌面版不會寫入 `server-port`，若因設定的連接埠被占用而改用其他連接埠，請加上 `--port`。若啟動時變更了資料資料夾，請對 `pair` 也加上相同的 `--data-dir`。
+
+結束代碼如下。
+
+| 代碼 | 意義 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 其他錯誤（無法讀取管理用密鑰、伺服器拒絕等） |
+| 2 | 找不到代碼（包含已過期、已核准） |
+| 3 | 無法連線到執行中的伺服器 |
+| 64 | 用法錯誤（請以 `crateforge --help` 確認） |
+
+Windows 的 `crateforge.exe` 是以有視窗的應用程式建置，在命令提示字元 / PowerShell 直接輸入時，不會等它結束就出現下一個提示字元（輸出仍會顯示在同一視窗）。需要結束代碼時請等待它結束：命令提示字元用 `start /wait crateforge pair approve K7QM4D`，PowerShell 用 `Start-Process -Wait -NoNewWindow crateforge -ArgumentList 'pair','approve','K7QM4D'`，或從 `.cmd` 批次檔呼叫。
+
+### 管理 API
+
+`crateforge pair` 的內部就是管理 API，也可以直接用 curl 等工具呼叫。
+
+- `GET /api/admin/pair/pending` — 等待核准的請求清單（`code` / `ageSecs` / `deviceName` / `platform`）
+- `POST /api/admin/pair/approve` — 以 `{ "code": "...", "role": "remote" | "sync" }` 核准（`role` 預設為 `remote`）。核准成功時回傳 `{ "approved": true }`，找不到代碼時為 `404`。
+
+只有在 **同時** 滿足以下兩項時才會受理。
+
+- 連線來自這台 PC 本身（`Host` / `Origin` 也指向這台 PC）。來自 LAN 時為 `403`。
+- 標頭 `X-Crateforge-Admin` 帶有資料資料夾中 `admin-token` 的內容。沒有或不符時為 `401`。
+
+`admin-token` 會在 API 伺服器第一次啟動時自動建立（macOS / Linux 上僅限本人可讀取）。
+
+```bash
+DATA=~/.local/share/com.tainakanchu.crateforge   # 若使用 --data-dir，請改為該資料夾
+curl -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
+  http://127.0.0.1:8787/api/admin/pair/pending
+
+curl -X POST -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"code":"K7QM4D","role":"remote"}' \
+  http://127.0.0.1:8787/api/admin/pair/approve
+```
+
+之所以不只看連線來源是否為這台 PC，還要求密鑰，是因為像 `tailscale serve` 或 cloudflared 這類把外部連線轉送到 localhost 的通道，會讓來自外部的請求看起來也像是這台 PC 本身的連線。密鑰檔案只有能以這台 PC 上的使用者身分讀取檔案的人才讀得到。
+
+### 以 systemd 常駐
+
+`~/.config/systemd/user/crateforge.service`：
+
+```ini
+[Unit]
+Description=Crateforge API server
+After=network-online.target
+
+[Service]
+ExecStart=/path/to/crateforge --server --lan
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now crateforge
+journalctl --user -u crateforge -f     # 配對請求的那一行也會顯示在這裡
+loginctl enable-linger $USER           # 登出後、重新開機後也持續執行
+```
+
+### 從外部使用時的注意事項
+
+:::caution
+請不要使用 `tailscale serve` 或 cloudflared 這類把外部連線轉送到 localhost 的方式。被轉送的連線會被視為來自這台 PC 本身（loopback），連寫入類 API 都能在沒有權杖的情況下通過。
+從外部使用時，請以 `--lan`（LAN 公開）監聽，並以 tailnet 的 IP 等 **直接連線到 LAN 公開的連接埠**。這條路徑必須要有權杖。
+:::
+
+### 限制
+
+- 目前的執行檔會連結 GTK / WebKitGTK 的共用函式庫。沒有顯示器也能啟動，但函式庫本身必須已安裝。不需要 GTK 的輕量建置（供 Orange Pi 等 aarch64 伺服器使用）預計日後提供。
+- 無法使用遠端播放（如上所述）。
+- 在有顯示環境下常駐系統匣的 `--server`，以及自動啟動的設定，預計日後提供。
+
 ## AI 整合（讀寫 API）
 
 公開可讀寫音樂庫、解析資料、播放清單的 REST API。主要端點：
 
 ### 讀取
 
-- `GET /api/health` — 伺服器資訊 + 目前曲目數
+- `GET /api/health` — 伺服器資訊 + 目前曲目數。另會回傳 `mode`（`desktop` / `server`）、`pid`、`capabilities`（`remotePlayback` / `analysis` / `transcode`）
+- `GET /api/events` — Server-Sent Events。以與傳送到桌面視窗相同的名稱與內容，串流 `library-changed`、`analysis-progress`、`now-playing-changed`、`rip-progress` 等事件（認證與其他 GET 相同；`pairing-requested` 只會傳送給來自這台 PC 本身的連線）
 - `GET /api/tracks`（`?q` 搜尋、`?album` 部分比對、`?genre` 類型標籤完全比對、offset/limit）。加上 `?albumExact=true` 可讓 `album` 完全比對
 - `GET /api/tracks/{trackId}` / `POST /api/tracks/by-ids`（ID 列 → 曲目。屬唯讀查詢，LAN 端帶權杖也可使用）
 - `GET /api/tracks/{trackId}/stream` — 音訊串流（`?native=true` 裝置可播放的格式不轉檔 / `?original=true` 原始檔 / `?fmt=aac&br=192` 轉為 AAC）
@@ -146,6 +274,16 @@ Crateforge 內建 **本機 HTTP API 伺服器**。
 
 **延後反映到 UI**：在寫入類請求加上 `?notify=false`，該請求就不會通知 UI，只記下「有變更」。
 最後送出 `POST /api/library/notify`，即可將記下的變更一次反映（回應 `{ notified, artworkChanged }`；沒有記下的變更時不做任何事）。適合以腳本大量寫入時使用。
+
+### 操作歷史與復原
+
+桌面與 API 的變更都會記錄在操作歷史中（API 每個請求為 1 筆，來源為 `api`）。
+
+- `GET /api/activity`（`?limit=50`（上限 200）、`?beforeId=`） — 由新到舊的清單 `{ items }`。每筆含 `id` / `createdAt` / `source`（`desktop` / `api` / `sync`（回寫、傳送至母艦、移出））/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` 等。LAN 也可帶權杖讀取。
+- `GET /api/activity/{id}` — 上述內容加上 `changes: [{ target, field, before, after }]` 的詳細資料。不存在為 `404`。LAN 也可讀取。
+- `POST /api/activity/{id}/undo`（本文可選 `{ "partial": true }`） — 對目前狀態套用相反的變更。成功為 `200 { status: "undone", activity, reverted, skipped }`。
+  若對象之後已被改動，則不寫入任何內容並回傳 `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }`（`partial: true` 時只還原一致的項目）。
+  已復原或無法復原的記錄同為 `409`，不存在為 `404`。**僅限本機迴路**（LAN 為 `403`）。
 
 ### AI 選曲（dj-curator）
 

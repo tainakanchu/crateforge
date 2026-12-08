@@ -140,7 +140,14 @@ export async function onFileCheckProgress(
  * Rust 側で実在するファイルか検証し、location を書き換えて `fileExists` を true にする。
  * 更新後の Track を返す (`library-changed` も飛ぶ)。
  */
-export async function relocateTrackFile(trackId: number, path: string): Promise<Track> {
+/**
+ * 更新後の Track。`recorded` が false (同じパスを指定し直した = 変更なし) なら操作履歴に記録しておらず、
+ * 記録のトーストも出ない。
+ */
+export async function relocateTrackFile(
+  trackId: number,
+  path: string,
+): Promise<Track & { recorded: boolean }> {
   return invoke("relocate_track_file", { trackId, path });
 }
 
@@ -194,17 +201,40 @@ export async function getTracksByIds(trackIds: number[]): Promise<Track[]> {
   return invoke("get_tracks_by_ids", { trackIds });
 }
 
-export async function updateTrack(trackId: number, edits: TrackEdit): Promise<void> {
-  return invoke("update_track", { trackId, edits });
+// 書き込み系の末尾の `activityGroup` (#126): 同じ値を渡したコマンド群は操作履歴で 1 件にまとまる
+// (`api/activity.ts` の newActivityGroup)。省略すると 1 呼び出し = 1 件。
+export async function updateTrack(
+  trackId: number,
+  edits: TrackEdit,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("update_track", { trackId, edits, activityGroup });
+}
+
+/// trackIds の全曲に同じ編集を当てる (Get Info の保存)。操作履歴は 1 件で、曲ごとに書き直さない。
+export async function updateTracks(
+  trackIds: number[],
+  edits: TrackEdit,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("update_tracks", { trackIds, edits, activityGroup });
 }
 
 /// trackIds の全曲に同じ rating を付ける (1 トランザクション。失敗したらどの曲も変わらない)。
-export async function setTracksRating(trackIds: number[], rating: number): Promise<void> {
-  return invoke("set_tracks_rating", { trackIds, rating });
+export async function setTracksRating(
+  trackIds: number[],
+  rating: number,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("set_tracks_rating", { trackIds, rating, activityGroup });
 }
 
-export async function setTrackRating(trackId: number, rating: number): Promise<void> {
-  return invoke("set_track_rating", { trackId, rating });
+export async function setTrackRating(
+  trackId: number,
+  rating: number,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("set_track_rating", { trackId, rating, activityGroup });
 }
 
 /** ジャンルタグの追加・削除の結果。DB とファイルのタグの両方を更新する。 */
@@ -215,12 +245,20 @@ export interface GenreTagResult {
   fileWriteFailed: number;
 }
 
-export async function addGenreTag(trackIds: number[], tag: string): Promise<GenreTagResult> {
-  return invoke("add_genre_tag", { trackIds, tag });
+export async function addGenreTag(
+  trackIds: number[],
+  tag: string,
+  activityGroup?: string,
+): Promise<GenreTagResult> {
+  return invoke("add_genre_tag", { trackIds, tag, activityGroup });
 }
 
-export async function removeGenreTag(trackIds: number[], tag: string): Promise<GenreTagResult> {
-  return invoke("remove_genre_tag", { trackIds, tag });
+export async function removeGenreTag(
+  trackIds: number[],
+  tag: string,
+  activityGroup?: string,
+): Promise<GenreTagResult> {
+  return invoke("remove_genre_tag", { trackIds, tag, activityGroup });
 }
 
 /**
@@ -231,8 +269,9 @@ export async function editGenreTags(
   trackIds: number[],
   add: string[],
   remove: string[],
+  activityGroup?: string,
 ): Promise<GenreTagResult> {
-  return invoke("edit_genre_tags", { trackIds, add, remove });
+  return invoke("edit_genre_tags", { trackIds, add, remove, activityGroup });
 }
 
 export async function getAllGenreTags(): Promise<GenreTagCount[]> {
@@ -250,13 +289,21 @@ export async function getTrackTags(trackId: number): Promise<Tag[]> {
 }
 
 /// 複数曲に同じ first-class Tag を付与 (`mood:dreamy` / free は `bridge`)。
-export async function addTrackTags(trackIds: number[], tag: string): Promise<void> {
-  return invoke("add_track_tags", { trackIds, tag });
+export async function addTrackTags(
+  trackIds: number[],
+  tag: string,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("add_track_tags", { trackIds, tag, activityGroup });
 }
 
 /// 複数曲から同じ first-class Tag を除去。
-export async function removeTrackTags(trackIds: number[], tag: string): Promise<void> {
-  return invoke("remove_track_tags", { trackIds, tag });
+export async function removeTrackTags(
+  trackIds: number[],
+  tag: string,
+  activityGroup?: string,
+): Promise<void> {
+  return invoke("remove_track_tags", { trackIds, tag, activityGroup });
 }
 
 /// 整理先 (ライブラリルート) を取得。未設定なら null。
@@ -288,21 +335,23 @@ export async function setSearchFoldLevel(level: string): Promise<void> {
 export async function setArtworkFromData(
   trackIds: number[],
   dataBase64: string,
+  activityGroup?: string,
 ): Promise<number> {
-  return invoke("set_artwork_from_data", { trackIds, dataBase64 });
+  return invoke("set_artwork_from_data", { trackIds, dataBase64, activityGroup });
 }
 
 /// 画像ファイルを指定トラックのカバーアートに設定。成功件数を返す。
 export async function setArtworkFromFile(
   trackIds: number[],
   path: string,
+  activityGroup?: string,
 ): Promise<number> {
-  return invoke("set_artwork_from_file", { trackIds, path });
+  return invoke("set_artwork_from_file", { trackIds, path, activityGroup });
 }
 
 /// 指定トラックのカバーアートを削除。成功件数を返す。
-export async function removeArtwork(trackIds: number[]): Promise<number> {
-  return invoke("remove_artwork", { trackIds });
+export async function removeArtwork(trackIds: number[], activityGroup?: string): Promise<number> {
+  return invoke("remove_artwork", { trackIds, activityGroup });
 }
 
 /// organize (自動整理) が有効かどうかを返す。

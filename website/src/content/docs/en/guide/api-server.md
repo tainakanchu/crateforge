@@ -33,13 +33,141 @@ If another Crateforge is already listening on the same port, it does not double-
 Write operations are assumed to come **only from the local machine (the same PC)**. Browsing when exposed on LAN is read-centric.
 :::
 
+## Running as a server (headless)
+
+You can also run just the API server, without opening a window. This is meant for a Linux machine without a monitor (a NAS, an Orange Pi, and so on) that holds the library and is used from phones / TVs / AI agents.
+
+```bash
+crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
+```
+
+- **`--headless`**: does not initialize the GUI (GTK). On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, it runs headless automatically even without the flag. With a display it currently runs the same headless way (a `--server` that stays in the tray is planned).
+- **`--port N`** / **`--lan`** / **`--no-lan`**: override the listen port and LAN exposure from the settings (the saved settings are used when omitted).
+- **`--data-dir PATH`**: puts the library database, cache, and logs under `PATH`. When omitted it uses the same location as the desktop app, so you can use the same library as is.
+- It starts even when the API server is turned OFF in the settings.
+- A second instance cannot start on the same data folder (prevented by `server.lock`).
+
+On startup it prints this line to standard output:
+
+```text
+crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
+```
+
+When LAN exposure is enabled, a line saying so follows. The port actually in use is also written to `server-port` in the data folder (removed when you stop it with Ctrl+C / SIGTERM; it stays if the process is killed, but `crateforge pair` then falls back to the port in the settings when it cannot connect). Stop it with **Ctrl+C** or **SIGTERM**.
+
+On Windows, when started from Command Prompt / PowerShell, the server shares the console with the shell, so it ignores Ctrl+C to avoid being stopped by a Ctrl+C meant for the shell. Stop it with **Ctrl+Break**, by closing that console, or with `taskkill`.
+
+Headless mode differs from the desktop app as follows:
+
+- Remote playback (`/api/remote/*`) returns `503` because there is no playback engine.
+- Analysis runs only when you queue it with `POST /api/tracks/analyze` (it never runs automatically).
+- In `GET /api/health`, `mode` is `server` and `capabilities.remotePlayback` is `false`.
+
+### Pairing without a screen
+
+There is no screen to show an approval dialog, so you approve from a terminal (over SSH, for example).
+
+1. A phone / TV app tries to connect to the server (`POST /api/pair/start`). The code is shown on the device.
+2. The server prints a line to standard output saying a request came in:
+
+   ```text
+   pairing requested: code=K7QM4D device="Pixel 9" — approve with: crateforge pair approve K7QM4D
+   ```
+
+3. In a terminal on this PC (the server machine), approve the code:
+
+   ```bash
+   crateforge pair list                    # pending requests (code, age in seconds, device name, OS)
+   crateforge pair approve K7QM4D          # approve (the default role is remote)
+   crateforge pair approve K7QM4D --role sync
+   ```
+
+`crateforge pair` works on a running instance: a headless server or the desktop app with its screen. You can choose the port with `--port`. Without it, `pair` tries the port in the `server-port` file written by a headless server, and if that does not connect (or there is no file), the port in the settings. The desktop app does not write `server-port`, so if its port moved because the configured one was in use, pass `--port`. If you started the server with a different data folder, pass the same `--data-dir` to `pair`.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Other errors (the admin secret cannot be read, the server rejected the request, and so on) |
+| 2 | Code not found (including expired or already approved) |
+| 3 | Cannot connect to a running server |
+| 64 | Usage error (see `crateforge --help`) |
+
+On Windows, `crateforge.exe` is built as a windowed app, so when you type it directly in Command Prompt / PowerShell the next prompt appears without waiting for it to finish (the output still goes to the same window). When you need the exit code, wait for it: `start /wait crateforge pair approve K7QM4D` in Command Prompt, `Start-Process -Wait -NoNewWindow crateforge -ArgumentList 'pair','approve','K7QM4D'` in PowerShell, or call it from a `.cmd` batch file.
+
+### Admin API
+
+`crateforge pair` is a thin wrapper over the admin API, which you can also call directly with curl and the like.
+
+- `GET /api/admin/pair/pending` — pending requests (`code` / `ageSecs` / `deviceName` / `platform`)
+- `POST /api/admin/pair/approve` — approve with `{ "code": "...", "role": "remote" | "sync" }` (`role` defaults to `remote`). It returns `{ "approved": true }`, or `404` when the code is not found.
+
+They are accepted only when **both** of these hold:
+
+- The connection comes from this PC itself (`Host` / `Origin` also point to this PC). From the LAN you get `403`.
+- The `X-Crateforge-Admin` header contains the contents of `admin-token` in the data folder. Missing or wrong gives `401`.
+
+`admin-token` is created automatically the first time the API server starts (readable only by you on macOS / Linux).
+
+```bash
+DATA=~/.local/share/com.tainakanchu.crateforge   # or the folder you passed to --data-dir
+curl -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
+  http://127.0.0.1:8787/api/admin/pair/pending
+
+curl -X POST -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"code":"K7QM4D","role":"remote"}' \
+  http://127.0.0.1:8787/api/admin/pair/approve
+```
+
+Coming from this PC is not enough on its own, and the secret is required as well, because tunnels that forward outside connections to localhost, such as `tailscale serve` or cloudflared, make outside requests look like connections from this PC itself. Only someone who can read files as a user on this PC can read the secret file.
+
+### Keeping it running with systemd
+
+`~/.config/systemd/user/crateforge.service`:
+
+```ini
+[Unit]
+Description=Crateforge API server
+After=network-online.target
+
+[Service]
+ExecStart=/path/to/crateforge --server --lan
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now crateforge
+journalctl --user -u crateforge -f     # pairing request lines show up here too
+loginctl enable-linger $USER           # keep it running after logout and across reboots
+```
+
+### Using it from outside
+
+:::caution
+Do not use anything that forwards outside connections to localhost, such as `tailscale serve` or cloudflared. A forwarded connection is treated as coming from this PC itself (loopback), so even write APIs are reachable without a token.
+To use it from outside, listen with `--lan` (LAN exposure) and connect **directly to the LAN-exposed port**, for example by the tailnet IP. That path requires a token.
+:::
+
+### Limitations
+
+- The current binary links against the GTK / WebKitGTK shared libraries. It can start without a display, but the libraries themselves must be installed. A lightweight build that does not need GTK (for aarch64 servers such as the Orange Pi) is planned.
+- Remote playback is not available (see above).
+- A `--server` that stays in the tray on machines with a display, and an autostart setting, are planned.
+
 ## AI integration (read/write API)
 
 It exposes a REST API for reading and writing the library, analysis data, and playlists. The main endpoints:
 
 ### Read
 
-- `GET /api/health` — server identity + current track count
+- `GET /api/health` — server identity + current track count. It also returns `mode` (`desktop` / `server`), `pid`, and `capabilities` (`remotePlayback` / `analysis` / `transcode`)
+- `GET /api/events` — Server-Sent Events. Streams events such as `library-changed`, `analysis-progress`, `now-playing-changed`, and `rip-progress` with the same names and payloads sent to the desktop window (authentication is the same as other GETs; `pairing-requested` is sent only to connections from this PC itself)
 - `GET /api/tracks` (`?q` search, `?album` partial match, `?genre` exact match on a genre tag, offset/limit). Add `?albumExact=true` to match `album` exactly
 - `GET /api/tracks/{trackId}` / `POST /api/tracks/by-ids` (IDs → tracks; read-only, so it also works from the LAN with a token)
 - `GET /api/tracks/{trackId}/stream` — audio streaming (`?native=true` serves device-playable formats as-is / `?original=true` original bytes / `?fmt=aac&br=192` AAC transcode)
@@ -148,6 +276,16 @@ When many writes arrive back to back, UI refreshes are coalesced to about once e
 **Deferring the UI refresh**: add `?notify=false` to a write request to skip notifying the UI for that request; the app only remembers that something changed.
 Send `POST /api/library/notify` at the end to apply everything remembered in a single refresh
 (response `{ notified, artworkChanged }`; does nothing if nothing was remembered). Useful when a script pushes a large number of writes.
+
+### Activity history and undo
+
+Changes made from the desktop and the API are kept in the activity history (an API request is one entry, with source `api`).
+
+- `GET /api/activity` (`?limit=50` (max 200), `?beforeId=`) — list, newest first: `{ items }`. Each item has `id` / `createdAt` / `source` (`desktop` / `api` / `sync` (writeback, sending to and evicting from the mothership)) / `kind` / `summary` / `itemCount` / `undoState` (`available` / `unavailable` / `undone`) / `undoReason`, and so on. Readable from the LAN with a token.
+- `GET /api/activity/{id}` — the same plus `changes: [{ target, field, before, after }]`. `404` if not found. Readable from the LAN.
+- `POST /api/activity/{id}/undo` (optional body `{ "partial": true }`) — applies the inverse change to the current state. Success: `200 { status: "undone", activity, reverted, skipped }`.
+  If the target has changed since, nothing is written and it returns `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }` (with `partial: true` only the matching items are reverted).
+  Already-undone or non-undoable entries are also `409`; `404` if not found. **Loopback only** (`403` from the LAN).
 
 ### AI curation (dj-curator)
 

@@ -800,7 +800,7 @@ fn mark_missing_after_file_removal(db: &Database, persistent_id: &str, file_remo
         return;
     }
     if let Err(error) = db.mark_track_file_missing(persistent_id) {
-        eprintln!("failed to mark evicted file as missing for {persistent_id}: {error}");
+        crate::elog!("failed to mark evicted file as missing for {persistent_id}: {error}");
     }
 }
 

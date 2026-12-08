@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import * as libraryApi from "../api/library";
 import { useStore } from "../store/useStore";
 import { AUDIO_EXTENSIONS } from "../lib/audioExtensions";
+import { relocateFallbackToast } from "../lib/activity";
 import { Icon, Stars } from "./Icon";
 import { menuAcceleratorOf, resolveMenuAccelerator } from "../lib/contextMenuKeys";
 import type { Playlist, Track } from "../types";
@@ -106,8 +107,9 @@ async function pickAndRelocate(track: Track): Promise<void> {
       filters: [{ name: "Audio files", extensions: [...AUDIO_EXTENSIONS] }],
     });
     if (typeof picked !== "string") return;
-    const t = await libraryApi.relocateTrackFile(track.trackId, picked);
-    pushToast("success", `「${t.name || "(unknown)"}」のファイルの場所を更新しました`);
+    // 成功は操作履歴の記録のトーストで知らせる (#126)。同じパスを指定し直した (記録なし) ときはここで知らせる。
+    const fallback = relocateFallbackToast(await libraryApi.relocateTrackFile(track.trackId, picked));
+    if (fallback) pushToast("success", fallback);
   } catch (err) {
     pushToast("error", `ファイルの場所を更新できませんでした: ${err}`);
   }

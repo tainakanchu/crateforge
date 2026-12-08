@@ -10,6 +10,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// 標準エラーへ 1 行書く (`eprintln!` と同じ書式)。書けなくても無視する。
+/// `eprintln!` は標準エラーが閉じている (サービスとして動かしていて読み手がいない・
+/// journald が再起動した) と EPIPE で panic し、解析ワーカーなどのスレッドが止まってしまうため、
+/// サーバーとして動く経路ではこちらを使う。
+#[macro_export]
+macro_rules! elog {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr(), $($arg)*);
+    }};
+}
+
 /// ログファイルのパス。`install` で一度だけ設定される。
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
@@ -56,6 +68,22 @@ pub fn write_line(level: &str, msg: &str) {
 
 /// 指定パスへ 1 行追記する (タイムスタンプ付き)。テスト可能なように分離。
 fn append_line(path: &Path, level: &str, msg: &str) {
+    append_line_capped(path, level, msg, MAX_LOG_BYTES);
+}
+
+/// `<path>.1` (1 世代前のログ)。
+fn rotated_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".1");
+    PathBuf::from(s)
+}
+
+/// [`append_line`] の本体。動いているあいだも `max_bytes` を超えたら `<path>.1` へ回してから書く
+/// (サーバーとして長く動かしてもログでディスクを埋めないように。起動時の切り詰めだけでは足りない)。
+fn append_line_capped(path: &Path, level: &str, msg: &str, max_bytes: u64) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > max_bytes) {
+        let _ = std::fs::rename(path, rotated_path(path));
+    }
     let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z");
     let line = format!("[{ts}] [{level}] {msg}\n");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
@@ -126,5 +154,21 @@ mod tests {
             "got: {content}"
         );
         assert_eq!(content.lines().count(), 2, "got: {content}");
+    }
+
+    /// 動いているあいだも上限を超えたら `.1` へ回す (ログが際限なく大きくならない)。
+    #[test]
+    fn append_line_rotates_when_too_large() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.log");
+        let big = "x".repeat(300);
+        for _ in 0..10 {
+            append_line_capped(&path, "info", &big, 1000);
+        }
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(len <= 1000 + 400, "log kept growing: {len}");
+        assert!(rotated_path(&path).exists());
+        // 回すのは 1 世代だけ (.1 も上限程度)。
+        assert!(std::fs::metadata(rotated_path(&path)).unwrap().len() <= 1000 + 400);
     }
 }

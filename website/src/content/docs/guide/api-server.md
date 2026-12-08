@@ -33,13 +33,141 @@ Crateforge は **ローカル HTTP API サーバー** を内蔵しています�
 書き込み系の操作は **ローカル（同一 PC）からのみ** を前提としています。LAN 公開時のブラウズは読み取り中心です。
 :::
 
+## サーバーとして常駐する（ヘッドレス起動）
+
+ウィンドウを開かずに、API サーバーだけを常駐させることもできます。モニターの無い Linux 機（NAS や Orange Pi など）にライブラリを置いて、スマホ / TV / AI エージェントから使う用途向けです。
+
+```bash
+crateforge --server [--headless] [--port N] [--lan | --no-lan] [--data-dir PATH]
+```
+
+- **`--headless`**: GUI（GTK）を初期化しません。Linux で `DISPLAY` / `WAYLAND_DISPLAY` が無いときは、付けなくても自動でヘッドレスになります。表示のある環境でも今は同じヘッドレス実行です（トレイに常駐する表示付きの `--server` は今後の予定です）。
+- **`--port N`** / **`--lan`** / **`--no-lan`**: 待受ポートと LAN 公開を、設定の値の代わりに指定します（指定しなければ設定の値）。
+- **`--data-dir PATH`**: ライブラリのデータベース・キャッシュ・ログの置き場所を `PATH` にします。指定しなければデスクトップ版と同じ場所を使うので、同じライブラリをそのまま使えます。
+- 設定の「API サーバーを有効にする」が OFF でも起動します。
+- 同じデータフォルダで 2 つ目は起動できません（`server.lock` で防ぎます）。
+
+起動すると、標準出力に次の行が出ます。
+
+```text
+crateforge server listening on http://127.0.0.1:8787 (mode=server, data=/home/you/.local/share/com.tainakanchu.crateforge)
+```
+
+LAN 公開が有効なときは、続けてその旨の行も出ます。実際に使っているポートは、データフォルダの `server-port` にも書かれます（Ctrl+C / SIGTERM で止めると消えます。強制終了したときは残りますが、`crateforge pair` はそのポートに繋がらなければ設定のポートを使います）。止めるときは **Ctrl+C** か **SIGTERM** です。
+
+Windows でコマンドプロンプト / PowerShell から起動したときは、シェルと同じコンソールを使うため、シェルで押した Ctrl+C でサーバーが止まらないよう Ctrl+C を無視します。止めるときは **Ctrl+Break** を押すか、そのコンソールを閉じるか、`taskkill` を使ってください。
+
+ヘッドレス起動では、次の点がデスクトップ版と違います。
+
+- リモート再生（`/api/remote/*`）は再生エンジンが無いため `503` を返します。
+- 解析は、`POST /api/tracks/analyze` で投入したときだけ動きます（自動では走りません）。
+- `GET /api/health` の `mode` は `server`、`capabilities` の `remotePlayback` は `false` になります。
+
+### 画面なしでペアリングする
+
+承認のダイアログを出す画面が無いので、端末（SSH など）から承認します。
+
+1. スマホ / TV のアプリから、サーバーへ接続しようとします（`POST /api/pair/start`）。端末にコードが表示されます。
+2. サーバーの標準出力に、要求が来たことを知らせる行が出ます。
+
+   ```text
+   pairing requested: code=K7QM4D device="Pixel 9" — approve with: crateforge pair approve K7QM4D
+   ```
+
+3. この PC（サーバー機）の端末で、コードを承認します。
+
+   ```bash
+   crateforge pair list                    # 承認待ちの一覧（コード・経過秒・端末名・OS）
+   crateforge pair approve K7QM4D          # 承認する（ロールの既定は remote）
+   crateforge pair approve K7QM4D --role sync
+   ```
+
+`crateforge pair` は、起動中のインスタンスに対して働きます。ヘッドレスのサーバーでも、画面のあるデスクトップ版でも使えます。接続先のポートは `--port` で指定できます。指定しなければ、ヘッドレスのサーバーが書いた `server-port` のポートを試し、繋がらなければ（ファイルが無いときも）設定のポートに繋ぎます。デスクトップ版は `server-port` を書かないので、設定のポートが使用中で別のポートにずれたときは `--port` を付けてください。データフォルダを変えて起動したときは、`pair` にも同じ `--data-dir` を付けてください。
+
+終了コードは次のとおりです。
+
+| コード | 意味 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | そのほかのエラー（管理用シークレットが読めない、サーバーが拒否したなど） |
+| 2 | コードが見つからない（期限切れ・承認済みを含む） |
+| 3 | 起動中のサーバーに繋がらない |
+| 64 | 使い方の誤り（`crateforge --help` で確認） |
+
+Windows の `crateforge.exe` は画面のあるアプリとして作られているため、コマンドプロンプト / PowerShell で直接打つと終了を待たずに次のプロンプトが出ます（出力は同じウィンドウに出ます）。終了コードを使うときは、コマンドプロンプトなら `start /wait crateforge pair approve K7QM4D`、PowerShell なら `Start-Process -Wait -NoNewWindow crateforge -ArgumentList 'pair','approve','K7QM4D'` のように終了を待つか、`.cmd` のバッチファイルから呼んでください。
+
+### 管理 API
+
+`crateforge pair` の中身は管理 API です。curl などから直接使うこともできます。
+
+- `GET /api/admin/pair/pending` — 承認待ちの要求の一覧（`code` / `ageSecs` / `deviceName` / `platform`）
+- `POST /api/admin/pair/approve` — `{ "code": "...", "role": "remote" | "sync" }` で承認します（`role` の既定は `remote`）。承認できると `{ "approved": true }`、コードが見つからないときは `404` です。
+
+次の **両方** を満たすときだけ受け付けます。
+
+- この PC 自身からの接続であること（`Host` / `Origin` もこの PC を指していること）。LAN からは `403` です。
+- ヘッダ `X-Crateforge-Admin` に、データフォルダの `admin-token` の中身が入っていること。無い・違うときは `401` です。
+
+`admin-token` は API サーバーの初回起動時に自動で作られます（macOS / Linux では本人だけが読める権限）。
+
+```bash
+DATA=~/.local/share/com.tainakanchu.crateforge   # --data-dir を使ったときはそのフォルダ
+curl -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
+  http://127.0.0.1:8787/api/admin/pair/pending
+
+curl -X POST -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"code":"K7QM4D","role":"remote"}' \
+  http://127.0.0.1:8787/api/admin/pair/approve
+```
+
+接続元がこの PC というだけでは足りず、シークレットも求めるのは、`tailscale serve` や cloudflared のように外からの接続を localhost へ転送するトンネルでは、外部からのリクエストもこの PC 自身からの接続に見えるためです。シークレットのファイルは、この PC のユーザーとして読める人だけが読めます。
+
+### systemd で常駐させる
+
+`~/.config/systemd/user/crateforge.service`:
+
+```ini
+[Unit]
+Description=Crateforge API server
+After=network-online.target
+
+[Service]
+ExecStart=/path/to/crateforge --server --lan
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now crateforge
+journalctl --user -u crateforge -f     # ペアリング要求の行もここに出ます
+loginctl enable-linger $USER           # ログアウト後・再起動後も動かし続ける
+```
+
+### 外から使うときの注意
+
+:::caution
+`tailscale serve` や cloudflared のように、外からの接続を localhost へ転送する方法は使わないでください。転送された接続はこの PC 自身からの接続（ループバック）として扱われ、トークン無しで書き込み系の API まで通ってしまいます。
+外から使うときは、`--lan`（LAN 公開）で待ち受けて、tailnet の IP などで **LAN 公開のポートへ直接** 接続してください。この経路はトークンが必須です。
+:::
+
+### 制限
+
+- 今のバイナリは GTK / WebKitGTK の共有ライブラリにリンクしています。ディスプレイが無くても起動できますが、ライブラリ自体はインストールされている必要があります。GTK を必要としない軽量ビルド（Orange Pi などの aarch64 サーバー向け）は今後用意する予定です。
+- リモート再生は使えません（上記）。
+- 表示のある環境でトレイに常駐する `--server`、自動起動の設定は今後の予定です。
+
 ## AI 連携（読み書き API）
 
 ライブラリ・解析データ・プレイリストを読み書きできる REST API を公開します。主なエンドポイント:
 
 ### 読み取り
 
-- `GET /api/health` — サーバーの素性 + 現在の曲数
+- `GET /api/health` — サーバーの素性 + 現在の曲数。`mode`（`desktop` / `server`）・`pid`・`capabilities`（`remotePlayback` / `analysis` / `transcode`）も返します
+- `GET /api/events` — Server-Sent Events。`library-changed`・`analysis-progress`・`now-playing-changed`・`rip-progress` などのイベントを、デスクトップの画面へ送るのと同じ名前・内容で流します（認証はほかの GET と同じ。`pairing-requested` はこの PC 自身からの接続にだけ流します）
 - `GET /api/tracks`（`?q` 検索、`?album` 部分一致、`?genre` ジャンルタグの完全一致、offset/limit）。`?albumExact=true` を付けると `album` を完全一致で絞ります
 - `GET /api/tracks/{trackId}` / `POST /api/tracks/by-ids`（ID 列 → 曲。読み取り専用なので LAN からもトークン付きで使えます）
 - `GET /api/tracks/{trackId}/stream` — 音源の配信（`?native=true` 端末で再生できる形式は無変換 / `?original=true` 原本 / `?fmt=aac&br=192` AAC 変換）
@@ -150,6 +278,16 @@ API 経由の変更は `library-changed` イベントで起動中アプリの UI
 **UI への反映を後回しにする**: 書き込み系のリクエストに `?notify=false` を付けると、そのリクエストでは UI に知らせず、
 変更があったことだけを覚えておきます。最後に `POST /api/library/notify` を送ると、覚えておいた分をまとめて 1 回反映します
 （応答 `{ notified, artworkChanged }`。覚えた分が無ければ何もしません）。大量の書き込みをスクリプトで流すときに使います。
+
+### 操作履歴と元に戻す
+
+デスクトップと API の変更は操作履歴に残ります（API は 1 リクエスト = 1 件、出所は `api`）。
+
+- `GET /api/activity`（`?limit=50`（最大 200）、`?beforeId=`） — 新しい順の一覧 `{ items }`。各要素は `id` / `createdAt` / `source`（`desktop` / `api` / `sync`（母艦への書き戻し・送信・退避））/ `kind` / `summary` / `itemCount` / `undoState`（`available` / `unavailable` / `undone`）/ `undoReason` など。LAN からもトークン付きで読めます。
+- `GET /api/activity/{id}` — 上記に `changes: [{ target, field, before, after }]` を加えた詳細。無ければ `404`。LAN からも読めます。
+- `POST /api/activity/{id}/undo`（ボディ任意 `{ "partial": true }`） — 現在の状態に逆の変更を適用します。成功は `200 { status: "undone", activity, reverted, skipped }`。
+  対象がその後に変わっていたら何もせず `409 { error, conflicts: [{ target, field, expected, current, reason }], revertable }`（`partial: true` なら一致する項目だけ戻す）。
+  取り消し済み・戻せない記録も `409`、無ければ `404`。**ループバック専用**（LAN からは `403`）。
 
 ### AI 選曲（dj-curator）
 

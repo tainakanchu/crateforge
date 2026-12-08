@@ -83,23 +83,34 @@ pub fn edit_genre_tags(
             }
         };
         outcome.updated += 1;
-        let location = db
-            .get_track_by_track_id(id)
-            .ok()
-            .flatten()
-            .and_then(|track| track.location_path);
-        let w = organizer::TagWrite {
-            // タグが無くなったらファイルの genre も空文字で上書きする (None だと「触らない」になる)。
-            genre: Some(genre.as_deref().unwrap_or("")),
-            ..Default::default()
-        };
-        if organizer::write_tags_to_location(location.as_deref(), &w) {
+        if write_genre_tag(db, id, genre.as_deref()) {
             outcome.file_write_failed += 1;
-        } else if let Some(loc) = location.as_deref() {
-            let _ = db.record_file_size_after_write(id, loc);
         }
     }
     Ok(outcome)
+}
+
+/// 曲のファイルのタグのうち **genre だけ** を `genre` で書き換える (ほかのタグ項目は触らない。整理もしない)。
+/// 書けたらファイルサイズを DB に揃える (#291)。書き込みを試みて失敗したら true
+/// (ファイルが無い曲は試みないので false)。操作履歴の Undo でジャンルだけを戻すときにも使う (#126)。
+pub(crate) fn write_genre_tag(db: &Database, track_id: i64, genre: Option<&str>) -> bool {
+    let location = db
+        .get_track_by_track_id(track_id)
+        .ok()
+        .flatten()
+        .and_then(|track| track.location_path);
+    let w = organizer::TagWrite {
+        // タグが無くなったらファイルの genre も空文字で上書きする (None だと「触らない」になる)。
+        genre: Some(genre.unwrap_or("")),
+        ..Default::default()
+    };
+    if organizer::write_tags_to_location(location.as_deref(), &w) {
+        return true;
+    }
+    if let Some(loc) = location.as_deref() {
+        let _ = db.record_file_size_after_write(track_id, loc);
+    }
+    false
 }
 
 #[cfg(test)]

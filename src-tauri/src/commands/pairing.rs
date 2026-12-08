@@ -3,7 +3,7 @@
 //! デスクトップ側ユーザーが TV/モバイル端末のペアリングコードを承認するための操作。
 //! [`crate::pairing::PairingRegistry`] は managed state として Tauri から取得する。
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::commands::library::open_db;
 use crate::devices::{DeviceInfo, DeviceRole, ValidTokens};
@@ -27,30 +27,18 @@ pub fn approve_pairing(
     code: String,
     role: Option<DeviceRole>,
 ) -> Result<bool, String> {
-    let role = role.unwrap_or_default();
-    // 1. 該当する保留中ペアリングの申告メタ (端末名/プラットフォーム) を取得する。
-    //    見つからなければ承認対象が無いので、トークンは一切発行せず false を返す。
-    let (device_name, platform) = match pairings.peek_pending(&code) {
-        Some(meta) => meta,
-        None => return Ok(false),
-    };
-
-    // 2. この端末専用の新トークンをあらかじめ生成する (永続化はまだしない)。
-    let new_token = crate::devices::gen_token();
-
-    // 3. ペアリングを承認する (poll で端末がこのトークンを受領する)。
-    //    false の場合は期限切れ/二重承認なので、永続化・集合追加はしない。
-    let approved = pairings.approve_by_code(&code, new_token.clone());
-
-    // 4. 承認が成功したときだけ DB へ永続化し、稼働中サーバーの有効集合へ加える。
-    //    これにより approve_by_code が false のとき「幽霊トークン」が残らない。
-    if approved {
-        let db = open_db(&app)?;
-        crate::devices::add_device_with_token(&db, device_name, platform, new_token.clone(), role)?;
-        valid_tokens.insert_with_role(new_token, role);
-    }
-
-    Ok(approved)
+    // 本体は AppHandle に依存しない `pairing::approve` (ヘッドレスの管理 API と共通、#88)。
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to get app data dir: {}", e))?;
+    crate::pairing::approve(
+        &app_data_dir,
+        &pairings,
+        &valid_tokens,
+        &code,
+        role.unwrap_or_default(),
+    )
 }
 
 /// 未承認・有効期限内のペアリングセッション一覧を返す。

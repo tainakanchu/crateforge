@@ -13,6 +13,7 @@
 //! - [`router`]     : ルート定義。
 //! - [`start`] / [`ServerControl`] : bind + serve の spawn とグレースフル停止。
 
+pub(crate) mod admin;
 pub mod error;
 pub(crate) mod events;
 pub(crate) mod handlers;
@@ -143,6 +144,19 @@ impl ApiState {
             .map_err(|e| {
                 ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
             })
+    }
+
+    /// API 経由の変更を操作履歴に記録し (出所 = api)、WebView へ `activity-recorded` を送る (#126)。
+    /// 記録の失敗は書き込みの失敗にしない。
+    pub(crate) fn record_activity(
+        &self,
+        db: &crate::db::Database,
+        journal: crate::library::activity::Journal,
+    ) {
+        if let Some(recorded) = journal.commit(db) {
+            // WebView (あれば) と `GET /api/events` の購読者へ。
+            self.ctx.events.emit("activity-recorded", recorded);
+        }
     }
 
     /// 書き込み後に WebView へ「ライブラリが変わった」と通知する。
@@ -285,6 +299,10 @@ fn is_loopback_only_path(path: &str) -> bool {
         // 取り込みはこの PC のパスを読んでライブラリへ足すので LAN からは受け付けない。
         || path == "/api/import"
         || path == "/api/import/plan"
+        // 管理 API (ペアリングの承認など)。LAN からはどのトークンでも受け付けない。ループバックでも
+        // `admin::admin_guard` が管理用シークレットを必ず確かめる (トンネル経由の対策、#278)。
+        || path == "/api/admin"
+        || path.starts_with("/api/admin/")
 }
 
 /// `host[:port]` (Host ヘッダ / URI の authority) がこの PC 自身を指す名前か
@@ -454,6 +472,30 @@ fn is_sync_write(method: &axum::http::Method, path: &str) -> bool {
 
 // ────────────────────── ペアリングエンドポイント ──────────────────────────
 
+/// `POST /api/pair/start` の本文の上限 (バイト)。端末名とプラットフォームだけなので小さくてよい。
+/// トークン無しで叩けるので、大きな本文でメモリやログを膨らませられないようにする。
+pub(crate) const PAIR_START_BODY_LIMIT: usize = 4 * 1024;
+/// 端末名・プラットフォームの最大文字数 (超えた分は切る)。ログ・標準出力・通知・承認画面に出る。
+pub(crate) const PAIR_LABEL_MAX_CHARS: usize = 64;
+/// 承認待ちのセッションがこれ以上あれば、新しいペアリング要求を 429 で断る
+/// (トークン無しで叩けるので、要求の連打でログや通知を埋められないようにする)。
+pub(crate) const PAIR_PENDING_LIMIT: usize = 20;
+
+/// クライアントが申告した端末名・プラットフォームを整える: 制御文字を落とし、前後の空白を除き、
+/// [`PAIR_LABEL_MAX_CHARS`] 文字で切る。空になれば `None`。
+pub(crate) fn sanitize_pair_label(s: Option<String>) -> Option<String> {
+    let cleaned: String = s?
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(PAIR_LABEL_MAX_CHARS)
+        .collect();
+    let cleaned = cleaned.trim_end().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// POST /api/pair/start のリクエストボディ (全フィールド任意・後方互換)。
 /// 本文なし・不正 JSON でも `Default` で全 None にフォールバックする。
 #[derive(serde::Deserialize, Default)]
@@ -470,18 +512,28 @@ struct PairStartBody {
 /// (`Json` 抽出子は必須化されてしまうため使わない)。
 /// レスポンス: `{ "session": String, "code": String }`
 /// 併せて `pairing-requested` イベントを発火し、デスクトップに承認ポップアップを促す。
+/// 本文は [`PAIR_START_BODY_LIMIT`] まで (超えると 413)、端末名・プラットフォームは
+/// [`sanitize_pair_label`] で整え、承認待ちが [`PAIR_PENDING_LIMIT`] 件以上なら 429。
 pub(crate) async fn pair_start(
     axum::extract::State(state): axum::extract::State<ApiState>,
     body: String,
-) -> impl axum::response::IntoResponse {
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if state.pairings.pending_count() >= PAIR_PENDING_LIMIT {
+        return (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({ "error": "too many pending pairing requests" })),
+        )
+            .into_response();
+    }
     // 非空のときだけ JSON 解釈する。空 / 失敗時は全 None。
     let parsed: PairStartBody = if body.trim().is_empty() {
         PairStartBody::default()
     } else {
         serde_json::from_str(&body).unwrap_or_default()
     };
-    let device_name = parsed.device_name;
-    let platform = parsed.platform;
+    let device_name = sanitize_pair_label(parsed.device_name);
+    let platform = sanitize_pair_label(parsed.platform);
 
     let (session, code) = state
         .pairings
@@ -496,7 +548,7 @@ pub(crate) async fn pair_start(
         0,
     );
 
-    axum::Json(serde_json::json!({ "session": session, "code": code }))
+    axum::Json(serde_json::json!({ "session": session, "code": code })).into_response()
 }
 
 /// GET /api/pair/poll?session=<id> — ペアリング結果をポーリングする。
@@ -849,6 +901,11 @@ pub fn router(state: ApiState) -> Router {
                 .delete(handlers::delete_track_artwork)
                 .layer(axum::extract::DefaultBodyLimit::max(ARTWORK_MAX_BYTES)),
         )
+        // 操作履歴 (#126)。一覧・詳細は GET なので LAN からも読める。Undo (POST) は
+        // LAN の書き込み許可リストに入れていないためループバック専用 (PATCH /api/tracks と同じ)。
+        .route("/api/activity", get(handlers::list_activity))
+        .route("/api/activity/{id}", get(handlers::get_activity))
+        .route("/api/activity/{id}/undo", post(handlers::undo_activity))
         .route("/api/stats", get(handlers::get_stats))
         .route("/api/genres", get(handlers::get_genres))
         .route("/api/tags", get(handlers::get_tags))
@@ -905,8 +962,28 @@ pub fn router(state: ApiState) -> Router {
             ),
         )
         // ペアリング (public: トークン不要)
-        .route("/api/pair/start", post(pair_start))
+        .route(
+            "/api/pair/start",
+            post(pair_start).layer(axum::extract::DefaultBodyLimit::max(PAIR_START_BODY_LIMIT)),
+        )
         .route("/api/pair/poll", get(pair_poll))
+        // 管理 API (#88)。ヘッドレス起動でペアリングを承認する `crateforge pair approve` が叩く。
+        // auth_guard でループバック専用 (LAN は 403) にしたうえで、このルートだけに掛ける
+        // admin_guard が「ループバック + Host/Origin + 管理用シークレット」をすべて確かめる。
+        .route(
+            "/api/admin/pair/approve",
+            post(admin::approve_pairing).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin::admin_guard,
+            )),
+        )
+        .route(
+            "/api/admin/pair/pending",
+            get(admin::pending_pairings).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin::admin_guard,
+            )),
+        )
         // リモートコントロール
         .route("/api/remote/queue", get(handlers::remote_get_queue))
         .route("/api/remote/state", get(handlers::remote_get_state))
@@ -966,6 +1043,27 @@ pub struct ServerControl {
     /// ネットワークから広告を取り下げる (停止に追従)。
     #[allow(dead_code)]
     mdns: Option<crate::mdns::MdnsAdvertiser>,
+    /// 実 bind ポートを書いたファイル (`<app_data_dir>/server-port`)。停止時に消す。
+    /// ヘッドレス (`RunMode::Server`) のときだけ書く (デスクトップは書かない。下の `start` を参照)。
+    port_file: Option<PathBuf>,
+}
+
+/// 起動中のサーバーの実 bind ポートを書くファイル名 (`<app_data_dir>/server-port`)。
+/// `crateforge pair` (CLI) が接続先を知るために読む。設定のポートが使用中でフォールバックしたときや、
+/// `--port` で設定を上書きして起動したときは、DB の設定値と実ポートが食い違うため。
+///
+/// ヘッドレスのサーバーだけが書く。デスクトップ版は終了時に `stop` を通らないことがあり
+/// (古い値が残る)、同じデータフォルダでヘッドレスと同時に動くとヘッドレスの値を上書きしてしまうため。
+/// プロセスが強制終了されて古い値が残ったときは、CLI が設定のポートへ繋ぎ直す (`cli::pair_ports`)。
+pub const SERVER_PORT_FILE: &str = "server-port";
+
+/// `server-port` を読む (無い・壊れていれば `None`)。
+pub fn read_server_port(app_data_dir: &std::path::Path) -> Option<u16> {
+    std::fs::read_to_string(app_data_dir.join(SERVER_PORT_FILE))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 impl ServerControl {
@@ -989,6 +1087,14 @@ impl ServerControl {
     /// 直後の `start()` が "address in use" で race しなくなる。
     /// 最大 3 秒待ち、終わらなければ abort して即座に解放する。
     pub fn stop(self) {
+        // 実ポートのファイルは、自分が書いた値のままのときだけ消す (後から起動した別の
+        // サーバーが書き換えていたら残す)。
+        if let Some(path) = &self.port_file {
+            let ours = self.addr.port().to_string();
+            if std::fs::read_to_string(path).is_ok_and(|s| s.trim() == ours) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
         // グレースフル停止を要求する。同じ合図で SSE (`/api/events`) のストリームも終わるので、
         // 購読中のクライアントがいてもグレースフル停止が応答ボディを待って詰まらない。
         self.shutdown.cancel();
@@ -1022,6 +1128,7 @@ pub fn start(
     services: ApiServices,
 ) -> Result<ServerControl, String> {
     let app_data_dir = ctx.app_data_dir.clone();
+    let writes_port_file = ctx.mode == crate::app_ctx::RunMode::Server;
     let tokens = services.tokens.clone();
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     // bind は同期的に確定させたいので block_on で待つ (tauri は内部で tokio を使う)。
@@ -1058,6 +1165,26 @@ pub fn start(
     } else {
         None
     };
+    // 管理用シークレット (`/api/admin/*` と `crateforge pair` 用) が無ければ作る (#88)。
+    // 失敗しても API サーバー自体は動かす (管理 API がすべて 401 になるだけ)。
+    if let Err(e) = admin::ensure_admin_token(&app_data_dir) {
+        crate::logging::write_line("warn", &format!("admin token create failed: {e}"));
+    }
+    // CLI が接続先を知るための実ポート (ヘッドレスのときだけ。SERVER_PORT_FILE を参照)。
+    // 書けなくても致命ではない (CLI は DB の設定を見る)。
+    let port_file = if writes_port_file {
+        let path = app_data_dir.join(SERVER_PORT_FILE);
+        match std::fs::write(&path, local.port().to_string()) {
+            Ok(()) => Some(path),
+            Err(e) => {
+                crate::logging::write_line("warn", &format!("server-port write failed: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // Media Ticket は呼び出し側が managed state と共有するものを渡す
     // (未登録の構成では空のレジストリ = 全拒否)。
     let state = ApiState::new(ctx, services);
@@ -1102,6 +1229,7 @@ pub fn start(
         shutdown,
         handle,
         mdns,
+        port_file,
     })
 }
 
@@ -1209,6 +1337,9 @@ async fn bind_reuse(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener
     Err(last_err
         .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, "address in use")))
 }
+
+#[cfg(test)]
+mod activity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5521,7 +5652,7 @@ mod tests {
     #[tokio::test]
     async fn case_convert_replace_job_end_to_end() {
         if !ffmpeg_on_path() {
-            eprintln!("skip: ffmpeg not found");
+            crate::elog!("skip: ffmpeg not found");
             return;
         }
         let (dir, app) = setup();
@@ -5982,12 +6113,19 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        // 間引きの窓に入っても 500ms 後には届く。
-        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(ev.event, "library-changed");
+        // 間引きの窓に入っても 500ms 後には届く。操作履歴の記録 (`activity-recorded`, #126) が先に来る。
+        let mut seen = Vec::new();
+        let ev = loop {
+            let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if ev.event == "library-changed" {
+                break ev;
+            }
+            seen.push(ev.event);
+        };
+        assert_eq!(seen, vec!["activity-recorded".to_string()]);
         assert_eq!(
             ev.data,
             json!({ "playlistId": null, "artworkChanged": false })
@@ -6314,6 +6452,83 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("SSE connection was not closed after stop()");
         client.join().unwrap();
+    }
+
+    /// `server-port` はヘッドレス (`RunMode::Server`) のサーバーだけが書き、`stop` で消す。
+    /// デスクトップ版は書かない (終了時に stop を通らず古い値が残る・ヘッドレスの値を上書きするため)。
+    #[test]
+    fn server_port_file_is_written_only_in_server_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let port_file = dir.path().join(SERVER_PORT_FILE);
+
+        let ctrl = start(
+            crate::app_ctx::AppCtx::for_test(dir.path()),
+            0,
+            false,
+            ApiServices::default(),
+        )
+        .expect("start (server)");
+        assert_eq!(read_server_port(dir.path()), Some(ctrl.addr.port()));
+        ctrl.stop();
+        assert!(!port_file.exists(), "server-port should be removed on stop");
+
+        let ctx = crate::app_ctx::AppCtx::headless(
+            dir.path().to_path_buf(),
+            dir.path().join("local"),
+            dir.path().join("cache"),
+            None,
+            crate::app_ctx::RunMode::Desktop,
+        );
+        let ctrl = start(ctx, 0, false, ApiServices::default()).expect("start (desktop)");
+        assert!(!port_file.exists(), "desktop must not write server-port");
+        ctrl.stop();
+    }
+
+    /// `POST /api/pair/start` はトークン無しで叩けるので、本文の大きさ・端末名の長さ・承認待ちの
+    /// 数を抑える (ログ・標準出力・通知を埋められないように)。
+    #[tokio::test]
+    async fn pair_start_limits_body_labels_and_pending_count() {
+        let dir = seeded_dir();
+        let state = headless_state(dir.path(), false);
+        let pairings = state.pairings.clone();
+        let app = router(state);
+
+        // 大きすぎる本文は 413 (セッションを作らない)。
+        let huge = json!({ "deviceName": "x".repeat(PAIR_START_BODY_LIMIT * 2) });
+        let (status, _) = req(app.clone(), "POST", "/api/pair/start", Some(huge)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(pairings.pending_count(), 0);
+
+        // 制御文字は落とし、長い名前は切る。
+        let long = format!("Evil\n\u{1b}[31m{}", "y".repeat(500));
+        let body = json!({ "deviceName": long, "platform": "  ios  " });
+        let (status, _) = req(app.clone(), "POST", "/api/pair/start", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        let pending = pairings.pending_list();
+        let name = pending[0].device_name.clone().unwrap();
+        assert!(name.chars().all(|c| !c.is_control()), "{name:?}");
+        assert_eq!(name.chars().count(), PAIR_LABEL_MAX_CHARS);
+        assert!(name.starts_with("Evil[31m"), "{name:?}");
+        assert_eq!(pending[0].platform.as_deref(), Some("ios"));
+
+        // 承認待ちが上限に達したら 429。
+        for _ in 1..PAIR_PENDING_LIMIT {
+            let (status, _) = req(app.clone(), "POST", "/api/pair/start", None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, _) = req(app, "POST", "/api/pair/start", None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(pairings.pending_count(), PAIR_PENDING_LIMIT);
+    }
+
+    #[test]
+    fn pair_labels_are_sanitized() {
+        assert_eq!(sanitize_pair_label(None), None);
+        assert_eq!(sanitize_pair_label(Some(" \n\t ".into())), None);
+        assert_eq!(
+            sanitize_pair_label(Some("Pixel\r\n 9 ".into())).as_deref(),
+            Some("Pixel 9")
+        );
     }
 
     #[test]
