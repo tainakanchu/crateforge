@@ -31,6 +31,11 @@ export interface RatingApi {
   setTracksRating: (trackIds: number[], rating: number) => Promise<unknown>;
 }
 
+export interface GenreTagApi {
+  /** ids の全曲にジャンルタグを足す (DB とファイルのタグ)。 */
+  addGenreTag: (trackIds: number[], tag: string) => Promise<{ fileWriteFailed: number }>;
+}
+
 export interface PlaylistApi {
   addTracksToPlaylist: (playlistId: number, trackIds: number[]) => Promise<number>;
 }
@@ -124,6 +129,22 @@ export function addedToPlaylistMessage(result: { added: number; name: string }):
 export function genreFileWriteFailureMessage(result: { fileWriteFailed: number }): string | null {
   if (!(result.fileWriteFailed > 0)) return null;
   return `${result.fileWriteFailed} 曲のファイルにジャンルを書き込めませんでした (ライブラリは更新済みです)`;
+}
+
+/**
+ * ids の全曲にジャンルタグ tag を足す (右クリック「ジャンルタグを追加…」とコマンドパレットの共通手順)。
+ * ファイルへ書き込めなかった曲があれば、その警告文言を返す (無ければ null)。
+ * tag は前後の空白を除く。空なら何もしない。
+ */
+export async function addGenreTagToTracks(
+  api: GenreTagApi,
+  ids: readonly number[],
+  tag: string,
+): Promise<string | null> {
+  const t = tag.trim();
+  if (!t || ids.length === 0) return null;
+  const result = await api.addGenreTag([...ids], t);
+  return genreFileWriteFailureMessage(result);
 }
 
 // ---- 失敗の通知 ----

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { useStore } from "../store/useStore";
+import { useShallow } from "zustand/react/shallow";
 import * as libraryApi from "../api/library";
 import { Icon } from "./Icon";
 import { ArtworkImg } from "./Cover";
@@ -59,7 +60,16 @@ function unknownFolder(al: AlbumRow): string | null {
 }
 
 export function ArtistsView({ reloadKey }: ArtistsViewProps) {
-  const { playback, crate, addToCrate, sortField, sortOrder } = useStore();
+  const { crate, addToCrate, addTracksToCrate, sortField, sortOrder } = useStore(
+    useShallow((s) => ({
+      crate: s.crate,
+      addToCrate: s.addToCrate,
+      addTracksToCrate: s.addTracksToCrate,
+      sortField: s.sortField,
+      sortOrder: s.sortOrder,
+    })),
+  );
+  const currentTrackId = useStore((s) => s.playback.currentTrackId);
   const pushToast = useStore((s) => s.pushToast);
   const run = useTrackActionRunner();
   // 検索ボックス + フィルタタグ (D4)。トラック一覧と同じ組み立て (App.tsx の combinedQuery)。
@@ -253,9 +263,9 @@ export function ArtistsView({ reloadKey }: ArtistsViewProps) {
 
   const crateTracks = useCallback(
     (ts: Track[]) => {
-      for (const t of ts) addToCrate(t);
+      addTracksToCrate(ts);
     },
-    [addToCrate],
+    [addTracksToCrate],
   );
 
   const crateSet = useMemo(() => new Set(crate.map((t) => t.trackId)), [crate]);
@@ -324,7 +334,7 @@ export function ArtistsView({ reloadKey }: ArtistsViewProps) {
                     const kt = knownArtistTracks(a);
                     const allIn = kt ? kt.length > 0 && kt.every((t) => crateSet.has(t.trackId)) : false;
                     const isCurrent = kt
-                      ? kt.some((t) => playback.currentTrackId === t.trackId)
+                      ? kt.some((t) => currentTrackId === t.trackId)
                       : false;
                     const isOpen = expanded?.key === a.name;
                     return (
@@ -408,7 +418,7 @@ export function ArtistsView({ reloadKey }: ArtistsViewProps) {
                     onRetryAlbums={() => void ensureAlbums(expanded.key)}
                     onRetryTracks={(al) => void ensureTracks(al.albumKey)}
                     crateSet={crateSet}
-                    currentTrackId={playback.currentTrackId}
+                    currentTrackId={currentTrackId}
                     onToggleAlbum={toggleAlbum}
                     onPlayArtist={() => artistTracks(expanded.item).then((ts) => playTracks(ts))}
                     onQueueArtist={() => artistTracks(expanded.item).then(enqueueTracks)}
