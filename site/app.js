@@ -528,11 +528,14 @@ function initWheel() {
   dial.addEventListener(
     "wheel",
     (e) => {
+      // 縦ホイールはページのスクロールに任せる。回すのは横入力か Shift+ホイールだけ。
+      const d = e.shiftKey ? e.deltaX || e.deltaY : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0;
+      if (!d) return;
       e.preventDefault();
       const now = performance.now();
       if (now - lastWheel > 400) acc = 0;
       lastWheel = now;
-      acc += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      acc += d;
       if (Math.abs(acc) >= 60) {
         select(step(acc > 0 ? 1 : -1));
         acc = 0;
