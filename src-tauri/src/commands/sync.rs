@@ -267,10 +267,7 @@ pub fn sync_provision(
             error: None,
         };
     }
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|err| format!("Failed to get app data dir: {err}"))?;
+    let app_dir = crate::app_ctx::AppCtx::of(&app)?.app_data_dir.clone();
     let task_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = match Database::open(&app_dir) {

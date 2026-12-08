@@ -9,6 +9,8 @@ mod api;
 mod app_ctx;
 mod artwork;
 mod audio;
+#[cfg(feature = "desktop")]
+mod autostart;
 mod cast;
 #[cfg(feature = "desktop")]
 mod cd_ripper;
@@ -16,6 +18,8 @@ mod cli;
 mod commands;
 mod converter;
 mod db;
+#[cfg(feature = "desktop")]
+mod desktop_mode;
 mod devices;
 mod ffmpeg;
 #[cfg(feature = "desktop")]
@@ -73,24 +77,40 @@ fn not_found() -> tauri::http::Response<Vec<u8>> {
 }
 
 pub fn run() {
-    // `--server` (サーバー常駐) / `pair` (起動中のインスタンスへの管理操作) / `--help` などは
+    // ヘッドレスの `--server` / `pair` / `autostart` (管理操作) / `--help` などは
     // Tauri の Builder を作る前に振り分ける (#88)。ヘッドレスでは GTK を初期化しないので、
-    // ディスプレイの無いサーバー機でも起動できる。デスクトップ起動ならそのまま下へ進む。
-    if let Some(code) = cli::dispatch() {
-        std::process::exit(code);
+    // ディスプレイの無いサーバー機でも起動できる。Tauri を起動する (通常起動・トレイ常駐) なら下へ進む。
+    match cli::dispatch() {
+        cli::Dispatch::Exit(code) => std::process::exit(code),
+        #[cfg(feature = "desktop")]
+        cli::Dispatch::Desktop(launch) => run_desktop(launch),
+        // サーバー専用ビルドでは cli::dispatch が必ず終了コードを返す (引数なしの起動も使い方の誤り)。
+        #[cfg(not(feature = "desktop"))]
+        cli::Dispatch::Desktop(_) => std::process::exit(cli::EXIT_USAGE),
     }
-    // サーバー専用ビルドでは cli::dispatch が必ず終了コードを返す (引数なしの起動も使い方の誤り)。
-    #[cfg(feature = "desktop")]
-    run_desktop();
-    #[cfg(not(feature = "desktop"))]
-    std::process::exit(cli::EXIT_USAGE);
 }
 
-/// デスクトップアプリ (Tauri) を起動する。
+/// デスクトップアプリ (Tauri) を起動する。`launch.server` があればトレイ常駐モード (#88 P1b):
+/// ウィンドウを作らずトレイに常駐し、API サーバーを設定に関係なく起動する (`desktop_mode`)。
 #[cfg(feature = "desktop")]
-fn run_desktop() {
+fn run_desktop(launch: cli::DesktopLaunch) {
     // 前回のポータブル自己アップデートで残った旧 exe を掃除する。
     updater::cleanup_stale();
+
+    let launch_state = match desktop_mode::LaunchState::from_launch(launch) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("crateforge: {e}");
+            std::process::exit(1);
+        }
+    };
+    let tray = launch_state.is_tray();
+    // `--data-dir` で起動したときは、ウィンドウの位置・大きさもその下に保存する。
+    let window_state = match launch_state.window_state_file() {
+        Some(f) => tauri_plugin_window_state::Builder::default()
+            .with_filename(f.to_string_lossy().into_owned()),
+        None => tauri_plugin_window_state::Builder::default(),
+    };
 
     let audio_player = Mutex::new(audio::AudioPlayer::new());
     let smtc_state = Mutex::new(smtc::SmtcState::new());
@@ -102,12 +122,21 @@ fn run_desktop() {
     // Tauri コマンドで Arc を共有する。中身は setup で DB から初期化する。
     let valid_tokens = devices::ValidTokens::default();
 
-    tauri::Builder::default()
-        // 単一インスタンス化: 起動中にもう一度起動された (「このアプリで開く」で音声ファイルを
-        // 開いた) ときは、既存プロセスへ argv を転送して新しいプロセスは終了する。
-        // プラグインの規約どおり最初に登録する。
+    let builder = tauri::Builder::default()
+        // 単一インスタンス化: 起動中にもう一度起動された (exe をもう一度開いた・「このアプリで開く」で
+        // 音声ファイルを開いた・`--server` をもう一度起動した) ときは、既存プロセスへ argv を転送して
+        // 新しいプロセスは終了する。プラグインの規約どおり最初に登録する。
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            open_with::focus_main_window(app);
+            // server.lock が取れずに起動を止めているプロセスでは何もしない。
+            if app.try_state::<desktop_mode::SetupDone>().is_none() {
+                return;
+            }
+            match desktop_mode::classify_second_instance(&argv) {
+                // `--server` はもう動いている (このプロセスがサーバーかデスクトップ)。
+                desktop_mode::SecondInstance::Ignore => return,
+                // ウィンドウを開く (トレイ常駐で閉じていれば作り直す)。
+                desktop_mode::SecondInstance::OpenWindow => desktop_mode::show_main_window(app),
+            }
             let cwd = (!cwd.is_empty()).then(|| std::path::PathBuf::from(&cwd));
             let paths = open_with::paths_from_args(&argv, cwd.as_deref());
             open_with::receive(app, paths);
@@ -116,8 +145,9 @@ fn run_desktop() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        // ウィンドウのサイズ・位置・最大化状態を次回起動時に復元する。
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // ウィンドウのサイズ・位置・最大化状態を次回起動時に復元する。メインウィンドウは setup
+        // (またはトレイ / 2 回目の起動) で作るので、作ったときにこのプラグインが復元する。
+        .plugin(window_state.build())
         // 埋め込みジャケットを `artwork://localhost/<percent-encoded path>` で配信。
         // <img> から遅延ロードされ、WebView がレスポンスをキャッシュする。
         // `?s=<px>` を付けると段階 (64/128/256/512/1024) に丸めた縮小版を返し、
@@ -131,11 +161,9 @@ fn run_desktop() {
             let path_enc = raw.strip_prefix('/').unwrap_or(raw).to_string();
             let bucket = artwork::thumb::parse_size_query(request.uri().query());
             let cache_dir = bucket.and_then(|_| {
-                ctx.app_handle()
-                    .path()
-                    .app_cache_dir()
+                app_ctx::AppCtx::of(ctx.app_handle())
                     .ok()
-                    .map(|d| d.join(artwork::thumb::CACHE_DIR_NAME))
+                    .map(|c| c.app_cache_dir.join(artwork::thumb::CACHE_DIR_NAME))
             });
             // スレッドを 1 リクエストごとに立てず、tokio の blocking プールに載せる。
             // 重い処理 (抽出・縮小) の同時実行数は artwork::thumb 側のセマフォで絞る。
@@ -206,19 +234,73 @@ fn run_desktop() {
         .manage(usb_export::UsbExportRuntime::default())
         // 「このアプリで開く」: フロント準備前に届いたファイルの溜め置きと、一時再生曲のレジストリ。
         .manage(open_with::PendingOpen::default())
-        .manage(transient::TransientTracks::default())
-        .setup(|app| {
+        .manage(transient::TransientTracks::default());
+    // トレイ常駐: API サーバーは設定に関係なく起動し、ポート・LAN 公開は起動引数を優先する。
+    // ペアリング要求の OS 通知のプラグインもこのときだけ入れる (通常起動は従来の構成のまま)。
+    let builder = match &launch_state.server {
+        Some(args) => builder
+            .manage(commands::api::ServerOverride {
+                port: args.port,
+                lan: args.lan,
+            })
+            .plugin(tauri_plugin_notification::init()),
+        None => builder,
+    };
+    builder
+        .manage(launch_state)
+        // トレイ常駐でメインウィンドウを閉じたら、次に開くウィンドウのために受け取りの状態を戻す。
+        .on_window_event(|window, event| {
+            if window.label() == desktop_mode::MAIN_WINDOW
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                desktop_mode::on_main_window_destroyed(window.app_handle());
+            }
+        })
+        .setup(move |app| {
+            let mode = if tray {
+                app_ctx::RunMode::Server
+            } else {
+                app_ctx::RunMode::Desktop
+            };
+            // AppHandle に依存しない実行コンテキスト (#88)。ディレクトリを 1 回だけ解決し
+            // (`--data-dir` があればその下)、イベントは WebView と `GET /api/events` の購読者の
+            // 両方へ流す。API サーバー・解析ワーカ・CD 取り込み・Tauri コマンドの DB などはこれを使う。
+            // app_data_dir が解決できない環境では DB も開けずアプリとして動かないので、起動を止める。
+            let ctx = {
+                let launch = app.state::<desktop_mode::LaunchState>();
+                app_ctx::AppCtx::for_desktop(app.handle(), launch.data_dirs.as_ref(), mode)?
+            };
+
             // クラッシュ痕跡を残すためのファイルロガー + panic フックを最初に仕込む
             // (GUI 起動で stderr が残らない。panic=abort でも abort 前にフックが走る)。
-            if let Ok(dir) = app.path().app_data_dir() {
-                logging::install(&dir);
+            logging::install(&ctx.app_data_dir);
+
+            // 同じデータフォルダでヘッドレスのサーバー (`crateforge --server --headless`) と同時に
+            // 動かさない (同じ DB への二重書き込みと API ポートの取り合いを防ぐ)。デスクトップ同士は
+            // single-instance で 1 つにまとまるので、ここで取れないのはヘッドレスのサーバーが動いているとき。
+            // ロックファイルを作れない (読み取り専用など) ときは従来どおり起動する。
+            match server_mode::acquire_lock(&ctx.app_data_dir) {
+                Ok(Some(lock)) => {
+                    app.manage(desktop_mode::DataDirLock(lock));
+                }
+                Ok(None) => {
+                    refuse_to_start_while_server_runs(app.handle(), &ctx.app_data_dir);
+                    return Ok(());
+                }
+                Err(e) => {
+                    logging::write_line(
+                        "warn",
+                        &format!("cannot lock {} (continuing): {e}", server_mode::LOCK_FILE),
+                    );
+                }
             }
 
-            // AppHandle に依存しない実行コンテキスト (#88)。ディレクトリを 1 回だけ解決し、
-            // イベントは WebView と `GET /api/events` の購読者の両方へ流す。API サーバー・
-            // 解析ワーカ・CD 取り込みなどはこれを使う。app_data_dir が解決できない環境では
-            // DB も開けずアプリとして動かないので、起動を止める。
-            let ctx = app_ctx::AppCtx::from_app(app.handle())?;
+            // 通常起動はメインウィンドウを作る (以前は tauri.conf.json から Tauri が setup の直前に
+            // 作っていた。同じ設定・同じ順序になるよう、ほかの初期化より先に作る)。
+            // トレイ常駐ではウィンドウを作らない (2 回目の起動・トレイから開く)。
+            if !tray {
+                desktop_mode::create_main_window(app.handle())?;
+            }
             app.manage(ctx.clone());
 
             // artwork:// サムネイルのディスクキャッシュを容量上限まで掃除する。
@@ -287,16 +369,15 @@ fn run_desktop() {
             // 既存デバイスが認証できる。DB を開けない場合は空集合のまま続行する。
             {
                 let valid = app.state::<devices::ValidTokens>();
-                if let Ok(dir) = app.path().app_data_dir() {
-                    if let Ok(db) = db::Database::open(&dir) {
-                        devices::reload_valid_tokens(&db, &valid);
-                    }
+                if let Ok(db) = db::Database::open(&ctx.app_data_dir) {
+                    devices::reload_valid_tokens(&db, &valid);
                 }
             }
 
             // 「このアプリで開く」で起動された場合 (Windows / Linux) は argv にファイルが載る。
             // フロントの準備前なので溜めておき、マウント時に取り出してもらう。
-            {
+            // トレイ常駐 (`--server ...`) の argv はファイルではないので見ない。
+            if !tray {
                 let args: Vec<String> = std::env::args_os()
                     .map(|a| a.to_string_lossy().into_owned())
                     .collect();
@@ -315,8 +396,15 @@ fn run_desktop() {
                 app.manage(svc);
             }
 
-            // 前回 enabled だった場合のみ内蔵 API サーバーを自動起動する。
+            // トレイ常駐: ペアリング要求を標準出力・ログ (と、ウィンドウが無ければ OS 通知) に出す。
+            // 購読はサーバー起動より前に始める (起動直後の要求を取りこぼさないため)。
+            if tray {
+                desktop_mode::spawn_pairing_notifier(app.handle(), &ctx);
+            }
+
+            // 前回 enabled だった場合のみ内蔵 API サーバーを自動起動する (トレイ常駐では常に起動)。
             // bind 失敗 (ポート使用中など) は非致命: 警告だけ出して起動はブロックしない。
+            // トレイ常駐ではサーバーが本体なので、起動できなければヘッドレスと同じく終了コード 1 で終わる。
             {
                 let server_state = app.state::<Mutex<Option<api::ServerControl>>>();
                 let pairing_reg = app.state::<pairing::PairingRegistry>();
@@ -327,6 +415,12 @@ fn run_desktop() {
                     &pairing_reg,
                     &valid,
                 ) {
+                    if tray {
+                        let msg = format!("cannot start the API server: {e}");
+                        logging::write_line("error", &msg);
+                        eprintln!("crateforge: {msg}");
+                        std::process::exit(1);
+                    }
                     eprintln!("API server auto-start failed (non-fatal): {}", e);
                     logging::write_line(
                         "warn",
@@ -334,6 +428,27 @@ fn run_desktop() {
                     );
                 }
             }
+
+            if tray {
+                // 起動行はヘッドレスと同じ形式 (e2e テストや運用スクリプトが実ポートを読む)。
+                let bound = app
+                    .state::<Mutex<Option<api::ServerControl>>>()
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|c| c.addr.port()));
+                if let Some(port) = bound {
+                    let line = server_mode::listening_line(port, &ctx.app_data_dir);
+                    println!("{line}");
+                    logging::write_line("info", &line);
+                }
+                logging::write_line(
+                    "info",
+                    &format!("server mode start (tray, pid={})", std::process::id()),
+                );
+                desktop_mode::install_tray(app.handle());
+            }
+
+            app.manage(desktop_mode::SetupDone);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -502,6 +617,9 @@ fn run_desktop() {
             commands::api::set_api_lan_enabled,
             commands::api::regenerate_api_token,
             commands::api::lan_qr_svg,
+            // ログイン時の自動起動 (#88)
+            commands::autostart::get_autostart,
+            commands::autostart::set_autostart,
             // デバイスペアリング
             commands::pairing::approve_pairing,
             commands::pairing::list_pending_pairings,
@@ -544,15 +662,25 @@ fn run_desktop() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(move |app, event| {
             // macOS: Finder の「このアプリで開く」/ 既定のプレーヤーで開いたファイルは
             // argv ではなくこのイベントで届く (起動直後はフロントより先に来うる)。
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &event {
                 open_with::receive(app, open_with::paths_from_urls(urls));
             }
-            // 終了時に再生キュー / 再生位置を即時保存する (#159)。
+            // トレイ常駐: 最後のウィンドウを閉じても終了しない (トレイの「終了」は app.exit なので止めない)。
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                if desktop_mode::should_prevent_exit(tray, *code) {
+                    api.prevent_exit();
+                }
+            }
+            // 終了時に再生キュー / 再生位置を即時保存する (#159)。server.lock が取れずに起動を
+            // 止めたときは何も復元していないので保存しない (空の状態で上書きしないため)。
             if let tauri::RunEvent::Exit = event {
+                if app.try_state::<desktop_mode::SetupDone>().is_none() {
+                    return;
+                }
                 commands::playback_persist::flush(app);
                 // Cast のチケットを失効させ、Receiver との接続を閉じる。
                 if let Some(coord) = app.try_state::<playback_target::PlaybackCoordinator>() {
@@ -569,4 +697,22 @@ fn run_desktop() {
                 commands::usb_export::shutdown(app);
             }
         });
+}
+
+/// 同じデータフォルダでヘッドレスのサーバーが動いているので、デスクトップは起動しない (#88)。
+/// ダイアログで知らせて (標準エラーとログにも出す)、閉じたら終了コード 1 で終わる。
+/// setup の中ではブロックするダイアログを出せないので、コールバックで終了する。
+/// `AppHandle::exit(1)` は `App::run` の終了コードに反映されない (常に 0) ので、
+/// 何も初期化していないこの状態では `std::process::exit(1)` で直接終える。
+#[cfg(feature = "desktop")]
+fn refuse_to_start_while_server_runs(app: &tauri::AppHandle, app_data_dir: &std::path::Path) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    let msg = server_mode::lock_busy_message(app_data_dir);
+    logging::write_line("error", &msg);
+    eprintln!("crateforge: {msg}");
+    app.dialog()
+        .message("サーバー（crateforge --server）が同じライブラリで動いています。止めてから開いてください。")
+        .title("Crateforge")
+        .kind(MessageDialogKind::Error)
+        .show(|_| std::process::exit(1));
 }

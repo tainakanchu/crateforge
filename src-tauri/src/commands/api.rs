@@ -57,6 +57,44 @@ pub struct ApiServerStatus {
     pub token: Option<String>,
     /// LAN 上の各 IPv4 アドレスで組み立てた URL 一覧。
     pub lan_urls: Vec<String>,
+    /// サーバーとして起動中 (`crateforge --server` のトレイ常駐、#88)。設定の「有効」に関係なく
+    /// 常に起動し、`enabled` も true になる。ポート・LAN 公開は起動引数が設定より優先。
+    pub server_mode: bool,
+}
+
+/// トレイ常駐 (`--server`) で起動したときの上書き (managed state、#88)。これがあると
+/// API サーバーは設定の「有効」に関係なく起動し、ポートと LAN 公開は起動引数を優先する
+/// (ヘッドレスと同じ決め方: `server_mode::resolve_listen`)。通常起動では manage しない。
+#[cfg(feature = "desktop")]
+pub struct ServerOverride {
+    pub port: Option<u16>,
+    pub lan: Option<bool>,
+}
+
+/// 設定 (enabled, port, lan_enabled, token) に、トレイ常駐の上書きを反映する。
+#[cfg(feature = "desktop")]
+fn apply_override(
+    ov: Option<&ServerOverride>,
+    cfg: (bool, u16, bool, Option<String>),
+) -> (bool, u16, bool, Option<String>) {
+    let (enabled, port, lan, token) = cfg;
+    match ov {
+        None => (enabled, port, lan, token),
+        Some(ov) => {
+            let (port, lan) = crate::server_mode::resolve_listen(ov.port, ov.lan, port, lan);
+            (true, port, lan, token)
+        }
+    }
+}
+
+/// 実際に使う設定 (トレイ常駐の上書きを反映したもの)。
+#[cfg(feature = "desktop")]
+fn effective_config(app: &AppHandle) -> Result<(bool, u16, bool, Option<String>), String> {
+    let cfg = read_full_config(app)?;
+    Ok(apply_override(
+        app.try_state::<ServerOverride>().as_deref(),
+        cfg,
+    ))
 }
 
 /// ランダムな 48 文字の hex トークンを生成する。
@@ -148,7 +186,9 @@ pub fn get_api_server_status(
     app: AppHandle,
     server: State<'_, Mutex<Option<api::ServerControl>>>,
 ) -> Result<ApiServerStatus, String> {
-    let (enabled, port, lan_enabled, token) = read_full_config(&app)?;
+    let server_mode = app.try_state::<ServerOverride>().is_some();
+    let (_, configured_port, _, _) = read_full_config(&app)?;
+    let (enabled, port, lan_enabled, token) = effective_config(&app)?;
     let guard = server.lock().map_err(|e| e.to_string())?;
     let running = guard.is_some();
     // 稼働中なら既存 guard から実 bind ポートを取り出す (二重ロックしない)。
@@ -198,11 +238,12 @@ pub fn get_api_server_status(
         enabled,
         running,
         port: effective_port,
-        configured_port: port,
+        configured_port,
         url,
         lan_enabled,
         token: token_out,
         lan_urls,
+        server_mode,
     })
 }
 
@@ -242,8 +283,9 @@ pub fn set_api_server_config(
     }
 
     // 3. enabled なら起動する。失敗時は running=false でエラーを返す。
+    //    トレイ常駐 (`--server`) では常に起動し、ポート・LAN 公開は起動引数を優先する。
+    let (enabled, port, lan_enabled, _) = effective_config(&app)?;
     if enabled {
-        let (_, _, lan_enabled, _) = read_full_config(&app)?;
         // api::start が起動時に DB から有効トークン集合を再構築するので、
         // ここでは共有の ValidTokens (Arc) を渡すだけでよい。
         match start_server(
@@ -278,7 +320,8 @@ pub fn start_if_enabled(
     pairings: &PairingRegistry,
     valid_tokens: &ValidTokens,
 ) -> Result<(), String> {
-    let (enabled, port, lan_enabled, token) = read_full_config(app)?;
+    // トレイ常駐 (`--server`) では設定の「有効」に関係なく起動する (effective_config)。
+    let (enabled, port, lan_enabled, token) = effective_config(app)?;
     if !enabled {
         return Ok(());
     }
@@ -351,7 +394,7 @@ pub fn set_api_lan_enabled(
     }
 
     // 3. api_server_enabled が true なら再起動する。
-    let (api_enabled, port, lan_enabled, _) = read_full_config(&app)?;
+    let (api_enabled, port, lan_enabled, _) = effective_config(&app)?;
     if api_enabled {
         match start_server(
             &app,
@@ -412,7 +455,7 @@ pub fn regenerate_api_token(
     }
 
     // 3. api_server_enabled が true なら再起動する。
-    let (api_enabled, port, lan_enabled, _) = read_full_config(&app)?;
+    let (api_enabled, port, lan_enabled, _) = effective_config(&app)?;
     if api_enabled {
         match start_server(
             &app,
@@ -446,4 +489,33 @@ pub fn lan_qr_svg(data: String) -> Result<String, String> {
         qrcode::QrCode::new(data.as_bytes()).map_err(|e| format!("QR encode failed: {e}"))?;
     let svg_str = code.render::<svg::Color>().min_dimensions(180, 180).build();
     Ok(svg_str)
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_mode_forces_server_and_prefers_args() {
+        let cfg = || (false, 8787, false, Some("t".to_string()));
+        // 通常起動は設定どおり。
+        assert_eq!(apply_override(None, cfg()), cfg());
+        // トレイ常駐は設定が OFF でも起動し、起動引数がポート・LAN 公開より優先。
+        let ov = ServerOverride {
+            port: Some(0),
+            lan: None,
+        };
+        assert_eq!(
+            apply_override(Some(&ov), cfg()),
+            (true, 0, false, Some("t".to_string()))
+        );
+        let ov = ServerOverride {
+            port: None,
+            lan: Some(true),
+        };
+        assert_eq!(
+            apply_override(Some(&ov), cfg()),
+            (true, 8787, true, Some("t".to_string()))
+        );
+    }
 }

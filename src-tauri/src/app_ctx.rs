@@ -169,6 +169,37 @@ impl AppCtx {
         ))
     }
 
+    /// デスクトップ (通常起動・トレイ常駐) 用。`dirs` (`--data-dir`) があればディレクトリは
+    /// それを使い、無ければ [`AppCtx::from_app`] と同じく Tauri の path API から取る。
+    /// イベントは `app.emit` と broadcast の両方へ流す。
+    #[cfg(feature = "desktop")]
+    pub fn for_desktop(
+        app: &tauri::AppHandle,
+        dirs: Option<&crate::server_mode::AppDirs>,
+        mode: RunMode,
+    ) -> Result<Self, String> {
+        use tauri::Manager;
+        let Some(d) = dirs else {
+            let base = Self::from_app(app)?;
+            return Ok(Self::build(
+                base.app_data_dir.clone(),
+                base.app_local_data_dir.clone(),
+                base.app_cache_dir.clone(),
+                base.resource_dir.clone(),
+                base.events.clone(),
+                mode,
+            ));
+        };
+        Ok(Self::build(
+            d.data.clone(),
+            d.local_data.clone(),
+            d.cache.clone(),
+            app.path().resource_dir().ok(),
+            EventSink::with_app(app.clone()),
+            mode,
+        ))
+    }
+
     /// managed state の `AppCtx` を返す (setup で manage 済み)。万一まだ無ければ作る。
     /// Tauri コマンドなど `AppHandle` しか持たない呼び出し側から使う。
     #[cfg(feature = "desktop")]

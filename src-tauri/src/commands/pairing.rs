@@ -3,7 +3,7 @@
 //! デスクトップ側ユーザーが TV/モバイル端末のペアリングコードを承認するための操作。
 //! [`crate::pairing::PairingRegistry`] は managed state として Tauri から取得する。
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::commands::library::open_db;
 use crate::devices::{DeviceInfo, DeviceRole, ValidTokens};
@@ -28,10 +28,7 @@ pub fn approve_pairing(
     role: Option<DeviceRole>,
 ) -> Result<bool, String> {
     // 本体は AppHandle に依存しない `pairing::approve` (ヘッドレスの管理 API と共通、#88)。
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data dir: {}", e))?;
+    let app_data_dir = crate::app_ctx::AppCtx::of(&app)?.app_data_dir.clone();
     crate::pairing::approve(
         &app_data_dir,
         &pairings,

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::commands::library::open_db;
 use crate::importer::zip_extract::{self, ArtworkEmbedSummary, DropArtwork, PreparedDrop};
@@ -12,9 +12,8 @@ use crate::models::ImportActionResult;
 
 /// 整理 ON のときの一時展開先 (`<app cache>/import-staging`)。
 pub(crate) fn staging_root(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_cache_dir()
-        .map(|d| d.join(zip_extract::STAGING_DIR_NAME))
+    crate::app_ctx::AppCtx::of(app)
+        .map(|ctx| ctx.app_cache_dir.join(zip_extract::STAGING_DIR_NAME))
         .map_err(|e| format!("キャッシュフォルダを取得できません: {e}"))
 }
 
