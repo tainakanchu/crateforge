@@ -43,6 +43,11 @@ Exit codes (pair): 0 = ok, 2 = code not found, 3 = cannot connect to the server,
 /// 使い方の誤りの終了コード (sysexits の EX_USAGE)。`pair` の 2 / 3 と区別するため。
 pub const EXIT_USAGE: i32 = 64;
 
+/// サーバー専用ビルド (`--no-default-features`、#88) をデスクトップとして起動しようとしたときの案内。
+#[cfg(not(feature = "desktop"))]
+pub const SERVER_ONLY_MESSAGE: &str =
+    "このビルドはサーバー専用です。`--server` で起動してください (This build is server-only. Run it with `--server`.)";
+
 /// `--server` のオプション。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerArgs {
@@ -242,7 +247,15 @@ pub fn dispatch() -> Option<i32> {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let cmd = match parse(&args) {
+        #[cfg(feature = "desktop")]
         Ok(Command::Desktop) => return None,
+        // サーバー専用ビルドには WebView が無いので、引数なし (やファイルを開く) の起動は使い方の誤り。
+        #[cfg(not(feature = "desktop"))]
+        Ok(Command::Desktop) => {
+            attach_parent_console();
+            eprintln!("crateforge: {SERVER_ONLY_MESSAGE}\n\n{USAGE}");
+            return Some(EXIT_USAGE);
+        }
         Ok(cmd) => cmd,
         Err(e) => {
             attach_parent_console();
@@ -346,8 +359,8 @@ impl AdminClient {
     ) -> Result<(u16, serde_json::Value), AdminError> {
         let url = format!("{}{}", self.base, path);
         let token = self.token.clone();
-        // App を作らなくても tauri::async_runtime はグローバルの tokio ランタイムで動く。
-        tauri::async_runtime::block_on(async move {
+        // App を作らなくても crate::rt (デスクトップでは tauri の) グローバルの tokio ランタイムで動く。
+        crate::rt::block_on(async move {
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 // 127.0.0.1 へ直接つなぐ (環境変数のプロキシを経由させない)。
@@ -505,12 +518,15 @@ mod tests {
         );
         // ファイル名が `pair` でも先頭以外ならパス扱い。
         assert_eq!(parse(&argv(&["/a.wav", "pair"])), Ok(Command::Desktop));
-        // `--` で始まる引数は open_with でもパスとして扱わない。
-        let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("x.wav");
-        std::fs::write(&f, b"x").unwrap();
-        let args = argv(&["--unknown", f.to_str().unwrap()]);
-        assert_eq!(crate::open_with::paths_from_args(&args, None), vec![f]);
+        // `--` で始まる引数は open_with でもパスとして扱わない (open_with はデスクトップだけ)。
+        #[cfg(feature = "desktop")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("x.wav");
+            std::fs::write(&f, b"x").unwrap();
+            let args = argv(&["--unknown", f.to_str().unwrap()]);
+            assert_eq!(crate::open_with::paths_from_args(&args, None), vec![f]);
+        }
     }
 
     #[test]

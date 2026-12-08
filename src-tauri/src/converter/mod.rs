@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
@@ -18,6 +19,8 @@ pub mod jobs;
 
 /// 指定トラックを順に変換する。`add_to_library` ならその場参照で DB へ追加する。
 /// `ffmpeg` は呼び出し側で解決済みの ffmpeg 実行ファイルパス。
+/// デスクトップの「変換」(Tauri コマンド) 専用。API の変換して置き換えは [`jobs`] を使う。
+#[cfg(feature = "desktop")]
 pub fn convert_tracks(
     app: &AppHandle,
     db: &Database,

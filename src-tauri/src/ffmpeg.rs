@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde::Serialize;
+#[cfg(feature = "desktop")]
 use tauri::AppHandle;
 
 use crate::app_ctx::AppCtx;
@@ -86,6 +87,7 @@ fn path_has_ffmpeg() -> bool {
 
 /// 使用する ffmpeg を解決する（取得元の種別も返す）。
 /// AppHandle 版。managed state の [`AppCtx`] へ委譲する (探索順は [`resolve_ctx`] と同じ)。
+#[cfg(feature = "desktop")]
 pub fn resolve(app: &AppHandle) -> Option<(PathBuf, &'static str)> {
     resolve_ctx(&AppCtx::of(app).ok()?)
 }
@@ -108,6 +110,7 @@ pub fn resolve_ctx(ctx: &AppCtx) -> Option<(PathBuf, &'static str)> {
 }
 
 /// 設定画面向けに現在の状態を返す。
+#[cfg(feature = "desktop")]
 pub fn status(app: &AppHandle) -> FfmpegStatus {
     let can_download = cfg!(target_os = "windows");
     match resolve(app) {
@@ -128,6 +131,7 @@ pub fn status(app: &AppHandle) -> FfmpegStatus {
 
 /// ffmpeg を解決し、見つからなければ（Windows のみ）取得してから返す。
 /// AppHandle 版。managed state の [`AppCtx`] へ委譲する。
+#[cfg(feature = "desktop")]
 pub async fn ensure(app: &AppHandle) -> Result<PathBuf, String> {
     let ctx = AppCtx::of(app)?;
     ensure_ctx(&ctx).await

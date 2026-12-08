@@ -13,16 +13,18 @@ name = "crateforge"
 path = "src/main.rs"
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
-tauri-plugin-shell = "2"
+# GUI (Tauri / WebView) と再生に要る依存は `desktop` feature (既定で有効) に入れる (#88)。
+# `--no-default-features` で Tauri / GTK / WebKitGTK / ALSA をリンクしないサーバー専用ビルドになる。
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-fs = { version = "2", optional = true }
+tauri-plugin-shell = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 rusqlite = { version = "0.43", features = ["bundled", "functions", "collation", "hooks"] }
 quick-xml = "0.41"
-rodio = { version = "0.22", features = ["symphonia-all"] }
+rodio = { version = "0.22", features = ["symphonia-all"], optional = true }
 url = "2"
 percent-encoding = "2"
 thiserror = "2"
@@ -44,16 +46,18 @@ unicode-normalization = "0.1"
 rustfft = "6"
 ebur128 = "0.1"
 symphonia = { version = "0.5", features = ["all"] }
-tauri-plugin-clipboard-manager = "2.3.2"
+tauri-plugin-clipboard-manager = { version = "2.3.2", optional = true }
 # システムフォント列挙 + CJK フォント管理。
-fontdb = "0.23"
+fontdb = { version = "0.23", optional = true }
 
 # 内蔵 HTTP API サーバー (AI エージェント連携用、127.0.0.1 のみで待受)。
 # tauri は内部で tokio をランタイムに使うため、tauri::async_runtime 経由で
 # axum::serve を spawn できる。tokio の features は明示的に拾っておく。
 axum = "0.8"
 # signal: サーバー常駐モード (#88) の Ctrl+C / SIGTERM でのグレースフル停止。
-tokio = { version = "1", features = ["net", "sync", "rt", "macros", "io-util", "process", "fs", "time", "signal"] }
+# rt-multi-thread: サーバービルド (Tauri 無し) で自前のマルチスレッドランタイムを作る (crate::rt)。
+# デスクトップでは tauri が既に有効にしているので変わらない。
+tokio = { version = "1", features = ["net", "sync", "rt", "rt-multi-thread", "macros", "io-util", "process", "fs", "time", "signal"] }
 tower-http = { version = "0.6", features = ["fs"] }
 # ServeFile を 1 リクエストに oneshot で適用する (ストリーミング配信)。tests でも使う。
 tower = { version = "0.5", features = ["util"] }
@@ -64,7 +68,7 @@ flate2 = "1"
 tempfile = "3"
 local-ip-address = "0.6"
 getrandom = "0.2"
-qrcode = "0.14"
+qrcode = { version = "0.14", optional = true }
 # LAN 公開中の API サーバーを mDNS (DNS-SD) で広告する (サーバー側アドバタイズ)。
 # 純 Rust 実装でネイティブ依存なし。クライアント側の探索は別 issue の範囲。
 mdns-sd = "0.13"
@@ -97,10 +101,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 #  されているため、Windows/macOS では何も引き込まれず無害。）
 # NOTE: ここは必ず無条件の [dependencies] に置くこと。`cfg(unix)` 等の target セクション
 #       配下に置くと smtc モジュールが使う souvlaki が Windows でリンクされず E0432 になる。
-souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
-tauri-plugin-window-state = "2.4.1"
-tauri-plugin-single-instance = "2"
-# 「変換して置き換え」で元ファイルを OS のゴミ箱へ送る (MIT)。
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"], optional = true }
+tauri-plugin-window-state = { version = "2.4.1", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+# 「変換して置き換え」で元ファイルを OS のゴミ箱へ送る (MIT)。API の `/api/convert-replace` でも
+# 使うのでサーバービルドにも残す (Linux では freedesktop のゴミ箱を純 Rust で扱い、GTK は不要)。
 trash = "5"
 # ドラッグ＆ドロップした zip の展開 (importer::zip_extract)。全 OS で使う。
 # 音楽の zip は stored / deflate がほぼすべて (Windows のエクスプローラーは大きいと deflate64)。
@@ -113,8 +118,9 @@ encoding_rs = "0.8"
 # === Unix-only: MusicBrainz disc id via libdiscid (C lib comes from Nix/Brew/apt). ===
 # Skipped on Windows because libdiscid isn't trivially available via the standard
 # Windows toolchain. CD ripping commands return a friendly error on Windows.
+# CD 取り込みはデスクトップだけなので `desktop` feature に入れる (サーバービルドは libdiscid 不要)。
 [target.'cfg(unix)'.dependencies]
-discid = "0.6"
+discid = { version = "0.6", optional = true }
 
 # === Windows-only: on-demand ffmpeg ダウンロード解凍 (BtbN win64) / ポータブル版更新 ===
 # `zip` 本体は上の [dependencies] にある (zip ドロップ取り込み用に全 OS)。Windows では
@@ -124,8 +130,9 @@ zip = "9"
 
 # === Windows 以外: rbx-cli (USB 書き出しエンジン) の Release アセット (tar.gz) の展開用 ===
 # Windows のアセットは zip なので上の `zip` を使う。
+# USB 書き出しはデスクトップだけ (`desktop` feature)。
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-tar = "0.4"
+tar = { version = "0.4", optional = true }
 
 [dev-dependencies]
 # Cast セッションのテストで tokio の時計を止めて進める (heartbeat / タイムアウト)。
@@ -137,11 +144,34 @@ tokio = { version = "1", features = ["test-util"] }
 #   (tower は本体依存へ移動済み: ServiceExt::oneshot を tests でも使う。)
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+# `desktop` のときだけ build.rs が tauri_build::build() を呼ぶ。
+tauri-build = { version = "2", features = [], optional = true }
 
 [features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
+# 既定はデスクトップアプリ (Tauri + 再生)。`tauri dev` は default のうち `tauri/custom-protocol` を
+# 含む feature だけを外して起動するので、`desktop` は dev でも有効のまま。
+default = ["desktop", "custom-protocol"]
+# デスクトップアプリ (WebView・再生・OS メディアコントロール・CD 取り込み・USB 書き出しなど)。
+# 外すと (`--no-default-features`) Tauri を含まないサーバー専用ビルドになる (#88)。
+desktop = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-fs",
+    "dep:tauri-plugin-shell",
+    "dep:tauri-plugin-clipboard-manager",
+    "dep:tauri-plugin-window-state",
+    "dep:tauri-plugin-single-instance",
+    "dep:rodio",
+    "dep:souvlaki",
+    "dep:fontdb",
+    "dep:qrcode",
+    "dep:discid",
+    "dep:tar",
+]
+# サーバー専用ビルドの目印 (中身は空)。`--no-default-features --features server` と書けるようにしておく。
+server = []
+custom-protocol = ["desktop", "tauri/custom-protocol"]
 
 [profile.release]
 opt-level = 3

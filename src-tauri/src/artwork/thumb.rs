@@ -504,7 +504,7 @@ pub async fn load(
     cache_dir: Option<PathBuf>,
 ) -> Option<(Vec<u8>, String)> {
     let (p, d) = (path.clone(), cache_dir.clone());
-    let fast = tauri::async_runtime::spawn_blocking(move || lookup(&p, bucket, d.as_deref()))
+    let fast = crate::rt::spawn_blocking(move || lookup(&p, bucket, d.as_deref()))
         .await
         .ok()?;
     let stamp = match fast {
@@ -513,7 +513,7 @@ pub async fn load(
         Lookup::Miss(stamp) => stamp,
     };
     let _permit = heavy_permits().acquire().await.ok()?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         produce(&path, stamp, bucket, cache_dir.as_deref())
     })
     .await

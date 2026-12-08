@@ -26,6 +26,7 @@ Each release is documented in both Japanese and English.
 #### サーバー常駐
 - **`crateforge --server --headless` でサーバーだけを起動できるようにした**: ウィンドウも GUI ツールキット（GTK）も初期化しないので、モニターの無い Linux でも動く。データはデスクトップと同じ場所（`--data-dir` で変更可）を使い、ポートと LAN 公開は設定の値（`--port`・`--lan` / `--no-lan` で上書き）。設定で API サーバーを切っていても起動する。リモート再生（`/api/remote/*`）は 503、解析は投入したときだけ動く（自動では走らない）。ペアリング要求が来ると承認のコマンドを標準出力に出す。Ctrl+C / SIGTERM で止まる。同じデータで 2 つ目は起動しない。表示のある環境での `--server`（トレイ常駐）はまだで、今はヘッドレスで動く。 (#88)
 - **`crateforge pair list` / `crateforge pair approve <CODE> [--role remote|sync]`**: 起動中のインスタンス（デスクトップでもサーバー常駐でも）のペアリング要求を、この PC のターミナルから一覧・承認する。終了コードは成功 0・コードが見つからない 2・サーバーに繋がらない 3。`crateforge --help` / `--version` も追加。 (#88)
+- **Linux サーバー版（GTK 不要・x86_64 / aarch64）**: デスクトップの画面（Tauri / GTK / WebKitGTK）と再生エンジン（ALSA）を含まない、API サーバー専用のビルドを Release に添付する（`crateforge-server-<version>-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz`。バイナリ・説明・systemd unit の例入り）。GTK の入っていない Orange Pi などの aarch64 サーバーでも動く。`--server` で起動する（`--headless` 扱い）。引数なしでは起動せず終了コード 64。リモート再生・CD 取り込み・USB 書き出し・アプリ内アップデートは含まない。変換配信には `ffmpeg` が PATH に要る。ソースからは `cargo build --release --no-default-features` で作れる。 (#88)
 
 ### English
 
@@ -43,6 +44,7 @@ Each release is documented in both Japanese and English.
 #### Server mode
 - **`crateforge --server --headless` runs only the server**: no window and no GUI toolkit (GTK) is initialized, so it runs on Linux machines without a monitor. It uses the same data location as the desktop app (override with `--data-dir`); the port and LAN exposure come from the settings (override with `--port`, `--lan` / `--no-lan`). It starts even if the API server is turned off in the settings. Remote playback (`/api/remote/*`) returns 503 and analysis runs only when requested (never automatically). Pairing requests are printed to stdout together with the command to approve them. Ctrl+C / SIGTERM stops it. A second server with the same data does not start. `--server` with a display (tray mode) is not implemented yet and currently runs headless. (#88)
 - **`crateforge pair list` / `crateforge pair approve <CODE> [--role remote|sync]`**: list and approve pairing requests of the running instance (desktop or server mode) from a terminal on this PC. Exit codes: 0 success, 2 code not found, 3 cannot connect to the server. Also added `crateforge --help` / `--version`. (#88)
+- **Linux server build (no GTK, x86_64 / aarch64)**: releases now include an API-server-only build without the desktop UI (Tauri / GTK / WebKitGTK) or the playback engine (ALSA): `crateforge-server-<version>-linux-x86_64.tar.gz` / `-linux-aarch64.tar.gz` (binary, notes and an example systemd unit). It runs on aarch64 servers without GTK such as an Orange Pi. Start it with `--server` (always headless); without arguments it exits with code 64. Remote playback, CD ripping, USB export and in-app updates are not included. Transcoding needs `ffmpeg` on PATH. Build it from source with `cargo build --release --no-default-features`. (#88)
 
 ## [v0.24.0] - 2026-12-07
 

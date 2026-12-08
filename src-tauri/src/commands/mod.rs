@@ -1,25 +1,53 @@
+//! Tauri コマンド (WebView からの invoke)。デスクトップ (`desktop` feature) のときだけ入れる。
+//! `api` だけはサーバー専用ビルドにも残す (API サーバーの設定キーと設定の読み書きを持つため。
+//! Tauri コマンドそのものは中で cfg している)。
+
+#[cfg(feature = "desktop")]
 pub mod analysis;
 pub mod api;
+#[cfg(feature = "desktop")]
 pub mod artwork;
+#[cfg(feature = "desktop")]
 pub mod backup;
+#[cfg(feature = "desktop")]
 pub mod cast;
+#[cfg(feature = "desktop")]
 pub mod convert;
+#[cfg(feature = "desktop")]
 pub mod drop_import;
+#[cfg(feature = "desktop")]
 pub mod duplicates;
+#[cfg(feature = "desktop")]
 pub mod ffmpeg;
+#[cfg(feature = "desktop")]
 pub mod fonts;
+#[cfg(feature = "desktop")]
 pub mod library;
+#[cfg(feature = "desktop")]
 pub mod now_playing;
+#[cfg(feature = "desktop")]
 pub mod open_with;
+#[cfg(feature = "desktop")]
 pub mod output_device;
+#[cfg(feature = "desktop")]
 pub mod pairing;
+#[cfg(feature = "desktop")]
 pub mod playback;
+#[cfg(feature = "desktop")]
 pub mod playback_persist;
+#[cfg(feature = "desktop")]
 pub mod playlists;
+#[cfg(feature = "desktop")]
 pub mod ripping;
+#[cfg(feature = "desktop")]
 pub mod rules;
+#[cfg(feature = "desktop")]
 pub mod snapshot;
+#[cfg(feature = "desktop")]
 pub mod smtc;
+#[cfg(feature = "desktop")]
 pub mod sync;
+#[cfg(feature = "desktop")]
 pub mod updater;
+#[cfg(feature = "desktop")]
 pub mod usb_export;
