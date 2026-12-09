@@ -19,7 +19,7 @@ const TV_PROJECT_ID = "e65af3bc-0400-4fb0-9de1-eb5b828869c2";
 const config: ExpoConfig = {
   name: "Crateforge TV",
   slug: "crateforge-tv",
-  version: "0.1.0",
+  version: "0.2.0",
   owner: "tainakanchu",
   extra: {
     eas: {
