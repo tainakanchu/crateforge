@@ -1,5 +1,4 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface UpdateInfo {
   available: boolean;
@@ -29,30 +28,4 @@ export async function downloadAndRunUpdate(url: string): Promise<string> {
 /// アプリを完全に終了する (API サーバーを止めてから)。トレイ常駐でもプロセスを残さない。
 export async function quitApp(): Promise<void> {
   return invoke("quit_app");
-}
-
-export async function updateSmtc(
-  title: string,
-  artist: string,
-  album: string,
-  isPlaying: boolean,
-  positionMs: number,
-  durationMs: number,
-): Promise<void> {
-  return invoke("update_smtc", {
-    title,
-    artist,
-    album,
-    isPlaying,
-    positionMs,
-    durationMs,
-  });
-}
-
-export type SmtcButton = "play" | "pause" | "toggle" | "next" | "prev" | "stop";
-
-export async function onSmtcButton(
-  handler: (kind: SmtcButton) => void,
-): Promise<UnlistenFn> {
-  return listen<string>("smtc-button", (e) => handler(e.payload as SmtcButton));
 }

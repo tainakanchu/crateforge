@@ -1075,6 +1075,7 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "url",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
