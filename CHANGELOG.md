@@ -20,6 +20,7 @@ Each release is documented in both Japanese and English.
 #### デスクトップ
 - **起動直後にもう一度起動したとき・ファイルを開いたときに、それが無視されることがある問題を修正（Linux）**: 起動処理が終わる前に届いた 2 回目の起動を捨てていた。溜めておいて、起動処理の最後に処理する（ライブラリが使用中で起動を止めたときは処理しない）。 (#324, #88)
 - **アプリ内の更新で起動し直した新しいプロセスや、終了の途中に起動したアプリが消えることがある問題を修正**: 終了中の古いプロセスへ転送されて失われていた。新しいプロセスは古いプロセスが終わるのを待ってから（最大 10 秒）起動し、終了の途中に届いた起動は終了後に起動し直す。デスクトップの起動時に、終了中の前のプロセスがまだライブラリのロックを持っていれば少し（最大 3 秒）待つ（「サーバーが同じライブラリで動いています」で終わらないように）。 (#324, #88)
+- **ウィンドウが無いあいだも OS のメディアコントロールとメディアキーが効くようにした**: これまでは曲情報の更新とボタンの処理が画面（WebView）経由だったため、ウィンドウを閉じてトレイにいる・開いていないあいだは、Windows のメディアオーバーレイ・macOS の「再生中」・Linux の MPRIS に曲が出ず、メディアキーも効かなかった。バックエンドが再生状態（キャスト中はキャストの状態）から直接更新し、ボタンもバックエンドの再生操作（Remote API と同じ）で処理するようにした。Windows の SMTC はメインウィンドウではなく非表示のウィンドウに結び付けるので、ウィンドウを閉じても作り直しても途切れない。あわせて、停止中に再生ボタンを押したときはキューの今の位置の曲から再生し（これまでは何も起きなかった）、シーク（MPRIS の位置指定・相対シーク、Windows の位置指定）にも応じ、MPRIS の Raise でウィンドウを開く。内部 IPC `update_smtc` とイベント `smtc-button` は廃止。 (#324, #88)
 
 ### English
 
@@ -31,6 +32,7 @@ Each release is documented in both Japanese and English.
 #### Desktop
 - **Fixed a second launch or an opened file being ignored right after startup (Linux)**: a launch forwarded before startup finished was dropped. It is now queued and handled at the end of startup (not when startup stopped because the library is in use). (#324, #88)
 - **Fixed the process relaunched by the in-app update, or an app started while the previous one was exiting, sometimes disappearing**: it was forwarded to the exiting process and lost. The new process now waits (up to 10 seconds) for the old one to exit, and launches forwarded while exiting are started again after the exit. At startup the desktop app also waits briefly (up to 3 seconds) if an exiting previous process still holds the library lock, instead of failing with "a server is running on the same library". (#324, #88)
+- **OS media controls and media keys now work without a window**: metadata updates and button handling used to go through the UI (WebView), so while the window was closed or never opened while in the tray, the Windows media overlay, macOS "Now Playing" and Linux MPRIS showed nothing and the media keys did nothing. The backend now updates them directly from the playback state (the cast state while casting) and handles the buttons with the backend playback controls (the same as the Remote API). On Windows, SMTC is bound to a hidden window instead of the main window, so it keeps working when the window is closed or recreated. Also, pressing play while stopped now plays from the current queue position (it used to do nothing), seeking is supported (MPRIS set-position / relative seek, Windows set-position), and MPRIS Raise opens the window. The internal IPC `update_smtc` and the `smtc-button` event are removed. (#324, #88)
 
 ## [v0.25.0] - 2026-12-09
 

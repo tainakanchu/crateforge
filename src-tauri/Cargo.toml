@@ -135,6 +135,9 @@ discid = { version = "0.6", optional = true }
 # 従来どおり既定機能 (bzip2 / zstd / aes など) も有効にしておく。
 [target.'cfg(target_os = "windows")'.dependencies]
 zip = "9"
+# OS メディアコントロール (SMTC) を結び付ける非表示のウィンドウを作る (smtc::hidden_window)。
+# トレイ常駐でメインウィンドウが無くても SMTC を使えるようにするため (#324)。
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
 # === Windows 以外: rbx-cli (USB 書き出しエンジン) の Release アセット (tar.gz) の展開用 ===
 # Windows のアセットは zip なので上の `zip` を使う。

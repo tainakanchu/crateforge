@@ -579,15 +579,7 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     {
         builder = builder.data_directory(dirs.data.join("webview"));
     }
-    let window = builder.build().map_err(|e| e.to_string())?;
-    // Windows の SMTC はメインウィンドウの HWND に結び付くので、ウィンドウを作り直したら初期化し直す。
-    #[cfg(target_os = "windows")]
-    if app.try_state::<SetupDone>().is_some() && !crate::smtc::is_initialized(app) {
-        if let Err(e) = crate::smtc::init(app) {
-            crate::logging::write_line("warn", &format!("SMTC init failed (non-fatal): {e}"));
-        }
-    }
-    Ok(window)
+    builder.build().map_err(|e| e.to_string())
 }
 
 /// メインウィンドウを前面に出す。無ければ作る (トレイに残して閉じたあと・ウィンドウ無しで起動したとき)。
@@ -614,8 +606,6 @@ pub fn on_main_window_destroyed(app: &AppHandle) {
     if let Some(p) = app.try_state::<crate::open_with::PendingOpen>() {
         p.frontend_gone();
     }
-    #[cfg(target_os = "windows")]
-    crate::smtc::shutdown(app);
 }
 
 /// トレイの「終了」・`quit_app`: API サーバーを止めてから終了する。`ServerControl::stop` は最大 3 秒待つので、

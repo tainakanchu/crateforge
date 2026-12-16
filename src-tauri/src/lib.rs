@@ -618,8 +618,6 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::updater::check_for_update,
             commands::updater::download_and_run_update,
             commands::updater::quit_app,
-            // smtc
-            commands::smtc::update_smtc,
             // 内蔵 API サーバー
             commands::api::get_api_server_status,
             commands::api::set_api_server_config,
