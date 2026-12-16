@@ -32,14 +32,16 @@ interface SmartPlaylistEditorProps {
   onSaved: () => void;
 }
 
-type FieldType = "str" | "num" | "date" | "playlist";
+/// text = 検索のフリーテキストと同じ 6 列への部分一致 (含む / 含まないだけ)。
+/// genre = 文字列の演算子 + タグ単位の一致 (hasTag)。
+type FieldType = "str" | "num" | "date" | "playlist" | "text" | "genre";
 
 const FIELDS: { value: string; label: string; type: FieldType }[] = [
   { value: "artist", label: "アーティスト", type: "str" },
   { value: "albumArtist", label: "アルバムアーティスト", type: "str" },
   { value: "album", label: "アルバム", type: "str" },
   { value: "name", label: "曲名", type: "str" },
-  { value: "genre", label: "ジャンル", type: "str" },
+  { value: "genre", label: "ジャンル", type: "genre" },
   { value: "grouping", label: "グループ", type: "str" },
   { value: "composer", label: "作曲者", type: "str" },
   { value: "comments", label: "コメント", type: "str" },
@@ -60,6 +62,10 @@ const FIELDS: { value: string; label: string; type: FieldType }[] = [
   { value: "disabled", label: "無効 (1/0)", type: "num" },
   { value: "kind", label: "種類", type: "str" },
   { value: "location", label: "ファイルの場所", type: "str" },
+  // 検索と同じ条件 (#127。検索をスマートプレイリストとして保存すると使う)。
+  { value: "anyText", label: "いずれかのテキスト (検索欄と同じ)", type: "text" },
+  { value: "analyzed", label: "解析済み (1/0)", type: "num" },
+  { value: "missing", label: "リンク切れ (1/0)", type: "num" },
   // 技術メタデータ (#171)。codec は "MP3" / "AAC" / "ALAC" / "FLAC" などの表示名。
   { value: "bitrate", label: "ビットレート (kbps)", type: "num" },
   { value: "sampleRate", label: "サンプルレート (Hz)", type: "num" },
@@ -79,6 +85,17 @@ const STR_OPS: { value: SmartOp; label: string }[] = [
   { value: "endsWith", label: "が次で終わる" },
   { value: "exists", label: "が空でない" },
   { value: "notExists", label: "が空" },
+];
+/// ジャンル: タグ単位の一致 (検索の genre: と同じ) + 文字列演算子 (ジャンル文字列全体に対する)。
+const GENRE_OPS: { value: SmartOp; label: string }[] = [
+  { value: "hasTag", label: "がタグとして次を持つ" },
+  ...STR_OPS,
+];
+/// いずれかのテキスト: 6 列 (曲名・アーティスト・アルバム・アルバムアーティスト・ジャンル・コメント) の
+/// どれかに含む / どれにも含まない。
+const TEXT_OPS: { value: SmartOp; label: string }[] = [
+  { value: "contains", label: "が次を含む" },
+  { value: "notContains", label: "が次を含まない" },
 ];
 /// 日付: 相対日付 (過去 N 日 / 週 / か月以内) + 文字列演算子 (値は ISO 8601 の文字列)。
 const DATE_OPS: { value: SmartOp; label: string }[] = [
@@ -148,6 +165,8 @@ function opsFor(field: string) {
   const t = fieldType(field);
   if (t === "playlist") return PLAYLIST_OPS;
   if (t === "date") return DATE_OPS;
+  if (t === "genre") return GENRE_OPS;
+  if (t === "text") return TEXT_OPS;
   return t === "num" ? NUM_OPS : STR_OPS;
 }
 function needsValue(op: SmartOp) {

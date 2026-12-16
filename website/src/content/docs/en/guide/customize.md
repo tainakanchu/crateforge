@@ -99,6 +99,9 @@ Values that can't be parsed (such as `key:compat:99Z`) simply fall back to free 
 `bpm:` / `key:` / `energy:` / `analyzed:` refer to [analysis](../dj-analysis/) data.
 `missing:` reflects whether the file existed at import time or at the last "re-check missing files" run (see [Fixing missing files](../import/)).
 
+A search can be saved as a Smart Playlist as is with the button at the right end of the search box
+(or "Save search as smart playlist…" in the command palette). See [Creating one from a search](../smart-playlists/#creating-one-from-a-search).
+
 ### Searching inside a playlist
 
 While a playlist is open, a scope toggle appears next to the search box:
@@ -145,6 +148,7 @@ Press `Ctrl + K` (`Cmd + K` on macOS) to open the command palette and run a feat
 - Commands that need selected tracks are greyed out when nothing is selected (hover for the reason).
 - "Add to playlist…", "Open playlist…" and "Rating…" continue with a second list to pick from (`Backspace` on an empty field or `Esc` goes back).
 - "Delete from library…" does not delete right away: it opens the confirmation dialog.
+- "Save search as smart playlist…" is available only while searching.
 - It does not open while another dialog is open.
 
 ### Playback
