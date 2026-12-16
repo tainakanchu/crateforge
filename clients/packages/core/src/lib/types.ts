@@ -81,7 +81,9 @@ export type SmartOp =
   /** 日付が過去 N 日 / 週 / か月以内。value は "30d" / "2w" / "3m"。 */
   | "inLast"
   /** inLast の否定 (日付が無い曲も一致)。 */
-  | "notInLast";
+  | "notInLast"
+  /** 値に書いたタグ (空白・; , 区切り) をすべて持つ。検索の genre: と同じ判定 (#127)。 */
+  | "hasTag";
 
 /** スマートプレイリストの 1 条件。`field: "playlist"` は value に参照先プレイリストの persistentId。 */
 export interface SmartRule {

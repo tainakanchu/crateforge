@@ -45,6 +45,8 @@ interface ToolbarProps {
   onOpenM3uExport: (playlistId: number) => void;
   /** 設定ダイアログを指定のセクションで開く (状態行から ライブラリ を開く)。 */
   onOpenSettings: (section?: SettingsSection) => void;
+  /** 「検索をスマートプレイリストとして保存…」(#127。コマンド saveSearchAsSmart を実行する)。 */
+  onSaveSearch: () => void;
 }
 
 function formatDuration(ms: number): string {
@@ -131,6 +133,7 @@ export function Toolbar({
   onOpenUsbExport,
   onOpenM3uExport,
   onOpenSettings,
+  onSaveSearch,
 }: ToolbarProps) {
   const {
     viewMode,
@@ -189,6 +192,13 @@ export function Toolbar({
       toggleRightRail: s.toggleRightRail,
     })),
   );
+  // 検索を保存できる状態か (#127)。曲の一覧を持たないビューでは出さない。理由の判定はコマンド側
+  // (commands/actions.ts の saveSearchAsSmart → lib/saveSearch.ts) にあり、ここは表示の有無だけ。
+  const canSaveSearch =
+    (searchQuery.trim() !== "" || filterTags.length > 0) &&
+    viewMode !== "inbox" &&
+    viewMode !== "recent" &&
+    viewMode !== "history";
   // 表示中の曲の一覧の全件数 (一覧と同じ条件で数える。未確定のあいだは null)。
   const listCount = useTrackListCount();
 
@@ -874,11 +884,40 @@ export function Toolbar({
                 "bpm:120-128  key:compat:8A  tag:mood:dreamy  analyzed:no  missing:yes  (/ or Ctrl+F)"
               }
               value={localSearch}
+              style={
+                localSearch || canSaveSearch
+                  ? { paddingRight: (localSearch ? 22 : 0) + (canSaveSearch ? 22 : 0) }
+                  : undefined
+              }
               onChange={handleSearchChange}
               onKeyDown={handleSearchKeyDown}
               autoComplete="off"
               spellCheck={false}
             />
+            {/* 検索中 (検索語か絞り込みチップがあり、曲の一覧を出すビュー) だけ、検索を保存するボタン (#127)。 */}
+            {canSaveSearch && (
+              <button
+                onClick={onSaveSearch}
+                title="検索をスマートプレイリストとして保存…"
+                aria-label="検索をスマートプレイリストとして保存"
+                style={{
+                  position: "absolute",
+                  right: localSearch ? 28 : 6,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: "2px 4px",
+                  color: "var(--tx2)",
+                  lineHeight: 1,
+                  display: "flex",
+                  alignItems: "center",
+                }}
+              >
+                <Icon name="sliders" size={13} />
+              </button>
+            )}
             {/* 検索文字がある時だけ × を表示 */}
             {localSearch && (
               <button

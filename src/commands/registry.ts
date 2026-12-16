@@ -68,6 +68,7 @@ export type CommandId =
   | "openCommandPalette"
   | "newPlaylist"
   | "newSmartPlaylist"
+  | "saveSearchAsSmart"
   | "newFolder"
   | "openRules"
   | "openAssist"
@@ -224,6 +225,13 @@ const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
     icon: "sliders",
     group: "app",
     keywords: ["new smart playlist"],
+  },
+  // 表示中の検索 (検索欄 + 絞り込みチップ) を同じ条件のスマートプレイリストにする (#127)。
+  saveSearchAsSmart: {
+    label: "検索をスマートプレイリストとして保存…",
+    icon: "sliders",
+    group: "app",
+    keywords: ["save search", "smart playlist", "検索を保存"],
   },
   newFolder: { label: "新規フォルダ", icon: "folderPlus", group: "app" },
   openRules: {

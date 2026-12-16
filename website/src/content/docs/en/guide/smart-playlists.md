@@ -12,6 +12,7 @@ Because it evaluates the entire library every time you open it, it is always kep
 
 - Create a new one with the **＋ button → "新規スマートプレイリスト" (New smart playlist)** in the sidebar playlist header (right-clicking the blank area of the playlist list shows the same menu). To define one in Rules (YAML) instead, open the Rules panel from the same menu's **"Rules でスマートプレイリストを定義…" (Define smart playlists with Rules…)**.
 - For an existing Smart Playlist, edit its rules with **right-click → "条件を編集" (Edit rules)**.
+- You can also turn a search into a Smart Playlist as is (see "[Creating one from a search](#creating-one-from-a-search)" below).
 
 ## Rules
 
@@ -31,7 +32,14 @@ The fields available for rules include **analysis values** in addition to basic 
 - **Playlist** — is / is not in another playlist (a smart target uses its evaluated result, a folder covers all playlists inside it).
   Changing the referenced playlist's rules propagates to the smart playlists that reference it.
 
+- **Any text (same as the search box)** — contained (or not contained) in any of name / artist / album / album artist / genre / comments.
+  The same check as a word typed into the search box.
+- **Analyzed (1/0)** / **Missing file (1/0)** — the same as `analyzed:` / `missing:` in search (1 = yes, 0 = no).
+
 String conditions support contains / doesn't contain / is / is not / starts with / ends with.
+Genre additionally has "**がタグとして次を持つ**" (has the tag), which matches tag by tag like `genre:` in search
+(`House` does not match a track whose only tag is `DeepHouse`; `Deep House` means tracks that have both the Deep and House tags).
+"Contains", "is" and the others compare against the whole genre string.
 
 ### Date conditions (in the last N days)
 
@@ -53,6 +61,42 @@ Enter the period as a number and a unit (**日 days / 週 weeks / か月 months*
 
 - **Date conditions** can be specified with the native date input.
 - String conditions such as genre use a plain text input, and benefit from [CJK variant normalization](../customize/) (normalizing Traditional / Simplified Chinese and Japanese kanji / kana).
+
+## Creating one from a search
+
+Try conditions in the search box, and when the result looks right, save it as a **dynamic** Smart Playlist
+(it keeps following library changes after you save it).
+
+- While searching (there is text in the search box or a filter chip), click the button at the right end of the search box (slider icon)
+  or choose **"検索をスマートプレイリストとして保存…" (Save search as smart playlist…)** in the command palette.
+- Choose a name (the search text by default) and save: the Smart Playlist is created and opened (the search text and filter chips are cleared).
+  The creation is recorded in the [activity history](../activity/) and can be undone.
+- If you were searching inside an open playlist ("このプレイリスト" / this playlist), "is in playlist (that playlist)" is added to the rules.
+- The rules use "match all" and are converted so that they match **the same tracks** as the search.
+
+| Search | Smart Playlist rule |
+|---|---|
+| `daft` (no field) | Any text contains `daft` |
+| `artist:` / `album:` / `albumartist:` / `comment:` | Artist / album / album artist / comments contains the value |
+| `genre:house` | Genre has the tag `house` |
+| `bpm:120-128` (`bpm:128` is 126–130) | BPM ≥ 120 and ≤ 128 |
+| `year:2015-2020` / `energy:60-100` | ≥ and ≤ on year / energy (energy converted to 0–1) |
+| `rating:4`, `rating:3.5`, `rating:4-5`, `rating:>=3`, … | = / ≥ / ≤ on rating (counted the same way as search). When the range includes 0 stars (`rating:0`, `rating:<=2`), "rating is empty" is added with "match any", because search counts unrated tracks as 0 stars |
+| `key:8A` (`key:Am` etc. are converted to Camelot) | Key is 8A |
+| `key:compat:8A` | A "match any" group: key is 7A / 8A / 8B / 9A |
+| `analyzed:yes` / `missing:no` | Analyzed = 1 / missing file = 0 |
+
+The following search terms cannot be expressed with the same meaning, so a search containing them **cannot be saved**
+(the dialog lists the terms and the reasons; it never saves only part of the search and loosens the filter).
+
+- `tag:` (tags are not available as Smart Playlist rules yet)
+- Text containing `%` or `_` (search treats them as wildcards)
+- `key:` values that can't be read as a key
+
+:::note
+Only when [variant normalization](../customize/) is "Off", case handling of full-width letters differs slightly from search
+(search ignores case only for ASCII letters, while Smart Playlists ignore it for full-width letters too). With the default setting they are the same.
+:::
 
 ## Folder hierarchy
 

@@ -240,6 +240,10 @@ pub const FIELDS: &[&str] = &[
     "key",
     "keyCamelot",
     "energy",
+    // 検索と同じ条件を表すためのフィールド (#127。「検索をスマートプレイリストとして保存」)。
+    "anyText",
+    "analyzed",
+    "missing",
 ];
 
 /// 並び替えに使えるフィールド名 ([`compare_field`] の分岐と一致させる)。
@@ -373,11 +377,43 @@ fn field_value(t: &Track, a: Option<&TrackAnalysis>, field: &str) -> FieldVal {
             .and_then(|x| x.energy)
             .map(FieldVal::Num)
             .unwrap_or(FieldVal::None),
+        // 検索のフリーテキストと同じ 6 列 (曲名・アーティスト・アルバム・アルバムアーティスト・
+        // ジャンル・コメント) を改行でつないだもの (DB の search_text と同じ形。#127)。
+        // 「含む」は 6 列のどれかに含まれることと同じ (値は 1 行なので列をまたいで一致しない)。
+        // 6 列とも空なら値なし。
+        crate::search_query::ANY_TEXT_FIELD => {
+            let cols = [
+                &t.name,
+                &t.artist,
+                &t.album,
+                &t.album_artist,
+                &t.genre,
+                &t.comments,
+            ];
+            if cols.iter().all(|c| c.as_deref().unwrap_or("").is_empty()) {
+                FieldVal::None
+            } else {
+                FieldVal::Str(
+                    cols.iter()
+                        .map(|c| c.as_deref().unwrap_or(""))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            }
+        }
+        // 解析結果があるか (検索の `analyzed:`)。
+        "analyzed" => ob(a.is_some()),
+        // 実ファイルが見つからない (リンク切れ) か (検索の `missing:`)。
+        "missing" => ob(!t.file_exists),
         _ => FieldVal::None,
     }
 }
 
 fn str_op(s: &str, r: &SmartRule, level: FoldLevel) -> bool {
+    // タグ単位の一致は検索の `genre:` と同じ関数 (fold の扱いも同じ)。正規化前の値を渡す。
+    if r.op == SmartOp::HasTag {
+        return crate::db::tracks::genre_has_tags(s, &r.value, level);
+    }
     // Off でも従来の大小無視は保つため to_lowercase を使う。
     // Light 以上は fold が小文字化を含むので、全レベルで大小無視は維持される。
     let normalize = |x: &str| {
@@ -404,6 +440,8 @@ fn str_op(s: &str, r: &SmartRule, level: FoldLevel) -> bool {
         SmartOp::Exists | SmartOp::NotExists => true,
         // 相対日付は rule_matches が先に判定する (ここには来ない)。
         SmartOp::InLast | SmartOp::NotInLast => false,
+        // 先頭で判定済み。
+        SmartOp::HasTag => false,
     }
 }
 
@@ -424,7 +462,7 @@ fn num_op(n: f64, r: &SmartRule) -> bool {
         SmartOp::StartsWith => n.to_string().starts_with(r.value.trim()),
         SmartOp::EndsWith => n.to_string().ends_with(r.value.trim()),
         SmartOp::Exists | SmartOp::NotExists => true,
-        SmartOp::InLast | SmartOp::NotInLast => false,
+        SmartOp::InLast | SmartOp::NotInLast | SmartOp::HasTag => false,
     }
 }
 
@@ -2013,10 +2051,70 @@ mod tests {
         assert!(!m(&t, "podcast", SmartOp::Is, "1"));
         for f in FIELDS {
             assert!(
-                SORT_FIELDS.contains(f) || ["key", "keyCamelot", "energy"].contains(f),
+                // 解析値と、検索と同じ条件を表すためのフィールド (#127) は条件専用。
+                SORT_FIELDS.contains(f)
+                    || [
+                        "key",
+                        "keyCamelot",
+                        "energy",
+                        "anyText",
+                        "analyzed",
+                        "missing"
+                    ]
+                    .contains(f),
                 "{f} は並び替えにも使えること"
             );
         }
+    }
+
+    /// 検索と同じ条件を表すためのフィールド・演算子 (#127)。
+    #[test]
+    fn search_equivalent_fields_and_has_tag() {
+        let mut t = track(1, "Daft Punk", None, None);
+        t.name = Some("One More Time".into());
+        t.genre = Some("Deep House;Techno".into());
+        t.comments = Some("club classic".into());
+        let m = |t: &Track, a: Option<&TrackAnalysis>, field: &str, op, v: &str| {
+            matches_lvl(
+                t,
+                a,
+                &crit(true, vec![rule(field, op, v)], vec![]),
+                FoldLevel::Standard,
+            )
+        };
+        // anyText: 6 列のどれかに含む。列をまたいでは一致しない。
+        assert!(m(&t, None, "anyText", SmartOp::Contains, "daft"));
+        assert!(m(&t, None, "anyText", SmartOp::Contains, "CLASSIC"));
+        assert!(m(&t, None, "anyText", SmartOp::Contains, "techno"));
+        assert!(!m(&t, None, "anyText", SmartOp::Contains, "time daft"));
+        assert!(m(&t, None, "anyText", SmartOp::NotContains, "aphex"));
+        let empty = Track {
+            name: None,
+            artist: None,
+            album: None,
+            album_artist: None,
+            genre: None,
+            comments: None,
+            ..t.clone()
+        };
+        assert!(m(&empty, None, "anyText", SmartOp::NotExists, ""));
+        // hasTag: タグ単位 (DeepHouse の部分一致はしない)。複数タグは全部を持つ。
+        assert!(m(&t, None, "genre", SmartOp::HasTag, "house"));
+        assert!(m(&t, None, "genre", SmartOp::HasTag, "deep techno"));
+        assert!(!m(&t, None, "genre", SmartOp::HasTag, "deephouse"));
+        assert!(!m(&t, None, "genre", SmartOp::HasTag, "house trance"));
+        assert!(!m(&t, None, "bpm", SmartOp::HasTag, "1"));
+        // analyzed: 解析結果の有無。missing: リンク切れ。
+        let a = analysis_bpm(1, 120.0);
+        assert!(m(&t, Some(&a), "analyzed", SmartOp::Is, "1"));
+        assert!(m(&t, None, "analyzed", SmartOp::Is, "0"));
+        assert!(m(
+            &t,
+            None,
+            "missing",
+            SmartOp::Is,
+            if t.file_exists { "0" } else { "1" }
+        ));
     }
 
     /// then_by: 第 1 キーが同順位なら第 2 キー以降で並べる。

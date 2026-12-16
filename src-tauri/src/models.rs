@@ -766,6 +766,10 @@ pub enum SmartOp {
     InLast,
     /// [`SmartOp::InLast`] の否定。日付が無い曲も一致する (isNot / notContains と同じ扱い)。
     NotInLast,
+    /// 値を空白 (と `;` `,`) で区切ったタグを **すべて** 持つ (タグ単位の完全一致)。検索構文
+    /// `genre:` と同じ判定 (`db::tracks::genre_has_tags`、docs/genre/design.md §3)。
+    /// エディタではジャンルにだけ出す (#127)。数値のフィールドでは一致しない。
+    HasTag,
 }
 
 // === Audio file conversion ===

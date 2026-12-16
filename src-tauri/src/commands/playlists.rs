@@ -31,6 +31,14 @@ pub fn create_smart_playlist(
     Ok(playlist)
 }
 
+/// 検索クエリ (検索欄 + 絞り込みチップ) を、同じ曲に一致するスマートプレイリスト条件にする (#127)。
+/// 同じ意味にできないトークンがあれば `criteria` は null で、`unsupported` にトークンと理由が入る。
+/// DB は読まない (変換は構文だけで決まる)。作成は `create_smart_playlist` で行う。
+#[tauri::command]
+pub fn search_to_smart_criteria(query: String) -> crate::search_query::SearchToSmart {
+    crate::search_query::to_smart_criteria(&query)
+}
+
 #[tauri::command]
 pub fn update_smart_criteria(
     app: AppHandle,

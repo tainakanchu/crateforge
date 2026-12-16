@@ -14,6 +14,8 @@ import { ImportDuplicatesDialog } from "./components/ImportDuplicatesDialog";
 import { RulesPanel } from "./components/rules/RulesPanel";
 import { ConvertDialog } from "./components/ConvertDialog";
 import { SmartPlaylistEditor } from "./components/SmartPlaylistEditor";
+import { SaveSearchDialog } from "./components/SaveSearchDialog";
+import type { SaveSearchTarget } from "./lib/saveSearch";
 import { SettingsDialog } from "./components/SettingsDialog";
 import type { SettingsSection } from "./components/SettingsDialog";
 import { PairingApprovalDialog } from "./components/PairingApprovalDialog";
@@ -273,6 +275,8 @@ export default function App() {
     playlistId: number | null;
     name?: string;
   } | null>(null);
+  // 「検索をスマートプレイリストとして保存」(#127) の対象。null で非表示。
+  const [saveSearch, setSaveSearch] = useState<SaveSearchTarget | null>(null);
   const [installing, setInstalling] = useState(false);
   // 設定ダイアログ (開いているときは表示するセクション)。
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
@@ -871,6 +875,30 @@ export default function App() {
   }, [reloadPlaylists, autoExport, bumpLibraryRevision]);
 
 
+  // 検索から作ったスマートプレイリストを開く (#127)。一覧を読み直して (無い ID は Library に
+  // 戻されるため) から移る。条件はプレイリストに入ったので、検索語と絞り込みチップは解除する
+  // (プレイリストを開くと検索語は解除される。チップも外さないと同じ絞り込みが重なり、
+  // 検索範囲が「ライブラリ全体」ならライブラリ検索のままになる)。
+  const openSavedSearch = useCallback(
+    async (pl: Playlist) => {
+      autoExport.markDirty();
+      bumpLibraryRevision();
+      await reloadPlaylists();
+      const st = useStore.getState();
+      st.clearFilterTags();
+      navigateToPlaylist(
+        {
+          exitTriage: st.exitTriage,
+          setViewMode: st.setViewMode,
+          setSelectedPlaylistId: st.setSelectedPlaylistId,
+          setSearchQuery: st.setSearchQuery,
+        },
+        pl.playlistId,
+      );
+    },
+    [reloadPlaylists, autoExport, bumpLibraryRevision],
+  );
+
   // 取り寄せ / 送信の完了後は、曲一覧に加えて解析結果 (BPM/Key/Energy) も読み直す
   // (取り寄せた解析値がリロードするまで一覧に出なかった: E3)。
   const reloadAfterSync = useCallback(() => {
@@ -983,6 +1011,7 @@ export default function App() {
       playlists: st.playlists,
       recentPlaylistIds: st.recentPlaylistIds,
       rightRailVisible: st.rightRailVisible,
+      trackListQuery: listRef.current.listQuery,
       crateCount: st.crate.length,
       currentTrackId: st.playback.currentTrackId,
       isPlaying: st.playback.isPlaying,
@@ -1116,6 +1145,7 @@ export default function App() {
         openRipDialog: () => setRipOpen(true),
         openRules: () => setRulesOpen(true),
         openSmartEditor: () => setSmartEditor({ playlistId: null }),
+        openSaveSearch: (target) => setSaveSearch(target),
         openAssist,
         invokeHandler: (id: CommandId) => invokeCommandHandler(id),
         hasHandler: (id: CommandId) => hasCommandHandler(id),
@@ -1438,6 +1468,7 @@ export default function App() {
           }
           onOpenM3uExport={openM3uExport}
           onOpenSettings={(section) => setSettingsSection(section ?? "general")}
+          onSaveSearch={() => void runCommand("saveSearchAsSmart", getCommandContextRef.current())}
         />
         {viewMode === "inbox" && !triageMode && (
           <div className="inbox-banner">
@@ -1535,6 +1566,13 @@ export default function App() {
           initialName={smartEditor.name}
           onClose={() => setSmartEditor(null)}
           onSaved={triggerReload}
+        />
+      )}
+      {saveSearch && (
+        <SaveSearchDialog
+          target={saveSearch}
+          onClose={() => setSaveSearch(null)}
+          onSaved={openSavedSearch}
         />
       )}
       {settingsSection && (

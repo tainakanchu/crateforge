@@ -6,6 +6,7 @@ import type {
   SortField,
   SortOrder,
   SmartCriteria,
+  SearchToSmart,
   SmartRestoreReport,
   M3uImportReport,
   M3uExportReport,
@@ -131,6 +132,12 @@ export async function createSmartPlaylist(
   activityGroup?: string,
 ): Promise<Playlist> {
   return invoke("create_smart_playlist", { name, criteria, activityGroup });
+}
+
+/// 検索クエリ (検索欄 + 絞り込みチップ) を、同じ曲に一致するスマート条件にする (#127)。
+/// 表せないトークンがあれば criteria は null で、unsupported にトークンと理由が入る。
+export async function searchToSmartCriteria(query: string): Promise<SearchToSmart> {
+  return invoke("search_to_smart_criteria", { query });
 }
 
 export async function updateSmartCriteria(

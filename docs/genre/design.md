@@ -51,5 +51,6 @@
 ### 対象外 (変えない)
 
 - スマートプレイリストの `Is` / `Contains` 等: iTunes 互換の判定で、genre 文字列全体に対して行う。
+  タグ単位の判定は演算子 `hasTag` (#127 で追加。判定は `genre_has_tags` を共有) を使う。
 - YAML ルールの `field: genre` + `equals` / `contains`: genre 文字列全体に対して行う。
   タグ単位で判定したくなったら別の演算子 (例 `hasTag`) を追加する。

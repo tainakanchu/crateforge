@@ -51,6 +51,7 @@ mod rating;
 mod rbx_cli;
 mod relaunch;
 mod rt;
+mod search_query;
 mod server_identity;
 mod server_mode;
 mod smart;
@@ -532,6 +533,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::playlists::remove_tracks_from_playlist,
             commands::playlists::reorder_playlist_tracks,
             commands::playlists::create_smart_playlist,
+            commands::playlists::search_to_smart_criteria,
             commands::playlists::update_smart_criteria,
             commands::playlists::get_smart_criteria,
             commands::playlists::get_smart_playlist_tracks,
