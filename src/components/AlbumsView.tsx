@@ -16,6 +16,7 @@ import { EmptyState } from "./EmptyState";
 import { ANALYZED_BPM_TITLE, effectiveBpm } from "../lib/bpm";
 import { splitGenre } from "../lib/genre";
 import { albumLabel } from "../lib/unknownLabels";
+import { compareWithSort } from "../lib/sortKey";
 import {
   albumArtistName,
   albumKeyOf as trackAlbumKeyOf,
@@ -71,6 +72,10 @@ interface AlbumVM {
   key: string;
   album: string;
   albumArtist: string; // コンピは "Various Artists"
+  /// 並べ替え用の読み (#156。サーバーの album_sort / album_artist_sort)。クライアント束ねでだけ使う
+  /// (サーバー集約の行はサーバーが並べ済み)。
+  albumSort: string | null;
+  albumArtistSort: string | null;
   isCompilation: boolean;
   trackCount: number;
   coverTrackId: number | null;
@@ -122,6 +127,12 @@ interface TitleEditState {
 
 
 
+/// 曲のアーティスト見出し (album_artist、空なら artist) の読み (#156。サーバーの ARTIST_SORT_EXPR)。
+function artistSortOf(t: Track): string | null {
+  const v = (t.albumArtist ?? "").trim() ? t.sortAlbumArtist : t.sortArtist;
+  return (v ?? "").trim() || null;
+}
+
 /// フォルダごとの不明なアルバム (unkd:) なら代表曲のパスから親フォルダを返す (同じグループの曲は
 /// 同じフォルダなので、どの曲から取っても同じ)。
 function unknownFolderOf(key: string, path: string | null): string | null {
@@ -141,6 +152,8 @@ function albumRowToVM(r: AlbumRow): AlbumVM {
     // (空のままにするとソートで方向によらず末尾へ置ける)。
     album: r.album,
     albumArtist: r.albumArtist,
+    albumSort: null,
+    albumArtistSort: null,
     isCompilation: r.isCompilation,
     trackCount: r.trackCount,
     coverTrackId: r.coverTrackId,
@@ -160,12 +173,23 @@ function albumRowToVM(r: AlbumRow): AlbumVM {
 const ALBUM_SORT_SET = new Set<string>(ALBUM_SORT_FIELDS);
 
 // 文字列比較。空 (null/空白のみ) は方向によらず末尾に置き、sign は非空同士にだけ効かせる。
-function cmpText(a: string | null, b: string | null, sign = 1): number {
+// 並びはサーバーの album_order_by と同じ: 読み (#156) があればそれ、無ければ表示値を畳んで自然順。
+function cmpText(
+  a: string | null,
+  b: string | null,
+  sign = 1,
+  aSort: string | null = null,
+  bSort: string | null = null,
+): number {
   const av = (a ?? "").trim();
   const bv = (b ?? "").trim();
   if (!av || !bv) return av === bv ? 0 : av ? -1 : 1;
-  return sign * av.localeCompare(bv, undefined, { sensitivity: "base", numeric: true });
+  return sign * compareWithSort(aSort, av, bSort, bv);
 }
+const cmpAlbum = (a: AlbumVM, b: AlbumVM, sign = 1) =>
+  cmpText(a.album, b.album, sign, a.albumSort, b.albumSort);
+const cmpAlbumArtist = (a: AlbumVM, b: AlbumVM, sign = 1) =>
+  cmpText(a.albumArtist, b.albumArtist, sign, a.albumArtistSort, b.albumArtistSort);
 
 // null を方向によらず末尾に置く比較 (サーバの `(x IS NULL), x {dir}` と同じ挙動)。
 function cmpNullsLast<T>(
@@ -194,34 +218,34 @@ function albumComparator(
     let c = 0;
     switch (field) {
       case "album":
-        c = cmpText(a.album, b.album, sign) || cmpText(a.albumArtist, b.albumArtist);
+        c = cmpAlbum(a, b, sign) || cmpAlbumArtist(a, b);
         break;
       case "year":
         c =
           cmpNullsLast(a.year, b.year, sign, cmpNum) ||
-          cmpText(a.albumArtist, b.albumArtist) ||
-          cmpText(a.album, b.album);
+          cmpAlbumArtist(a, b) ||
+          cmpAlbum(a, b);
         break;
       case "dateAdded":
         c =
           cmpNullsLast(a.dateAdded || null, b.dateAdded || null, sign, cmpIso) ||
-          cmpText(a.albumArtist, b.albumArtist) ||
-          cmpText(a.album, b.album);
+          cmpAlbumArtist(a, b) ||
+          cmpAlbum(a, b);
         break;
       case "rating":
         c =
           cmpNullsLast(a.rating, b.rating, sign, cmpNum) ||
-          cmpText(a.albumArtist, b.albumArtist) ||
-          cmpText(a.album, b.album);
+          cmpAlbumArtist(a, b) ||
+          cmpAlbum(a, b);
         break;
       case "playCount":
         c =
           sign * cmpNum(a.playCount, b.playCount) ||
-          cmpText(a.albumArtist, b.albumArtist) ||
-          cmpText(a.album, b.album);
+          cmpAlbumArtist(a, b) ||
+          cmpAlbum(a, b);
         break;
       default: // albumArtist
-        c = cmpText(a.albumArtist, b.albumArtist, sign) || cmpText(a.album, b.album);
+        c = cmpAlbumArtist(a, b, sign) || cmpAlbum(a, b);
         break;
     }
     // 最終タイブレーク: 束ねキー (安定化)。
@@ -256,6 +280,10 @@ function groupAlbums(tracks: Track[], sortField: SortField, sortOrder: SortOrder
               ? "Various Artists"
               : t.albumArtist || t.artist || "",
           isCompilation: isCmp,
+          // 読み: アルバムは曲の読みの最大 (下で集約)、アーティストは見出しの出どころに合わせる
+          // (album_artist 由来なら Sort Album Artist、artist 由来なら Sort Artist。コンピは無し)。
+          albumSort: null,
+          albumArtistSort: isCmp ? null : artistSortOf(t),
           folderPath: null,
           trackCount: 0,
           coverTrackId: null,
@@ -299,6 +327,10 @@ function groupAlbums(tracks: Track[], sortField: SortField, sortOrder: SortOrder
     const ratings = ts.map((t) => t.rating).filter((r): r is number => r != null);
     vm.rating = ratings.length ? Math.max(...ratings) : null;
     vm.playCount = ts.reduce((s, t) => s + (t.playCount ?? 0), 0);
+    if (vm.album) {
+      const sorts = ts.map((t) => (t.sortAlbum ?? "").trim()).filter((v) => v);
+      vm.albumSort = sorts.length ? sorts.reduce((a, b) => (b > a ? b : a)) : null;
+    }
     vm.coverTrackId = cover?.trackId ?? null;
     vm.coverPath = cover && cover.fileExists ? cover.locationPath : null;
     vm.folderPath = unknownFolderOf(key, cover?.locationPath ?? null);

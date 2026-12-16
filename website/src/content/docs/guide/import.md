@@ -102,6 +102,9 @@ iTunes のスマートプレイリストは、条件（`Smart Criteria` / `Smart
 - **Key** — **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY）へ、
   Camelot ではなく音楽表記（`Am` / `F#m` / `C` など）で書きます。rekordbox / Serato / Traktor が読むのはこの表記です。
   [手動で上書き](../dj-analysis/)した Key があればそれを優先し、無ければ解析結果を使います。
+- **並べ替え用の読み** — 曲名 / アーティスト / アルバム / アルバムアーティストの読みを、ID3v2 の TSOT / TSOP / TSOA / TSO2、
+  MP4 の sonm / soar / soal / soaa、Vorbis Comments の TITLESORT / ARTISTSORT / ALBUMSORT / ALBUMARTISTSORT へ書きます。
+  読みを空にして保存すると、そのタグも消します（以前の版で取り込んだ曲で、タグにだけある読みは、ほかの項目を編集しても消しません）。
 
 :::note
 iTunes 互換 XML には Key を書き出しません（Apple の plist スキーマにキーを表す標準要素が無いため）。
@@ -147,7 +150,7 @@ rekordbox / Serato / Traktor など、iTunes XML を読み取る DJ ソフトに
 書き出される XML には次が含まれます。
 
 - `Major/Minor Version` / `Date` / `Application Version` / `Library Persistent ID` ヘッダ
-- `Tracks` 辞書（Track ID キー、全フィールド）
+- `Tracks` 辞書（Track ID キー、全フィールド。並べ替え用の読みは `Sort Name` / `Sort Artist` / `Sort Album` / `Sort Album Artist`）
 - `Playlists` 配列（Persistent ID / Parent Persistent ID によるフォルダ階層、`Playlist Items` で trackId 参照）
 - 文字列は `&` `<` `>` を数値文字参照でエスケープ、ファイルパスは `file://` URL に percent-encode
 

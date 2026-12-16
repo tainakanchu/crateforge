@@ -231,6 +231,7 @@ When the client sends `Accept-Encoding: gzip`, large JSON responses (such as the
 - `PATCH /api/tracks/{trackId}` — partially update name / artist / album / genre / year / bpm / rating / composer / comments, etc.
   name / artist / album / genre / year / composer / comments are also reflected in the actual file's tags, while `rating` / `disabled` / `playCount` / `skipCount` are DB-only.
   `rating` is 0–100; a value outside that range returns `400` (nothing is updated). Updating only `rating` does not advance `dateModified`.
+  The sort names `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist` can be updated too (`""` clears one) and are written back to the tags.
 - `PATCH /api/tracks` (`{trackIds, edit}` or `{persistentIds, edit}`) — bulk-update multiple tracks. Specify exactly one of `trackIds` / `persistentIds` (both or neither → `400`).
   Tracks that are not found are returned in `notFound` as the values you sent (trackId / persistentId).
 - `PATCH /api/tracks/batch` (`[{ trackId, edit, expect? }, ...]`) — apply a different edit to each track in one request. `edit` / `expect` take the same shape as the single-track `PATCH`.

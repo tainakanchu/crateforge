@@ -22,7 +22,7 @@ macro_rules! track_columns {
          track_type, disabled, compilation, disc_number, disc_count, \
          track_number, track_count, file_exists, last_played, \
          bitrate_kbps, sample_rate_hz, bit_depth, channels, file_size_bytes, codec, \
-         key_camelot_user, grouping"
+         key_camelot_user, grouping, sort_name, sort_artist, sort_album, sort_album_artist"
     };
 }
 
@@ -38,7 +38,8 @@ pub(crate) const TRACK_COLUMNS_T: &str =
      t.track_type, t.disabled, t.compilation, t.disc_number, t.disc_count, \
      t.track_number, t.track_count, t.file_exists, t.last_played, \
      t.bitrate_kbps, t.sample_rate_hz, t.bit_depth, t.channels, t.file_size_bytes, t.codec, \
-     t.key_camelot_user, t.grouping";
+     t.key_camelot_user, t.grouping, t.sort_name, t.sort_artist, t.sort_album, \
+     t.sort_album_artist";
 
 /// `/api/albums` で返す、ライブラリ内の distinct なアルバム 1 件分の情報。
 /// `sample_track_id` はアートワーク表示用の代表トラック (アルバム内最小 track_id)。
@@ -129,6 +130,15 @@ END"
         )
     };
 }
+
+/// アーティスト表示名 ([`ARTIST_NAME_EXPR`]) の読み (#156)。表示名が album_artist 由来なら
+/// Sort Album Artist、artist 由来なら Sort Artist、コンピレーション (Various Artists) は無し (NULL)。
+/// 読みが無い (NULL) なら並べ替えは表示名で行う (`sort_key`)。
+const ARTIST_SORT_EXPR: &str = "CASE \
+  WHEN compilation = 1 THEN NULL \
+  WHEN nullif(trim(album_artist),'') IS NOT NULL THEN nullif(trim(sort_album_artist),'') \
+  ELSE nullif(trim(sort_artist),'') \
+END";
 
 /// アルバム束ねキーの算出式。get_albums の GROUP BY と get_album_tracks の WHERE で同一に使う。
 /// - album が空/NULL (= 「不明なアルバム」。#281):
@@ -340,6 +350,27 @@ fn sort_field_to_column(sort_field: &str) -> Option<(&'static str, bool)> {
     }
 }
 
+/// 読み (Sort 項目) を持つ表示列 → 読みの列 (#156)。
+fn sort_column_for(col: &str) -> Option<&'static str> {
+    match col {
+        "name" => Some("sort_name"),
+        "artist" => Some("sort_artist"),
+        "album" => Some("sort_album"),
+        "album_artist" => Some("sort_album_artist"),
+        _ => None,
+    }
+}
+
+/// 文字列列の並べ替えのキー式 (`COLLATE NATSORT` の前に置く)。読みを持つ列 (曲名・アーティスト・
+/// アルバム・アルバムアーティスト) は `sort_key(読み, 表示値)` (#156。`db::register_functions`)、
+/// それ以外は列そのもの。
+fn text_sort_key_expr(prefix: &str, col: &str) -> String {
+    match sort_column_for(col) {
+        Some(sort_col) => format!("sort_key({prefix}{sort_col}, {prefix}{col})"),
+        None => format!("{prefix}{col}"),
+    }
+}
+
 /// アルバム粒度の ORDER BY 句を組み立てる。
 /// SQL インジェクション防止のため sort_field/sort_order は match で固定文字列に変換する。
 /// 全分岐の末尾に `album_key ASC` を足して並びを一意にする (build_order_by の track_id 相当)。
@@ -352,27 +383,22 @@ fn album_order_by(sort_field: Option<&str>, sort_order: Option<&str>) -> String 
         "ASC"
     };
     // 空 (不明なアルバム / アーティスト) は方向によらず末尾 (フロントの cmpText と同じ)。
+    // 名前は読み (#156) を考慮したキーで比べる。album_sort / album_artist_sort は album_agg_sql が
+    // 集約する読み (アルバム内の曲の読みの MAX。Various Artists・不明なアルバムのフォルダは NULL)。
+    const AA: &str = "sort_key(album_artist_sort, album_artist) COLLATE NATSORT";
+    const AL: &str = "sort_key(album_sort, album) COLLATE NATSORT";
     let head = match sort_field {
-        Some("albumArtist") => format!(
-            "(album_artist = ''), album_artist COLLATE NATSORT {dir}, (album = ''), album COLLATE NATSORT ASC"
-        ),
-        Some("album") => format!(
-            "(album = ''), album COLLATE NATSORT {dir}, (album_artist = ''), album_artist COLLATE NATSORT ASC"
-        ),
-        Some("year") => format!(
-            "(year IS NULL), year {dir}, album_artist COLLATE NATSORT ASC, album COLLATE NATSORT ASC"
-        ),
-        Some("dateAdded") => format!(
-            "(date_added IS NULL), date_added {dir}, album_artist COLLATE NATSORT ASC, album COLLATE NATSORT ASC"
-        ),
-        Some("rating") => format!(
-            "(rating IS NULL), rating {dir}, album_artist COLLATE NATSORT ASC, album COLLATE NATSORT ASC"
-        ),
-        Some("playCount") => {
-            format!("play_count {dir}, album_artist COLLATE NATSORT ASC, album COLLATE NATSORT ASC")
+        Some("albumArtist") => {
+            format!("(album_artist = ''), {AA} {dir}, (album = ''), {AL} ASC")
         }
-        _ => "(album_artist = ''), album_artist COLLATE NATSORT ASC, (album = ''), album COLLATE NATSORT ASC"
-            .to_string(),
+        Some("album") => format!("(album = ''), {AL} {dir}, (album_artist = ''), {AA} ASC"),
+        Some("year") => format!("(year IS NULL), year {dir}, {AA} ASC, {AL} ASC"),
+        Some("dateAdded") => {
+            format!("(date_added IS NULL), date_added {dir}, {AA} ASC, {AL} ASC")
+        }
+        Some("rating") => format!("(rating IS NULL), rating {dir}, {AA} ASC, {AL} ASC"),
+        Some("playCount") => format!("play_count {dir}, {AA} ASC, {AL} ASC"),
+        _ => format!("(album_artist = ''), {AA} ASC, (album = ''), {AL} ASC"),
     };
     format!("{head}, album_key ASC")
 }
@@ -387,11 +413,13 @@ fn artist_order_by(sort_field: Option<&str>, sort_order: Option<&str>) -> String
     } else {
         "ASC"
     };
+    // 名前は読み (#156。get_artists_matching が集約する name_sort) を考慮したキーで比べる。
+    const NAME: &str = "sort_key(name_sort, name) COLLATE NATSORT";
     let head = match sort_field {
-        Some("trackCount") => format!("track_count {dir}, name COLLATE NATSORT ASC"),
-        Some("albumCount") => format!("album_count {dir}, name COLLATE NATSORT ASC"),
+        Some("trackCount") => format!("track_count {dir}, {NAME} ASC"),
+        Some("albumCount") => format!("album_count {dir}, {NAME} ASC"),
         // 不明なアーティスト (空文字) は方向によらず末尾。
-        _ => format!("(name = ''), name COLLATE NATSORT {dir}"),
+        _ => format!("(name = ''), {NAME} {dir}"),
     };
     format!("{head}, artist_key ASC")
 }
@@ -409,6 +437,7 @@ fn album_agg_sql(base_where: &str, filter: &str, order_by: &str, tail: &str) -> 
                 ({key}) AS album_key,
                 ({artist}) AS artist_key,
                 ({artist_name}) AS artist_name,
+                ({artist_sort}) AS artist_sort,
                 ROW_NUMBER() OVER (
                   PARTITION BY ({key})
                   ORDER BY file_exists DESC, (disc_number IS NULL), disc_number,
@@ -442,7 +471,16 @@ fn album_agg_sql(base_where: &str, filter: &str, order_by: &str, tail: &str) -> 
               MAX(rating)                                                        AS rating,
               COALESCE(SUM(play_count),0)                                        AS play_count,
               MIN(bpm)                                                           AS bpm_min,
-              MAX(bpm)                                                           AS bpm_max
+              MAX(bpm)                                                           AS bpm_max,
+              -- 並べ替え用の読み (#156。album_order_by が使う)。album_artist と同じ分岐で選ぶ。
+              CASE WHEN album_key LIKE 'unk%' THEN NULL
+                   ELSE MAX(nullif(trim(sort_album),'')) END                     AS album_sort,
+              CASE WHEN album_key LIKE 'unka:%' THEN MAX(CASE WHEN rn=1 THEN artist_sort END)
+                   WHEN album_key LIKE 'unkd:%' THEN NULL
+                   WHEN MAX(compilation) = 1
+                     OR COUNT(DISTINCT lower(trim({aa_or_artist}))) > 1
+                   THEN NULL
+                   ELSE MAX(artist_sort) END                                     AS album_artist_sort
             FROM base
             {filter}
             GROUP BY album_key
@@ -452,6 +490,7 @@ fn album_agg_sql(base_where: &str, filter: &str, order_by: &str, tail: &str) -> 
         key = ALBUM_KEY_EXPR,
         artist = artist_key_expr(),
         artist_name = ARTIST_NAME_EXPR,
+        artist_sort = ARTIST_SORT_EXPR,
         aa_or_artist = ALBUM_ARTIST_OR_ARTIST_EXPR,
     )
 }
@@ -749,12 +788,21 @@ pub(super) fn build_order_by(
     // 主キー (値なしは方向によらず最後)。bpm は実効 BPM (タグ ?? 解析値) で並べる。
     // 文字列列は NULL に加えて空文字・空白のみも「値なし」とみなす (コンピレーションの
     // 空アルバムアーティストは API で消すと '' になる。album_order_by / フロントの cmpText と同じ)。
+    // 値なしの判定は表示値で行い、並びは読み (#156) を考慮したキーで決める。
     let key = if col == "bpm" {
         effective_bpm_expr(prefix)
     } else {
         format!("{prefix}{col}")
     };
-    let mut order = format!("{}, {key}{collate} {dir}", missing_last(&key, is_text));
+    let order_key = if is_text {
+        text_sort_key_expr(prefix, col)
+    } else {
+        key.clone()
+    };
+    let mut order = format!(
+        "{}, {order_key}{collate} {dir}",
+        missing_last(&key, is_text)
+    );
 
     // アルバム文脈のソートだけ、収録順のタイブレークを足す (主キーと同じ列はスキップ)。
     if matches!(
@@ -768,8 +816,13 @@ pub(super) fn build_order_by(
             let tb_is_text = tb == "album" || tb == "name";
             let tb_collate = if tb_is_text { " COLLATE NATSORT" } else { "" };
             let tb_key = format!("{prefix}{tb}");
+            let tb_order_key = if tb_is_text {
+                text_sort_key_expr(prefix, tb)
+            } else {
+                tb_key.clone()
+            };
             order.push_str(&format!(
-                ", {}, {tb_key}{tb_collate} ASC",
+                ", {}, {tb_order_key}{tb_collate} ASC",
                 missing_last(&tb_key, tb_is_text)
             ));
         }
@@ -782,7 +835,7 @@ pub(super) fn build_order_by(
 
 /// ライブラリ / 検索の一覧の既定の並び (sort_field が無い・無効なとき)。同名の曲の相対順が
 /// 決まらないとページ間で重複・取りこぼしが起きるので、track_id で一意にする。
-const LIBRARY_DEFAULT_ORDER: &str = "name COLLATE NATSORT ASC, track_id ASC";
+const LIBRARY_DEFAULT_ORDER: &str = "sort_key(sort_name, name) COLLATE NATSORT ASC, track_id ASC";
 
 /// アルバム表示の対象範囲。既定 (どちらも None) はライブラリ全体。
 #[derive(Debug, Default, Clone, Copy)]
@@ -894,6 +947,17 @@ impl Database {
             .get_str("Kind")
             .and_then(crate::metadata::tech::codec_from_itunes_kind);
         let xml_grouping = raw.get_str("Grouping").filter(|g| !g.trim().is_empty());
+        // 並べ替え用の読み (#156)。空白のみは欠損扱い。
+        let xml_sort = |key: &str| {
+            raw.get_str(key)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let xml_sort_name = xml_sort("Sort Name");
+        let xml_sort_artist = xml_sort("Sort Artist");
+        let xml_sort_album = xml_sort("Sort Album");
+        let xml_sort_album_artist = xml_sort("Sort Album Artist");
 
         if let Some((track_id, local_modified, local_path)) = matched {
             claimed_track_ids.insert(track_id);
@@ -919,7 +983,9 @@ impl Database {
                          total_time_ms = ?10, track_number = ?11, track_count = ?12,
                          disc_number = ?13, disc_count = ?14, compilation = ?15,
                          track_type = ?16, date_added = ?17, date_modified = ?18,
-                         search_text = ?19, grouping = ?21
+                         search_text = ?19, grouping = ?21,
+                         sort_name = ?22, sort_artist = ?23, sort_album = ?24,
+                         sort_album_artist = ?25
                      WHERE track_id = ?20",
                     params![
                         raw.get_str("Name"),
@@ -943,21 +1009,29 @@ impl Database {
                         search_text,
                         track_id,
                         xml_grouping,
+                        xml_sort_name,
+                        xml_sort_artist,
+                        xml_sort_album,
+                        xml_sort_album_artist,
                     ],
                 )?;
             }
 
             // 技術メタデータ (#171) は未取得 (NULL) の列だけ XML の値で埋める。
             // 実ファイルから読んだ値の方が正確なので上書きはしない。
-            // グルーピングも未設定 (NULL/空) のときだけ XML の値で埋める (XML が新しくない再取り込みでも
-            // 既存ライブラリに後付けできるように)。
+            // グルーピング・並べ替え用の読み (#156) も未設定 (NULL/空) のときだけ XML の値で埋める
+            // (XML が新しくない再取り込みでも既存ライブラリに後付けできるように)。
             self.conn.execute(
                 "UPDATE tracks SET
                      bitrate_kbps = COALESCE(bitrate_kbps, ?1),
                      sample_rate_hz = COALESCE(sample_rate_hz, ?2),
                      file_size_bytes = COALESCE(file_size_bytes, ?3),
                      codec = COALESCE(codec, ?4),
-                     grouping = COALESCE(NULLIF(grouping, ''), ?6)
+                     grouping = COALESCE(NULLIF(grouping, ''), ?6),
+                     sort_name = COALESCE(NULLIF(sort_name, ''), ?7),
+                     sort_artist = COALESCE(NULLIF(sort_artist, ''), ?8),
+                     sort_album = COALESCE(NULLIF(sort_album, ''), ?9),
+                     sort_album_artist = COALESCE(NULLIF(sort_album_artist, ''), ?10)
                  WHERE track_id = ?5",
                 params![
                     xml_bitrate,
@@ -965,7 +1039,11 @@ impl Database {
                     xml_size,
                     xml_codec,
                     track_id,
-                    xml_grouping
+                    xml_grouping,
+                    xml_sort_name,
+                    xml_sort_artist,
+                    xml_sort_album,
+                    xml_sort_album_artist,
                 ],
             )?;
 
@@ -1023,8 +1101,9 @@ impl Database {
                  date_added, date_modified, bpm, comments, location_raw, location_path,
                  track_type, disabled, compilation, disc_number, disc_count,
                  track_number, track_count, file_exists, last_played, search_text,
-                 bitrate_kbps, sample_rate_hz, file_size_bytes, codec, grouping)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34)",
+                 bitrate_kbps, sample_rate_hz, file_size_bytes, codec, grouping,
+                 sort_name, sort_artist, sort_album, sort_album_artist)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38)",
                 params![
                     track_id,
                     persistent_id,
@@ -1060,6 +1139,10 @@ impl Database {
                     xml_size,
                     xml_codec,
                     xml_grouping,
+                    xml_sort_name,
+                    xml_sort_artist,
+                    xml_sort_album,
+                    xml_sort_album_artist,
                 ],
             ) {
                 Ok(_) => {
@@ -1493,6 +1576,23 @@ impl Database {
         set_str!(album, "album");
         set_str!(genre, "genre");
         set_str!(comments, "comments");
+        // 並べ替え用の読み (#156)。空文字 (CheckedTrackEdit が trim 済み) は未設定 = NULL に戻す。
+        macro_rules! set_sort {
+            ($field:ident, $col:literal) => {
+                if let Some(v) = &edits.$field {
+                    if v.is_empty() {
+                        sets.push(concat!($col, " = NULL"));
+                    } else {
+                        sets.push(concat!($col, " = ?"));
+                        values.push(rusqlite::types::Value::Text(v.clone()));
+                    }
+                }
+            };
+        }
+        set_sort!(sort_name, "sort_name");
+        set_sort!(sort_artist, "sort_artist");
+        set_sort!(sort_album, "sort_album");
+        set_sort!(sort_album_artist, "sort_album_artist");
 
         // 検索対象列 (name/artist/album/album_artist/genre/comments) のいずれかが変われば
         // 更新後に search_text を再計算する (composer は検索対象外なので無視)。
@@ -1676,6 +1776,31 @@ impl Database {
         self.conn.execute(
             "UPDATE tracks SET skip_count = COALESCE(skip_count, 0) + 1 WHERE track_id = ?1",
             params![track_id],
+        )?;
+        Ok(())
+    }
+
+    /// 取り込み時にタグから読んだ並べ替え用の読み (#156) を後付けで設定する。
+    /// `None` の項目は触らない (既存の値を残す)。
+    pub fn set_track_sort_fields(
+        &self,
+        track_id: i64,
+        sort: &crate::models::SortFields,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET
+                 sort_name = COALESCE(?1, sort_name),
+                 sort_artist = COALESCE(?2, sort_artist),
+                 sort_album = COALESCE(?3, sort_album),
+                 sort_album_artist = COALESCE(?4, sort_album_artist)
+             WHERE track_id = ?5",
+            params![
+                sort.name,
+                sort.artist,
+                sort.album,
+                sort.album_artist,
+                track_id
+            ],
         )?;
         Ok(())
     }
@@ -2199,6 +2324,7 @@ impl Database {
             "WITH base AS (
               SELECT
                 ({name}) AS artist_name,
+                ({artist_sort}) AS artist_sort,
                 ({artist}) AS artist_key,
                 ({key}) AS album_key,
                 track_id,
@@ -2219,12 +2345,14 @@ impl Database {
               COUNT(DISTINCT album_key)                                    AS album_count,
               COUNT(*)                                                     AS track_count,
               MAX(CASE WHEN rn=1 THEN track_id END)                        AS artwork_track_id,
-              MAX(CASE WHEN rn=1 AND file_exists=1 THEN location_path END) AS artwork_location_path
+              MAX(CASE WHEN rn=1 AND file_exists=1 THEN location_path END) AS artwork_location_path,
+              MAX(artist_sort)                                             AS name_sort
             FROM base
             GROUP BY artist_key
             ORDER BY {order}
             LIMIT ? OFFSET ?",
             name = ARTIST_NAME_EXPR,
+            artist_sort = ARTIST_SORT_EXPR,
             artist = artist_key_expr(),
             key = ALBUM_KEY_EXPR,
             order = artist_order_by(sort_field, sort_order),
@@ -2502,7 +2630,23 @@ impl CheckedTrackEdit {
                 return Err(InvalidTrackEdit::Rating(rating));
             }
         }
+        for v in [
+            &mut edit.sort_name,
+            &mut edit.sort_artist,
+            &mut edit.sort_album,
+            &mut edit.sort_album_artist,
+        ] {
+            // 読みは前後の空白を落とす。空 (空白のみ) は「未設定に戻す」(DB は NULL)。
+            if let Some(s) = v {
+                *s = s.trim().to_string();
+            }
+        }
         Ok(Self(edit))
+    }
+
+    /// 検証・正規化済みの中身。
+    pub fn as_edit(&self) -> &TrackEdit {
+        &self.0
     }
 }
 
@@ -2569,6 +2713,10 @@ pub fn row_to_track(row: &rusqlite::Row) -> rusqlite::Result<Track> {
         // SELECT * 経由 (列順がスキーマ順) でも引けるよう列名で取る。
         key_camelot_user: row.get("key_camelot_user")?,
         grouping: row.get("grouping")?,
+        sort_name: row.get("sort_name")?,
+        sort_artist: row.get("sort_artist")?,
+        sort_album: row.get("sort_album")?,
+        sort_album_artist: row.get("sort_album_artist")?,
     })
 }
 
@@ -2868,8 +3016,9 @@ mod tests {
         }
         assert_eq!(
             album_order_by(Some("year"), Some("desc")),
-            "(year IS NULL), year DESC, album_artist COLLATE NATSORT ASC, \
-             album COLLATE NATSORT ASC, album_key ASC"
+            "(year IS NULL), year DESC, \
+             sort_key(album_artist_sort, album_artist) COLLATE NATSORT ASC, \
+             sort_key(album_sort, album) COLLATE NATSORT ASC, album_key ASC"
         );
     }
 
@@ -3474,6 +3623,193 @@ mod tests {
         );
     }
 
+    /// 日本語の曲名は畳んだキー (カタカナ→ひらがな・全角半角・大文字小文字) でかな順に近く並び、
+    /// 読み (Sort Name) があれば表示値より優先する (#156)。一覧・検索・静的プレイリスト・既定の並び。
+    #[test]
+    fn japanese_titles_sort_by_folded_key_and_sort_name() {
+        let db = Database::open_memory().unwrap();
+        // (track_id, name, sort_name)
+        for (id, name, sort_name) in [
+            (1, "さくら", None),
+            (2, "アイ", None),
+            (3, "海", Some("うみ")),
+            (4, "ｶｾﾞ", None),
+            (5, "Zebra", None),
+            (6, "apple", None),
+            (7, "空", None),
+            (8, "東京", Some("  ")), // 空白のみの読みは無いのと同じ
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO tracks (track_id, name, sort_name, artist, album, file_exists)
+                     VALUES (?1, ?2, ?3, 'A', 'X', 1)",
+                    params![id, name, sort_name],
+                )
+                .unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO playlist_tracks (playlist_id, track_id, sort_index) VALUES (1, ?1, ?1)",
+                    params![id],
+                )
+                .unwrap();
+        }
+        let ids =
+            |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
+        // 英字 → かな (五十音順に近い。うみ は読みで か より前) → 漢字 (読みが無いものは文字コード順:
+        // 東 U+6771 < 空 U+7A7A)。
+        let expected = vec![6, 5, 2, 3, 4, 1, 8, 7];
+        assert_eq!(
+            ids(db.get_tracks(100, 0, Some("name"), Some("asc")).unwrap()),
+            expected
+        );
+        assert_eq!(ids(db.get_tracks(100, 0, None, None).unwrap()), expected);
+        let mut desc = expected.clone();
+        desc.reverse();
+        assert_eq!(
+            ids(db.get_tracks(100, 0, Some("name"), Some("desc")).unwrap()),
+            desc
+        );
+        // 静的プレイリストの並べ替え (build_order_by "t.") も同じキー。
+        let order = super::build_order_by(Some("name"), Some("asc"), "t.", "t.track_id");
+        let sql = format!(
+            "SELECT t.track_id FROM tracks t JOIN playlist_tracks pt ON pt.track_id = t.track_id
+             WHERE pt.playlist_id = 1 ORDER BY {order}"
+        );
+        let got: Vec<i64> = db
+            .conn
+            .prepare(&sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(got, expected);
+    }
+
+    /// アーティスト・アルバム順でも読み (Sort Artist / Sort Album / Sort Album Artist) を使い、
+    /// 同じアルバム内は従来どおり収録順 (#156)。
+    #[test]
+    fn artist_and_album_sorts_use_sort_fields() {
+        let db = Database::open_memory().unwrap();
+        // (track_id, artist, sort_artist, album, sort_album, track_number)
+        for (id, artist, sort_artist, album, sort_album, no) in [
+            (1, "米津玄師", Some("よねづけんし"), "STRAY SHEEP", None, 2),
+            (2, "米津玄師", Some("よねづけんし"), "STRAY SHEEP", None, 1),
+            (
+                3,
+                "あいみょん",
+                None,
+                "瞬間的シックスセンス",
+                Some("しゅんかんてきしっくすせんす"),
+                1,
+            ),
+            (4, "サカナクション", None, "魚図鑑", Some("さかなずかん"), 1),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO tracks (track_id, name, artist, sort_artist, album, sort_album,
+                                         track_number, file_exists)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                    params![
+                        id,
+                        format!("t{id}"),
+                        artist,
+                        sort_artist,
+                        album,
+                        sort_album,
+                        no
+                    ],
+                )
+                .unwrap();
+        }
+        let ids =
+            |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
+        // あいみょん < さかなくしょん < よねづけんし (米津玄師は読みで よ の位置)。アルバム内は曲番号順。
+        assert_eq!(
+            ids(db.get_tracks(100, 0, Some("artist"), Some("asc")).unwrap()),
+            vec![3, 4, 2, 1]
+        );
+        // アルバム: STRAY SHEEP (英字) < さかなずかん < しゅんかんてき…
+        assert_eq!(
+            ids(db.get_tracks(100, 0, Some("album"), Some("asc")).unwrap()),
+            vec![2, 1, 4, 3]
+        );
+
+        // Albums ビュー: アルバムアーティストが無いので artist とその読みで並ぶ。
+        let albums = |field: &str| {
+            db.get_albums(Some(field), Some("asc"), 100, 0)
+                .unwrap()
+                .into_iter()
+                .map(|a| a.album)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            albums("albumArtist"),
+            vec!["瞬間的シックスセンス", "魚図鑑", "STRAY SHEEP"]
+        );
+        assert_eq!(
+            albums("album"),
+            vec!["STRAY SHEEP", "魚図鑑", "瞬間的シックスセンス"]
+        );
+
+        // Artists ビューも同じ読みで並ぶ。
+        let artists: Vec<String> = db
+            .get_artists(Some("name"), Some("asc"), 100, 0)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(artists, vec!["あいみょん", "サカナクション", "米津玄師"]);
+
+        // アルバムアーティストがあれば Sort Album Artist を使う (Sort Artist ではない)。
+        db.conn
+            .execute(
+                "UPDATE tracks SET album_artist = '米津玄師', sort_album_artist = 'Kenshi'
+                 WHERE track_id IN (1, 2)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            albums("albumArtist"),
+            vec!["STRAY SHEEP", "瞬間的シックスセンス", "魚図鑑"]
+        );
+    }
+
+    /// 読みの編集: 前後の空白を落として保存し、空 (空白のみ) は未設定 (NULL) に戻す (#156)。
+    #[test]
+    fn update_track_sets_and_clears_sort_fields() {
+        let db = Database::open_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO tracks (track_id, name, file_exists) VALUES (1, '海', 1)",
+                [],
+            )
+            .unwrap();
+        let edit = crate::models::TrackEdit {
+            sort_name: Some("  うみ ".into()),
+            sort_artist: Some("あーてぃすと".into()),
+            ..Default::default()
+        };
+        db.update_track(1, &checked(&edit)).unwrap();
+        let t = db.get_track_by_track_id(1).unwrap().unwrap();
+        assert_eq!(t.sort_name.as_deref(), Some("うみ"));
+        assert_eq!(t.sort_artist.as_deref(), Some("あーてぃすと"));
+        assert_eq!(t.sort_album, None);
+
+        let edit = crate::models::TrackEdit {
+            sort_name: Some("   ".into()),
+            ..Default::default()
+        };
+        db.update_track(1, &checked(&edit)).unwrap();
+        let t = db.get_track_by_track_id(1).unwrap().unwrap();
+        assert_eq!(t.sort_name, None);
+        assert_eq!(t.sort_artist.as_deref(), Some("あーてぃすと"));
+        // JSON は camelCase (sortName など)。
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["sortArtist"], "あーてぃすと");
+        assert!(v.as_object().unwrap().contains_key("sortName"));
+    }
+
     /// 文字列列のソートでは NULL・空文字・空白のみを「値なし」として昇順・降順とも末尾に置く
     /// (コンピレーションの空アルバムアーティストが先頭に来ていた不具合)。
     /// 一覧 (get_tracks)・検索 (search_tracks)・静的プレイリスト (build_order_by "t.") の 3 経路。
@@ -3497,8 +3833,10 @@ mod tests {
         }
         let ids =
             |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
+        // 値なし (NULL・空・空白のみ) どうしは並べ替えのキー (#156 の sort_key) が同じ NULL なので、
+        // 方向によらず track_id 順。
         let asc = vec![5, 4, 1, 2, 3];
-        let desc = vec![4, 5, 3, 2, 1];
+        let desc = vec![4, 5, 1, 2, 3];
         assert_eq!(
             ids(db
                 .get_tracks(100, 0, Some("albumArtist"), Some("asc"))
@@ -3565,7 +3903,8 @@ mod tests {
             .into_iter()
             .map(|t| t.track_id)
             .collect();
-        assert_eq!(got, vec![5, 3, 2, 1, 4]);
+        // 空のアルバムどうしは track_id 順 (並べ替えのキーがどれも NULL)。
+        assert_eq!(got, vec![5, 3, 1, 2, 4]);
     }
 
     /// 数値列は従来どおり NULL のみを末尾に置く (TRIM を挟まない)。
@@ -3576,7 +3915,8 @@ mod tests {
         let sql = super::build_order_by(Some("albumArtist"), Some("asc"), "", "x");
         assert!(
             sql.starts_with(
-                "(NULLIF(TRIM(album_artist), '') IS NULL), album_artist COLLATE NATSORT ASC"
+                "(NULLIF(TRIM(album_artist), '') IS NULL), \
+                 sort_key(sort_album_artist, album_artist) COLLATE NATSORT ASC"
             ),
             "{sql}"
         );
@@ -4028,12 +4368,12 @@ mod tests {
         }
         assert_eq!(
             artist_order_by(Some("trackCount"), Some("desc")),
-            "track_count DESC, name COLLATE NATSORT ASC, artist_key ASC"
+            "track_count DESC, sort_key(name_sort, name) COLLATE NATSORT ASC, artist_key ASC"
         );
         // 未知フィールドは name 昇順へ (不明なアーティスト = "" は末尾)。
         assert_eq!(
             artist_order_by(Some("bogus"), None),
-            "(name = ''), name COLLATE NATSORT ASC, artist_key ASC"
+            "(name = ''), sort_key(name_sort, name) COLLATE NATSORT ASC, artist_key ASC"
         );
     }
 

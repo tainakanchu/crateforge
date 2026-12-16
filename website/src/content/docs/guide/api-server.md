@@ -232,6 +232,7 @@ loginctl enable-linger $USER           # ログアウト後・再起動後も動
 - `PATCH /api/tracks/{trackId}` — name / artist / album / genre / year / bpm / rating / composer / comments などを部分更新。
   name / artist / album / genre / year / composer / comments などは実ファイルのタグへ書き戻し、`rating` / `disabled` / `playCount` / `skipCount` は DB のみ。
   `rating` は 0〜100 で、範囲外は `400`（何も更新されません）。`rating` だけの更新では `dateModified` は進みません。
+  並べ替え用の読み `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist` も更新でき（`""` で未設定に戻す）、タグにも書き戻します。
 - `PATCH /api/tracks`（`{trackIds, edit}` または `{persistentIds, edit}`） — 複数曲の一括更新。`trackIds` と `persistentIds` はどちらか一方だけ指定します（両方・どちらも無しは `400`）。
   見つからない曲は `notFound` に指定した値（trackId / persistentId）で返ります。
 - `PATCH /api/tracks/batch`（`[{ trackId, edit, expect? }, ...]`） — 曲ごとに違う編集をまとめて適用。`edit` / `expect` は単体の `PATCH` と同じ形です。

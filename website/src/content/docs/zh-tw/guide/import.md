@@ -101,6 +101,9 @@ iTunes 的智慧型播放清單會將條件（`Smart Criteria` / `Smart Info`）
 - **Key** — 寫入 **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY），
   使用的是音樂記法（`Am` / `F#m` / `C` 等）而非 Camelot，因為 rekordbox / Serato / Traktor 讀的正是這種記法。
   若有[手動覆寫](../dj-analysis/)的 Key 則優先使用，否則使用解析結果。
+- **排序用讀音** — 曲名 / 演出者 / 專輯 / 專輯演出者的讀音會寫入 ID3v2 的 TSOT / TSOP / TSOA / TSO2、
+  MP4 的 sonm / soar / soal / soaa、Vorbis Comments 的 TITLESORT / ARTISTSORT / ALBUMSORT / ALBUMARTISTSORT。
+  將讀音清空後儲存，該標籤也會被刪除（以舊版匯入、只存在於標籤中的讀音，在編輯其他項目時不會被刪除）。
 
 :::note
 iTunes 相容 XML 不會寫出 Key（Apple 的 plist schema 沒有代表調性的標準元素）。
@@ -145,7 +148,7 @@ Key 會透過檔案標籤的 InitialKey 傳遞給其他軟體。BPM 則同時也
 匯出的 XML 包含以下內容。
 
 - `Major/Minor Version` / `Date` / `Application Version` / `Library Persistent ID` 標頭
-- `Tracks` 字典（Track ID 鍵，所有欄位）
+- `Tracks` 字典（Track ID 鍵，所有欄位；排序用讀音為 `Sort Name` / `Sort Artist` / `Sort Album` / `Sort Album Artist`）
 - `Playlists` 陣列（依 Persistent ID / Parent Persistent ID 的資料夾階層，以 `Playlist Items` 參照 trackId）
 - 字串會將 `&` `<` `>` 以數值字元參照跳脫，檔案路徑則 percent-encode 為 `file://` URL
 
