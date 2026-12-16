@@ -273,7 +273,10 @@ mod tests {
 
         // Key 上書き / track_id の変更は進む。
         db.conn
-            .execute("UPDATE tracks SET key_camelot_user = '8A' WHERE track_id = 1", [])
+            .execute(
+                "UPDATE tracks SET key_camelot_user = '8A' WHERE track_id = 1",
+                [],
+            )
             .unwrap();
         let g2 = gen(&db);
         assert!(g2 > g1, "key override");
@@ -293,7 +296,10 @@ mod tests {
         let g4 = gen(&db);
         assert!(g4 > g3, "analysis insert");
         db.conn
-            .execute("UPDATE track_analysis SET bpm = 120 WHERE persistent_id = 'P1'", [])
+            .execute(
+                "UPDATE track_analysis SET bpm = 120 WHERE persistent_id = 'P1'",
+                [],
+            )
             .unwrap();
         let g5 = gen(&db);
         assert!(g5 > g4, "analysis update");
@@ -473,7 +479,10 @@ mod tests {
         db.conn
             .execute("INSERT INTO tracks (track_id, name) VALUES (2, 'y')", [])
             .unwrap();
-        assert_eq!(current(&db.conn, "analysis").unwrap().value, after.value + 1);
+        assert_eq!(
+            current(&db.conn, "analysis").unwrap().value,
+            after.value + 1
+        );
     }
 
     /// 復元相当 (bump_epoch) でキーが変わる。別 DB は uid で区別される

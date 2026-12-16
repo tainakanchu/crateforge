@@ -12,8 +12,8 @@ use std::time::SystemTime;
 use rusqlite::Connection;
 use tauri::AppHandle;
 
-use crate::db::backup::check_integrity_at;
 use crate::commands::library::open_db;
+use crate::db::backup::check_integrity_at;
 
 /// 自動ローテーションで残すバックアップ件数の既定値。
 const DEFAULT_KEEP: usize = 5;
@@ -239,7 +239,10 @@ mod tests {
             let db = Database::open(live_dir.path()).unwrap();
             db.set_state(KEY_SERVER_ID, "AAAAAAAAAAAAAAAA").unwrap();
         }
-        assert_eq!(cached_server_id(live_dir.path()).as_deref(), Some("AAAAAAAAAAAAAAAA"));
+        assert_eq!(
+            cached_server_id(live_dir.path()).as_deref(),
+            Some("AAAAAAAAAAAAAAAA")
+        );
 
         let other_dir = tempfile::tempdir().unwrap();
         let backup_path = other_dir.path().join("library-20260101-000000.db");
@@ -249,7 +252,10 @@ mod tests {
             other.backup_to(&backup_path).unwrap();
         }
         restore_library_file(live_dir.path(), &backup_path).unwrap();
-        assert_eq!(cached_server_id(live_dir.path()).as_deref(), Some("BBBBBBBBBBBBBBBB"));
+        assert_eq!(
+            cached_server_id(live_dir.path()).as_deref(),
+            Some("BBBBBBBBBBBBBBBB")
+        );
     }
 
     #[test]

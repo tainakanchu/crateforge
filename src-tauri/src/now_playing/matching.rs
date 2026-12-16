@@ -33,7 +33,11 @@ fn artist_matches(q: &str, row: &str) -> bool {
     if q == row {
         return true;
     }
-    let (short, long) = if q.len() <= row.len() { (q, row) } else { (row, q) };
+    let (short, long) = if q.len() <= row.len() {
+        (q, row)
+    } else {
+        (row, q)
+    };
     short.chars().count() >= 3 && long.contains(short)
 }
 
@@ -120,7 +124,11 @@ mod tests {
 
     #[test]
     fn exact_single_is_confident() {
-        let r = resolve(&index(), "Rhythim Is Rhythim", "Strings of Life (Original Mix)");
+        let r = resolve(
+            &index(),
+            "Rhythim Is Rhythim",
+            "Strings of Life (Original Mix)",
+        );
         assert_eq!(r.candidates, vec![2]);
         assert!(r.confident);
     }
@@ -172,7 +180,10 @@ mod tests {
 
     #[test]
     fn choice_key_folds() {
-        assert_eq!(choice_key("Jaydee", "Plastic Dreams"), choice_key("JAYDEE", "plastic  dreams!"));
+        assert_eq!(
+            choice_key("Jaydee", "Plastic Dreams"),
+            choice_key("JAYDEE", "plastic  dreams!")
+        );
         assert_ne!(choice_key("A", "B"), choice_key("AB", ""));
     }
 }

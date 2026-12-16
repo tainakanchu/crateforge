@@ -56,7 +56,10 @@ pub fn relocate_after_edit(
             let dest_str = dest.to_string_lossy().to_string();
             let url = writer::path_to_file_url(&dest_str);
             db.set_track_location(track_id, &dest_str, &url)?;
-            Ok(RelocateOutcome::Moved { path: dest_str, url })
+            Ok(RelocateOutcome::Moved {
+                path: dest_str,
+                url,
+            })
         }
         Ok(_) => Ok(RelocateOutcome::Unchanged),
         Err(e) => {
@@ -118,7 +121,8 @@ mod tests {
     #[test]
     fn moves_file_and_updates_db_location_when_root_set() {
         let (dir, db, src) = setup();
-        db.set_state("library_root", &dir.path().to_string_lossy()).unwrap();
+        db.set_state("library_root", &dir.path().to_string_lossy())
+            .unwrap();
 
         let out = relocate_after_edit(&db, 1, src.to_str(), &meta()).unwrap();
         let expected = dir.path().join("Artist").join("Album").join("03 Song.mp3");
@@ -150,7 +154,8 @@ mod tests {
             RelocateOutcome::Skipped
         );
         // ルート設定済みでも organize_enabled == "0" なら移動しない。
-        db.set_state("library_root", &dir.path().to_string_lossy()).unwrap();
+        db.set_state("library_root", &dir.path().to_string_lossy())
+            .unwrap();
         db.set_state("organize_enabled", "0").unwrap();
         assert_eq!(
             relocate_after_edit(&db, 1, Some(loc.as_str()), &meta()).unwrap(),
@@ -163,7 +168,8 @@ mod tests {
     #[test]
     fn skips_missing_location_or_file() {
         let (dir, db, _src) = setup();
-        db.set_state("library_root", &dir.path().to_string_lossy()).unwrap();
+        db.set_state("library_root", &dir.path().to_string_lossy())
+            .unwrap();
         assert_eq!(
             relocate_after_edit(&db, 1, None, &meta()).unwrap(),
             RelocateOutcome::Skipped

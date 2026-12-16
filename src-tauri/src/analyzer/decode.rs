@@ -115,11 +115,7 @@ fn capacity_hint(n_frames: Option<u64>, sample_rate: u32, file_bytes: Option<u64
 ///
 /// `conv` は f32 インターリーブ変換用のバッファで、パケット間で使い回す
 /// (旧実装はパケットごとに `SampleBuffer::new` していた)。変換・平均の計算は旧実装と同じ。
-fn append_mono(
-    decoded: AudioBufferRef,
-    conv: &mut Option<SampleBuffer<f32>>,
-    out: &mut Vec<f32>,
-) {
+fn append_mono(decoded: AudioBufferRef, conv: &mut Option<SampleBuffer<f32>>, out: &mut Vec<f32>) {
     let spec = *decoded.spec();
     let channels = spec.channels.count().max(1);
     let duration = decoded.capacity() as u64;

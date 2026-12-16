@@ -122,7 +122,12 @@ fn from_web_page(req: &Request) -> bool {
             .is_some_and(|v| !v.eq_ignore_ascii_case("none"))
 }
 
-fn serve(listener: TcpListener, on_track: OnTrack, stop: Arc<AtomicBool>, sources: Arc<AtomicUsize>) {
+fn serve(
+    listener: TcpListener,
+    on_track: OnTrack,
+    stop: Arc<AtomicBool>,
+    sources: Arc<AtomicUsize>,
+) {
     let conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -136,13 +141,15 @@ fn serve(listener: TcpListener, on_track: OnTrack, stop: Arc<AtomicBool>, source
                     continue;
                 }
                 let (on_track, stop, sources) = (on_track.clone(), stop.clone(), sources.clone());
-                let _ = std::thread::Builder::new().name("icecast-conn".into()).spawn(move || {
-                    let _slot = slot;
-                    let peer = peer.to_string();
-                    if let Err(e) = handle(stream, &peer, on_track, &stop, &sources) {
-                        log(&format!("icecast: {peer}: {e}"));
-                    }
-                });
+                let _ = std::thread::Builder::new()
+                    .name("icecast-conn".into())
+                    .spawn(move || {
+                        let _slot = slot;
+                        let peer = peer.to_string();
+                        if let Err(e) = handle(stream, &peer, on_track, &stop, &sources) {
+                            log(&format!("icecast: {peer}: {e}"));
+                        }
+                    });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
             Err(_) => std::thread::sleep(POLL),
@@ -160,10 +167,18 @@ fn handle(
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut w = stream.try_clone()?;
     let mut r = BufReader::with_capacity(64 * 1024, stream);
-    let Some(req) = read_head(&mut r)? else { return Ok(()) };
+    let Some(req) = read_head(&mut r)? else {
+        return Ok(());
+    };
     if from_web_page(&req) {
-        log(&format!("icecast: {peer}: rejected a request from a web page ({} {})", req.method, req.path));
-        write!(w, "HTTP/1.0 403 Forbidden\r\nServer: Icecast 2.4.4\r\nContent-Length: 0\r\n\r\n")?;
+        log(&format!(
+            "icecast: {peer}: rejected a request from a web page ({} {})",
+            req.method, req.path
+        ));
+        write!(
+            w,
+            "HTTP/1.0 403 Forbidden\r\nServer: Icecast 2.4.4\r\nContent-Length: 0\r\n\r\n"
+        )?;
         return w.flush();
     }
     match req.method.as_str() {
@@ -283,7 +298,10 @@ fn source(
         parser.bytes / 1024,
         parser.pages,
         parser.crc_errors,
-        res.as_ref().err().map(|e| format!(": {e}")).unwrap_or_default()
+        res.as_ref()
+            .err()
+            .map(|e| format!(": {e}"))
+            .unwrap_or_default()
     ));
     Ok(())
 }
@@ -299,7 +317,12 @@ struct Chunked<R: BufRead> {
 
 impl<R: BufRead> Chunked<R> {
     fn new(r: R) -> Self {
-        Chunked { r, left: 0, done: false, line: Vec::new() }
+        Chunked {
+            r,
+            left: 0,
+            done: false,
+            line: Vec::new(),
+        }
     }
 
     /// 1 行読む (前後の空白を除く)。EOF なら `None`。エラー (タイムアウトなど) で戻っても
@@ -315,7 +338,10 @@ impl<R: BufRead> Chunked<R> {
                 None => (avail.len(), false),
             };
             if self.line.len() + take > MAX_CHUNK_LINE {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "chunk size line too long"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "chunk size line too long",
+                ));
             }
             self.line.extend_from_slice(&avail[..take]);
             self.r.consume(take);
@@ -343,7 +369,9 @@ impl<R: BufRead> Read for Chunked<R> {
                 continue; // CRLF after previous chunk
             }
             let size = usize::from_str_radix(l.split(';').next().unwrap_or("").trim(), 16)
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad chunk size"))?;
+                .map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "bad chunk size")
+                })?;
             if size == 0 {
                 self.done = true;
                 return Ok(0);
@@ -374,7 +402,10 @@ mod tests {
         .unwrap()
     }
 
-    fn start() -> (IcecastServer, std::sync::mpsc::Receiver<(TrackInfo, &'static str)>) {
+    fn start() -> (
+        IcecastServer,
+        std::sync::mpsc::Receiver<(TrackInfo, &'static str)>,
+    ) {
         let (tx, rx) = channel();
         let tx = std::sync::Mutex::new(tx);
         let srv = IcecastServer::start(
@@ -462,7 +493,8 @@ mod tests {
     fn rejects_requests_from_web_pages() {
         let (srv, rx) = start();
         let addr = srv.local_addr();
-        let get = "GET /admin/metadata?mode=updinfo&song=Evil+-+Song HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        let get =
+            "GET /admin/metadata?mode=updinfo&song=Evil+-+Song HTTP/1.1\r\nHost: 127.0.0.1\r\n";
         for extra in [
             "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n",
             "sec-fetch-site: same-origin\r\n",
@@ -478,7 +510,10 @@ mod tests {
         // アドレスバーへの直接入力 (Sec-Fetch-Site: none) と DJ ソフト (どちらも無し) は通す。
         let out = request(addr, &format!("{get}Sec-Fetch-Site: none\r\n\r\n"));
         assert!(out.starts_with("HTTP/1.0 200"), "{out}");
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().0.title, "Song");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().0.title,
+            "Song"
+        );
         srv.stop();
     }
 
@@ -488,7 +523,9 @@ mod tests {
         let (srv, _rx) = start();
         let addr = srv.local_addr();
         // 何も送らない接続で枠を埋める (ヘッダ待ちで 30 秒まで居座る)。
-        let mut idle: Vec<TcpStream> = (0..MAX_CONNS).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        let mut idle: Vec<TcpStream> = (0..MAX_CONNS)
+            .map(|_| TcpStream::connect(addr).unwrap())
+            .collect();
         let t0 = std::time::Instant::now();
         let deadline = t0 + Duration::from_secs(10);
         let (mut refused, mut tries, mut last) = (false, 0, String::new());
@@ -511,7 +548,8 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut served = false;
         while !served && std::time::Instant::now() < deadline {
-            served = request(addr, "GET /status-json.xsl HTTP/1.0\r\n\r\n").starts_with("HTTP/1.0 200");
+            served =
+                request(addr, "GET /status-json.xsl HTTP/1.0\r\n\r\n").starts_with("HTTP/1.0 200");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(served, "no slot freed after idle connections closed");
@@ -539,7 +577,8 @@ mod tests {
         }
         assert_eq!(titles, vec!["テスト曲 One", "Second Song"]);
         let mut s = TcpStream::connect(addr).unwrap();
-        s.write_all(b"GET /admin/metadata?mode=updinfo&mount=/&song=A+-+B HTTP/1.0\r\n\r\n").unwrap();
+        s.write_all(b"GET /admin/metadata?mode=updinfo&mount=/&song=A+-+B HTTP/1.0\r\n\r\n")
+            .unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.0 200 OK"));

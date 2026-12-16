@@ -130,7 +130,11 @@ pub fn parse_star_range(s: &str) -> Option<(i64, i64)> {
     }
     if let Some((a, b)) = s.split_once('-') {
         let (a, b) = (search_bounds(a)?, search_bounds(b)?);
-        let (first, last) = if a.0.stars() <= b.0.stars() { (a, b) } else { (b, a) };
+        let (first, last) = if a.0.stars() <= b.0.stars() {
+            (a, b)
+        } else {
+            (b, a)
+        };
         return Some((first.1, last.2));
     }
     let (_, lo, hi) = search_bounds(s)?;
@@ -226,7 +230,11 @@ mod tests {
             for rating in -5..=105 {
                 let m = |cmp| rating_matches_stars(rating, cmp, lit).unwrap();
                 let (lt, eq, gt) = (m(StarCmp::Lt), m(StarCmp::Eq), m(StarCmp::Gt));
-                assert_eq!([lt, eq, gt].iter().filter(|b| **b).count(), 1, "{rating} vs {lit}");
+                assert_eq!(
+                    [lt, eq, gt].iter().filter(|b| **b).count(),
+                    1,
+                    "{rating} vs {lit}"
+                );
                 assert_eq!(m(StarCmp::Gte), eq || gt, "{rating} >= {lit}");
                 assert_eq!(m(StarCmp::Lte), lt || eq, "{rating} <= {lit}");
             }
@@ -256,7 +264,11 @@ mod tests {
         for (q, expected) in cases {
             let range = parse_star_range(q).unwrap();
             for (rating, want) in [60, 70, 80].into_iter().zip(expected) {
-                assert_eq!((range.0..=range.1).contains(&rating), want, "rating:{q} vs {rating}");
+                assert_eq!(
+                    (range.0..=range.1).contains(&rating),
+                    want,
+                    "rating:{q} vs {rating}"
+                );
             }
         }
     }

@@ -45,7 +45,8 @@ fn row_to_analysis(row: &rusqlite::Row) -> rusqlite::Result<TrackAnalysis> {
 /// tracks.track_id は UNIQUE なので結合は高々 1 行で、以前の相関サブクエリ
 /// `(SELECT key_camelot_user FROM tracks WHERE tracks.track_id = track_analysis.track_id)`
 /// と行数・値・行順が一致する (`left_join_matches_correlated_subquery` で検証)。
-const SELECT_COLS: &str = "a.track_id, a.version, a.analyzed_at, a.bpm, a.key_camelot, a.key_name, \
+const SELECT_COLS: &str =
+    "a.track_id, a.version, a.analyzed_at, a.bpm, a.key_camelot, a.key_name, \
                            a.energy, a.loudness_lufs, a.replaygain_db, a.vector, \
                            t.key_camelot_user";
 

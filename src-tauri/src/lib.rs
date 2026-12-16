@@ -25,8 +25,8 @@ mod ffmpeg;
 #[cfg(feature = "desktop")]
 mod fonts;
 mod importer;
-mod library;
 mod itunes_xml;
+mod library;
 mod library_match;
 mod library_snapshot;
 mod logging;
@@ -47,10 +47,10 @@ mod playback_target;
 mod playlist_rules;
 mod proc;
 mod rating;
-mod rt;
 #[cfg(feature = "desktop")]
 mod rbx_cli;
 mod relaunch;
+mod rt;
 mod server_identity;
 mod server_mode;
 mod smart;

@@ -185,7 +185,11 @@ pub fn preview_removal(
     root: Option<&str>,
 ) -> rusqlite::Result<RemovalPreview> {
     let mut seen = std::collections::HashSet::new();
-    let ids: Vec<i64> = track_ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let ids: Vec<i64> = track_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
     let json = serde_json::to_string(&ids)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
@@ -361,7 +365,10 @@ mod tests {
         ids.extend([1, 2, 999]);
         let p = preview_removal(&db, &ids, Some("/music/lib")).unwrap();
         assert_eq!(p.count, 42);
-        assert_eq!(p.outside_root, 20, "library-old は lib の外 (前方一致で誤判定しない)");
+        assert_eq!(
+            p.outside_root, 20,
+            "library-old は lib の外 (前方一致で誤判定しない)"
+        );
         assert_eq!(
             p.sample.iter().map(|t| t.track_id).collect::<Vec<_>>(),
             vec![1, 2, 3, 4, 5]

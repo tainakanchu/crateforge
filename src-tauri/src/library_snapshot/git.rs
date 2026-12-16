@@ -175,7 +175,10 @@ pub fn parse_github_repo(url: &str) -> Option<String> {
         (host, path)
     };
     let host = host.to_ascii_lowercase();
-    if !matches!(host.as_str(), "github.com" | "www.github.com" | "ssh.github.com") {
+    if !matches!(
+        host.as_str(),
+        "github.com" | "www.github.com" | "ssh.github.com"
+    ) {
         return None;
     }
     let path = path.trim_start_matches('/').trim_end_matches('/');
@@ -194,7 +197,15 @@ fn visibility_via_gh(root: &Path, repo: &str) -> Option<String> {
     let out = run(
         "gh",
         root,
-        &["repo", "view", repo, "--json", "visibility", "-q", ".visibility"],
+        &[
+            "repo",
+            "view",
+            repo,
+            "--json",
+            "visibility",
+            "-q",
+            ".visibility",
+        ],
     )
     .ok()?;
     if !out.status.success() {
@@ -305,9 +316,7 @@ fn push_error(stderr: &str) -> String {
         || lower.contains("fetch first")
         || lower.contains("[rejected]")
     {
-        msg.push_str(
-            "\nリモートに別の変更があります。git pull --rebase で取り込んでください",
-        );
+        msg.push_str("\nリモートに別の変更があります。git pull --rebase で取り込んでください");
     }
     msg
 }
@@ -353,8 +362,15 @@ pub fn sync(root: &Path, message: &str) -> Result<GitOutcome, String> {
         match diff_out.status.code() {
             Some(0) => {}
             Some(1) => {
-                let mut commit: Vec<&str> =
-                    vec!["-c", "commit.gpgsign=false", "commit", "-q", "-m", message, "--"];
+                let mut commit: Vec<&str> = vec![
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-q",
+                    "-m",
+                    message,
+                    "--",
+                ];
                 commit.extend(&specs);
                 git_ok(root, &commit)?;
                 outcome.committed = Some(git_ok(root, &["rev-parse", "--short", "HEAD"])?);
@@ -385,7 +401,9 @@ pub fn sync(root: &Path, message: &str) -> Result<GitOutcome, String> {
         ahead.stdout_str().parse::<u64>().unwrap_or(0) > 0
     } else {
         // upstream の ref がまだ無い (初回 push 前)。コミットがあれば送る。
-        git(root, &["rev-parse", "--verify", "-q", "HEAD"])?.status.success()
+        git(root, &["rev-parse", "--verify", "-q", "HEAD"])?
+            .status
+            .success()
     };
     if !needs_push {
         return Ok(outcome);
@@ -444,7 +462,11 @@ mod tests {
             "ssh://github.com:22/me/lib-backup",
         ];
         for url in cases {
-            assert_eq!(parse_github_repo(url).as_deref(), Some("me/lib-backup"), "{url}");
+            assert_eq!(
+                parse_github_repo(url).as_deref(),
+                Some("me/lib-backup"),
+                "{url}"
+            );
         }
     }
 
@@ -464,18 +486,30 @@ mod tests {
         let never = || -> ApiVisibility { panic!("gh が答えたら API は呼ばない") };
         assert_eq!(
             check_github_push(Some("PRIVATE".into()), never),
-            PushCheck::Allow { visibility: Some("PRIVATE".into()) }
+            PushCheck::Allow {
+                visibility: Some("PRIVATE".into())
+            }
         );
         assert_eq!(
             check_github_push(Some("INTERNAL".into()), never),
-            PushCheck::Allow { visibility: Some("INTERNAL".into()) }
+            PushCheck::Allow {
+                visibility: Some("INTERNAL".into())
+            }
         );
-        assert_eq!(check_github_push(Some("Public".into()), never), PushCheck::DenyPublic);
+        assert_eq!(
+            check_github_push(Some("Public".into()), never),
+            PushCheck::DenyPublic
+        );
         // gh で分からないときは未認証 API。
-        assert_eq!(check_github_push(None, || ApiVisibility::Public), PushCheck::DenyPublic);
+        assert_eq!(
+            check_github_push(None, || ApiVisibility::Public),
+            PushCheck::DenyPublic
+        );
         assert_eq!(
             check_github_push(None, || ApiVisibility::Private),
-            PushCheck::Allow { visibility: Some("PRIVATE".into()) }
+            PushCheck::Allow {
+                visibility: Some("PRIVATE".into())
+            }
         );
         // 404 = 未認証から見えない = 公開ではない。
         assert_eq!(
@@ -483,7 +517,10 @@ mod tests {
             PushCheck::Allow { visibility: None }
         );
         // レート制限・タイムアウト・通信失敗: 確かめられないので push しない。
-        assert_eq!(check_github_push(None, || ApiVisibility::Unknown), PushCheck::DenyUnknown);
+        assert_eq!(
+            check_github_push(None, || ApiVisibility::Unknown),
+            PushCheck::DenyUnknown
+        );
     }
 
     #[test]

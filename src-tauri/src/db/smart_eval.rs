@@ -152,7 +152,8 @@ impl Database {
             let mut stmt = self
                 .conn
                 .prepare("SELECT playlist_id, is_smart FROM playlists WHERE is_folder = 0")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)))?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)))?;
             rows.collect::<Result<Vec<_>>>()?
         };
         let mut resolver = self.playlist_resolver()?;
@@ -198,10 +199,7 @@ impl PlaylistResolver<'_> {
             // 解析はキャッシュ版を複製せずに引く (SQL の読み直しとベクトルの JSON パースを省く。
             // 行順が同じなので、同じ track_id の行が複数あっても後勝ちは従来どおり。#296)。
             let analysis = smart::AnalysisMap::from_rows(self.db.get_all_analysis_cached()?);
-            self.library = Some(Library {
-                tracks,
-                analysis,
-            });
+            self.library = Some(Library { tracks, analysis });
         }
         Ok(())
     }
@@ -295,8 +293,7 @@ impl PlaylistResolver<'_> {
             })
             .collect();
         // criteria 自身の並び (無ければ name 昇順、第 2 キー以降は then_by)。limit はこの並びで切る。
-        matched
-            .sort_by(|&a, &b| {
+        matched.sort_by(|&a, &b| {
             smart::compare_by_criteria(
                 &lib.tracks[a],
                 &lib.tracks[b],
@@ -387,13 +384,19 @@ mod tests {
         let expected = db.playlist_resolver().unwrap().track_ids(31).unwrap();
         assert_eq!(expected, vec![1, 2, 6]);
         assert_eq!(
-            db.playlist_resolver_with_tracks(&all).unwrap().track_ids(31).unwrap(),
+            db.playlist_resolver_with_tracks(&all)
+                .unwrap()
+                .track_ids(31)
+                .unwrap(),
             expected
         );
         // 一部だけ渡すと、その曲だけが評価対象になる (= DB から全曲を読み直していない)。
         let subset: Vec<_> = all.into_iter().filter(|t| t.track_id != 2).collect();
         assert_eq!(
-            db.playlist_resolver_with_tracks(&subset).unwrap().track_ids(31).unwrap(),
+            db.playlist_resolver_with_tracks(&subset)
+                .unwrap()
+                .track_ids(31)
+                .unwrap(),
             vec![1, 6]
         );
     }
@@ -433,7 +436,10 @@ mod tests {
     fn smart_playlist_counts_includes_smart_without_criteria() {
         let db = db();
         db.conn
-            .execute("UPDATE playlists SET is_smart = 1 WHERE playlist_id = 30", [])
+            .execute(
+                "UPDATE playlists SET is_smart = 1 WHERE playlist_id = 30",
+                [],
+            )
             .unwrap();
         assert_eq!(db.smart_playlist_counts().unwrap(), vec![(30, 1)]);
     }

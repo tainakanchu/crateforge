@@ -133,10 +133,7 @@ pub struct SourceInfo {
 
 /// コーデック表示名が可逆 (または無圧縮) か。
 pub fn is_lossless_codec(codec: &str) -> bool {
-    matches!(
-        codec,
-        "FLAC" | "ALAC" | "WAV" | "AIFF" | "WavPack" | "APE"
-    )
+    matches!(codec, "FLAC" | "ALAC" | "WAV" | "AIFF" | "WavPack" | "APE")
 }
 
 /// 変換先フォーマットのコーデック表示名 (`metadata::tech::codec_label` と同じ表記)。
@@ -249,7 +246,11 @@ pub fn encode(
     if !out.status.success() {
         let _ = std::fs::remove_file(output);
         let err = String::from_utf8_lossy(&out.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+        let last = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
         return Err(format!("ffmpeg exited with {} {}", out.status, last.trim()));
     }
     Ok(())
@@ -337,7 +338,10 @@ pub fn decoded_duration_ms(path: &Path) -> Result<i64, String> {
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or("no decodable audio track")?;
     let track_id = track.id;
-    let rate = track.codec_params.sample_rate.ok_or("unknown sample rate")? as u64;
+    let rate = track
+        .codec_params
+        .sample_rate
+        .ok_or("unknown sample rate")? as u64;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("decoder init failed: {e}"))?;
@@ -491,16 +495,32 @@ mod tests {
     fn gen_audio(ff: &Path, out: &Path, codec_args: &[&str], secs: u32) {
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
         let mut cmd = Command::new(ff);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"]);
-        cmd.arg(format!("sine=frequency=440:duration={secs}:sample_rate=44100"));
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ]);
+        cmd.arg(format!(
+            "sine=frequency=440:duration={secs}:sample_rate=44100"
+        ));
         cmd.args(codec_args);
         cmd.args([
-            "-metadata", "title=Song",
-            "-metadata", "artist=Artist",
-            "-metadata", "album=Album",
-            "-metadata", "composer=Composer",
-            "-metadata", "lyrics=la la la",
-            "-metadata", "comment=nice",
+            "-metadata",
+            "title=Song",
+            "-metadata",
+            "artist=Artist",
+            "-metadata",
+            "album=Album",
+            "-metadata",
+            "composer=Composer",
+            "-metadata",
+            "lyrics=la la la",
+            "-metadata",
+            "comment=nice",
         ]);
         cmd.arg(out);
         let st = cmd.status().unwrap();
@@ -695,17 +715,28 @@ mod tests {
         // iTunes と同じ covr atom のカバーを付ける。
         let jpeg = f.tmp.path().join("cover.jpg");
         let st = Command::new(&ff)
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
             .args(["color=c=red:s=16x16:d=1", "-frames:v", "1"])
             .arg(&jpeg)
             .status()
             .unwrap();
         assert!(st.success());
-        crate::artwork::set_picture(&src.to_string_lossy(), std::fs::read(&jpeg).unwrap())
-            .unwrap();
+        crate::artwork::set_picture(&src.to_string_lossy(), std::fs::read(&jpeg).unwrap()).unwrap();
         assert_eq!(probe_source(&src).unwrap().codec, "ALAC");
         let id = add_track(&f.db, &src);
-        let pid = f.db.get_track_by_track_id(id).unwrap().unwrap().persistent_id;
+        let pid =
+            f.db.get_track_by_track_id(id)
+                .unwrap()
+                .unwrap()
+                .persistent_id;
         let playlist = f.db.create_playlist("P", None, false).unwrap().playlist_id;
         f.db.add_tracks_to_playlist(playlist, &[id]).unwrap();
 
@@ -723,7 +754,10 @@ mod tests {
         assert!(r.warnings.is_empty());
         assert_eq!(r.source_lossless, Some(true));
         let new_path = f.root.join("Artist/Album/01 Song.mp3");
-        assert_eq!(r.new_location_path.as_deref(), Some(new_path.to_str().unwrap()));
+        assert_eq!(
+            r.new_location_path.as_deref(),
+            Some(new_path.to_str().unwrap())
+        );
         assert_eq!(r.original, Some(OldFileDisposition::Trashed));
         assert!(!src.exists());
         assert!(trash_dir.join("01 Song.m4a").is_file());

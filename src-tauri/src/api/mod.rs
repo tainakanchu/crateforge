@@ -839,7 +839,11 @@ async fn gzip_json(
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.trim_start().to_ascii_lowercase().starts_with("application/json"));
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("application/json")
+        });
     if !is_json {
         return resp;
     }
@@ -860,7 +864,9 @@ async fn gzip_json(
             Vec::with_capacity(bytes.len() / 4),
             flate2::Compression::fast(),
         );
-        enc.write_all(&bytes).and_then(|_| enc.finish()).map_err(|_| bytes)
+        enc.write_all(&bytes)
+            .and_then(|_| enc.finish())
+            .map_err(|_| bytes)
     })
     .await;
     match compressed {
@@ -909,7 +915,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/tracks/lookup", post(handlers::tracks_lookup))
         // 曲ごとに違う編集をまとめて適用する。静的セグメントなので `/api/tracks/{trackId}` より優先。
         // LAN からは書き込み許可リストに入れていないため 403 (ループバック専用)。
-        .route("/api/tracks/batch", axum::routing::patch(handlers::patch_tracks_batch))
+        .route(
+            "/api/tracks/batch",
+            axum::routing::patch(handlers::patch_tracks_batch),
+        )
         // `?notify=false` でためた library-changed をまとめて 1 回送る (ループバック専用)。
         .route("/api/library/notify", post(handlers::flush_library_notify))
         // 解析キュー投入 (この PC で解析を走らせる)。静的セグメントなので
@@ -993,14 +1002,8 @@ pub fn router(state: ApiState) -> Router {
             post(handlers::remove_genre_tags),
         )
         .route("/api/tracks/tags/add", post(handlers::add_track_tags))
-        .route(
-            "/api/tracks/tags/remove",
-            post(handlers::remove_track_tags),
-        )
-        .route(
-            "/api/tracks/{trackId}/tags",
-            get(handlers::get_track_tags),
-        )
+        .route("/api/tracks/tags/remove", post(handlers::remove_track_tags))
+        .route("/api/tracks/{trackId}/tags", get(handlers::get_track_tags))
         .route("/api/tracks/upload", post(handlers::prepare_track_upload))
         .route(
             "/api/tracks/upload/{uploadId}",
@@ -1187,9 +1190,8 @@ pub fn start(
     // SO_REUSEADDR (unix では SO_REUSEPORT も) を立てて bind することで、直前の
     // ソケットが TIME_WAIT/teardown 中でも再 bind できるようにする。それでも
     // 失敗する場合 (使用中 / Windows の予約ポート範囲) は候補ポートへフォールバックする。
-    let listener =
-        crate::rt::block_on(async move { bind_with_fallback(ip, port).await })
-            .map_err(|e| format!("bind 127.0.0.1:{port} failed: {e}"))?;
+    let listener = crate::rt::block_on(async move { bind_with_fallback(ip, port).await })
+        .map_err(|e| format!("bind 127.0.0.1:{port} failed: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
 
     // 起動のたびに DB を単一の真実の源として有効トークン集合を同期する
@@ -1639,7 +1641,10 @@ mod tests {
         )
         .unwrap();
         let (_, cleared) = req(app, "GET", "/api/health", None).await;
-        assert_eq!(cleared["name"], crate::server_identity::default_server_name());
+        assert_eq!(
+            cleared["name"],
+            crate::server_identity::default_server_name()
+        );
     }
 
     // ===== ケース 2: 全件 / limit / offset =====
@@ -1712,10 +1717,19 @@ mod tests {
         {
             let db = crate::db::Database::open(dir.path()).unwrap();
             db.conn
-                .execute("UPDATE tracks SET genre = 'House Techno' WHERE track_id = 4", [])
+                .execute(
+                    "UPDATE tracks SET genre = 'House Techno' WHERE track_id = 4",
+                    [],
+                )
                 .unwrap();
         }
-        let (_, body) = req(app.clone(), "GET", "/api/tracks?genre=House&sort=trackNumber", None).await;
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?genre=House&sort=trackNumber",
+            None,
+        )
+        .await;
         let mut ids = ids_of(&body);
         ids.sort();
         assert_eq!(ids, vec![1, 4]);
@@ -1723,12 +1737,30 @@ mod tests {
         assert_eq!(ids_of(&body), vec![4]);
 
         // q / ほかの構造化フィルタ / offset・limit との組み合わせ。
-        let (_, body) = req(app.clone(), "GET", "/api/tracks?genre=House&q=Sunrise", None).await;
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?genre=House&q=Sunrise",
+            None,
+        )
+        .await;
         assert_eq!(ids_of(&body), vec![1]);
-        let (_, body) = req(app.clone(), "GET", "/api/tracks?genre=House&ratingMin=60", None).await;
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?genre=House&ratingMin=60",
+            None,
+        )
+        .await;
         assert_eq!(ids_of(&body), vec![1]);
         let (_, all) = req(app.clone(), "GET", "/api/tracks?genre=House", None).await;
-        let (_, page) = req(app.clone(), "GET", "/api/tracks?genre=House&offset=1&limit=1", None).await;
+        let (_, page) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?genre=House&offset=1&limit=1",
+            None,
+        )
+        .await;
         assert_eq!(ids_of(&page), ids_of(&all)[1..2].to_vec());
 
         // タグを含まない値は絞り込まない (全曲)。
@@ -1751,7 +1783,10 @@ mod tests {
         }
         let (_, capped) = req(app.clone(), "GET", "/api/tracks?q=Bulk", None).await;
         assert_eq!(capped.as_array().unwrap().len(), 1000);
-        for uri in ["/api/tracks?q=Bulk&genre=", "/api/tracks?q=Bulk&genre=%20%20"] {
+        for uri in [
+            "/api/tracks?q=Bulk&genre=",
+            "/api/tracks?q=Bulk&genre=%20%20",
+        ] {
             let (_, body) = req(app.clone(), "GET", uri, None).await;
             assert_eq!(body.as_array().unwrap().len(), 1000, "{uri}");
         }
@@ -1953,22 +1988,35 @@ mod tests {
             ("?limit=2", SimilarOpts::default(), 2),
             (
                 "?keyCompatible=true",
-                SimilarOpts { key_compatible: true, ..Default::default() },
+                SimilarOpts {
+                    key_compatible: true,
+                    ..Default::default()
+                },
                 25,
             ),
             (
                 "?bpmTol=0.05&limit=10",
-                SimilarOpts { bpm_tol: Some(0.05), ..Default::default() },
+                SimilarOpts {
+                    bpm_tol: Some(0.05),
+                    ..Default::default()
+                },
                 10,
             ),
             (
                 "?energyTol=0.1",
-                SimilarOpts { energy_tol: Some(0.1), ..Default::default() },
+                SimilarOpts {
+                    energy_tol: Some(0.1),
+                    ..Default::default()
+                },
                 25,
             ),
             (
                 "?keyCompatible=1&bpmTol=0.1&energyTol=0.3&limit=3",
-                SimilarOpts { bpm_tol: Some(0.1), key_compatible: true, energy_tol: Some(0.3) },
+                SimilarOpts {
+                    bpm_tol: Some(0.1),
+                    key_compatible: true,
+                    energy_tol: Some(0.3),
+                },
                 3,
             ),
         ];
@@ -1981,7 +2029,10 @@ mod tests {
                 let via_json = |v: &[(i64, f64)]| -> Vec<(i64, f64)> {
                     v.iter()
                         .map(|(t, d)| {
-                            (*t, serde_json::from_str(&serde_json::to_string(d).unwrap()).unwrap())
+                            (
+                                *t,
+                                serde_json::from_str(&serde_json::to_string(d).unwrap()).unwrap(),
+                            )
                         })
                         .collect()
                 };
@@ -1994,9 +2045,13 @@ mod tests {
                 assert_eq!(tauri, want, "tauri tid={tid} q={q}");
                 // API 経由で 2 回 (2 回目はキャッシュから) 呼んでも同じ。
                 for round in 0..2 {
-                    let (status, body) =
-                        req(app.clone(), "GET", &format!("/api/tracks/{tid}/similar{q}"), None)
-                            .await;
+                    let (status, body) = req(
+                        app.clone(),
+                        "GET",
+                        &format!("/api/tracks/{tid}/similar{q}"),
+                        None,
+                    )
+                    .await;
                     assert_eq!(status, StatusCode::OK);
                     let got: Vec<(i64, f64)> = body
                         .as_array()
@@ -2086,16 +2141,31 @@ mod tests {
 
         // 表示クライアント (UA あり) は実効 BPM。
         assert_eq!(first_bpm(&app, uri, ua, None).await, json!(128));
-        assert_eq!(first_bpm(&app, uri, ua, Some("remote-token")).await, json!(128));
+        assert_eq!(
+            first_bpm(&app, uri, ua, Some("remote-token")).await,
+            json!(128)
+        );
         // 現行の同期クライアントは effectiveBpm=false を付ける → タグ値 (null)。
         assert_eq!(
-            first_bpm(&app, &format!("{uri}?limit=500&offset=0&effectiveBpm=false"), ua, None).await,
+            first_bpm(
+                &app,
+                &format!("{uri}?limit=500&offset=0&effectiveBpm=false"),
+                ua,
+                None
+            )
+            .await,
             Value::Null
         );
         // sync ロールのトークン → タグ値。
-        assert_eq!(first_bpm(&app, uri, ua, Some("sync-token")).await, Value::Null);
+        assert_eq!(
+            first_bpm(&app, uri, ua, Some("sync-token")).await,
+            Value::Null
+        );
         // User-Agent の有無では判定しない (UA 無しでも明示しなければ実効 BPM)。
-        assert_eq!(first_bpm(&app, uri, None, Some("remote-token")).await, json!(128));
+        assert_eq!(
+            first_bpm(&app, uri, None, Some("remote-token")).await,
+            json!(128)
+        );
         assert_eq!(first_bpm(&app, uri, None, None).await, json!(128));
         assert_eq!(
             first_bpm(&app, &format!("{uri}?effectiveBpm=false"), None, None).await,
@@ -2192,13 +2262,27 @@ mod tests {
             let v = call(&app, "GET", &q("/api/tracks?q=Sunrise"), None, None).await;
             assert_eq!(bpm_of(&v, 1), want, "search");
             // アルバム詳細 (albumExact) も一覧と同じ経路。
-            let v = call(&app, "GET", &q("/api/tracks?album=Dawn&albumExact=true"), None, None).await;
+            let v = call(
+                &app,
+                "GET",
+                &q("/api/tracks?album=Dawn&albumExact=true"),
+                None,
+                None,
+            )
+            .await;
             assert_eq!(bpm_of(&v, 1), want, "album detail");
             // 1 曲。
             let v = call(&app, "GET", &q("/api/tracks/1"), None, None).await;
             assert_eq!(v["bpm"], want, "get");
             // by-ids / lookup (POST)。
-            let v = call(&app, "POST", &q("/api/tracks/by-ids"), Some(json!({"trackIds": [1]})), None).await;
+            let v = call(
+                &app,
+                "POST",
+                &q("/api/tracks/by-ids"),
+                Some(json!({"trackIds": [1]})),
+                None,
+            )
+            .await;
             assert_eq!(bpm_of(&v, 1), want, "by-ids");
             let v = call(
                 &app,
@@ -2217,7 +2301,14 @@ mod tests {
             assert_eq!(v[0]["track"]["trackId"], 1);
             assert_eq!(v[0]["track"]["bpm"], want, "similar");
             // PATCH の応答。
-            let v = call(&app, "PATCH", &q("/api/tracks/1"), Some(json!({"comments": "x"})), None).await;
+            let v = call(
+                &app,
+                "PATCH",
+                &q("/api/tracks/1"),
+                Some(json!({"comments": "x"})),
+                None,
+            )
+            .await;
             assert_eq!(v["track"]["bpm"], want, "patch response");
         }
 
@@ -2293,7 +2384,13 @@ mod tests {
         assert_eq!(last["album"], "");
         assert_eq!(last["trackCount"], 2);
         // ?album=&albumExact=true (空) で album が NULL / 空白のみの曲が引ける。
-        let (_, body) = req(app.clone(), "GET", "/api/tracks?album=&albumExact=true", None).await;
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?album=&albumExact=true",
+            None,
+        )
+        .await;
         let mut ids: Vec<i64> = body
             .as_array()
             .unwrap()
@@ -2356,22 +2453,43 @@ mod tests {
             .iter()
             .filter(|a| a["album"] == "")
             .collect();
-        let keys: Vec<&str> = unknown.iter().map(|a| a["albumKey"].as_str().unwrap()).collect();
-        assert_eq!(keys, vec!["unka:aoi", "unka:kumo", "unkd:c:/rips/disc", "unkd:c:/rips/other"]);
+        let keys: Vec<&str> = unknown
+            .iter()
+            .map(|a| a["albumKey"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "unka:aoi",
+                "unka:kumo",
+                "unkd:c:/rips/disc",
+                "unkd:c:/rips/other"
+            ]
+        );
         assert_eq!(unknown[0]["trackCount"], 2);
         assert_eq!(unknown[1]["albumArtist"], "Kumo");
         assert_eq!(unknown[2]["albumArtist"], Value::Null);
         assert_eq!(unknown[2]["folderPath"], r"C:\Rips\Disc");
         assert_eq!(unknown[2]["trackCount"], 2);
         // 名前のあるアルバムには albumKey は付かない (album 名で引く従来の契約のまま)。
-        let named = body.as_array().unwrap().iter().find(|a| a["album"] != "").unwrap();
+        let named = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["album"] != "")
+            .unwrap();
         assert!(named.get("albumKey").is_none());
         // 不明なアルバムは末尾にまとまる。
-        assert!(body.as_array().unwrap().iter().rev().take(4).all(|a| a["album"] == ""));
+        assert!(body
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .take(4)
+            .all(|a| a["album"] == ""));
 
         // albumKey でその行の曲だけ (album / albumExact は見ない)。
-        let (status, body) =
-            req(app.clone(), "GET", "/api/tracks?albumKey=unka%3Aaoi", None).await;
+        let (status, body) = req(app.clone(), "GET", "/api/tracks?albumKey=unka%3Aaoi", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(ids(&body), vec![90, 91]);
         let (_, body) = req(
@@ -2383,7 +2501,13 @@ mod tests {
         .await;
         assert_eq!(ids(&body), vec![93, 94]);
         // キーの大文字小文字は問わない。q と併用するとその中で検索する。
-        let (_, body) = req(app.clone(), "GET", "/api/tracks?albumKey=unka%3AAoi&q=A2", None).await;
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?albumKey=unka%3AAoi&q=A2",
+            None,
+        )
+        .await;
         assert_eq!(ids(&body), vec![91]);
 
         // 古いクライアント: album=&albumExact=true は従来どおり不明なアルバムの曲を全部返す。
@@ -2462,7 +2586,13 @@ mod tests {
             assert_eq!(ids(&f), reference(false));
         }
         // 他の絞り込みとの組み合わせ。
-        let (_, t) = req(app.clone(), "GET", "/api/tracks?analyzed=true&ratingMin=80", None).await;
+        let (_, t) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?analyzed=true&ratingMin=80",
+            None,
+        )
+        .await;
         assert_eq!(ids(&t), vec![1, 2]);
         // 解析の追加 / 削除がすぐ反映される。
         {
@@ -2750,11 +2880,14 @@ mod tests {
         assert_eq!(body["added"], 1, "負の ID は数えない");
 
         let (_, after) = req(app.clone(), "GET", "/api/playlists", None).await;
-        assert_eq!(count(&after), count(&before) + 1, "見えない行が件数を増やさない");
+        assert_eq!(
+            count(&after),
+            count(&before) + 1,
+            "見えない行が件数を増やさない"
+        );
 
         // 負の ID だけなら何も足さない。
-        let (status, body) =
-            req(app, "POST", uri, Some(json!({ "trackIds": [-1] }))).await;
+        let (status, body) = req(app, "POST", uri, Some(json!({ "trackIds": [-1] }))).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["added"], 0);
     }
@@ -3011,7 +3144,13 @@ mod tests {
         let held = || *state.held_changes.lock().unwrap();
 
         // 既定 (オプションなし) はためない (間引いてすぐ送る経路)。
-        let (status, _) = req(app.clone(), "PATCH", "/api/tracks/1", Some(json!({ "comments": "a" }))).await;
+        let (status, _) = req(
+            app.clone(),
+            "PATCH",
+            "/api/tracks/1",
+            Some(json!({ "comments": "a" })),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(held(), None);
 
@@ -3026,7 +3165,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             held(),
-            Some(notify::LibraryChange { playlist_id: None, artwork_changed: false })
+            Some(notify::LibraryChange {
+                playlist_id: None,
+                artwork_changed: false
+            })
         );
         let (_, track) = req(app.clone(), "GET", "/api/tracks/1", None).await;
         assert_eq!(track["comments"], "b");
@@ -3050,7 +3192,13 @@ mod tests {
         assert_eq!(body, json!({ "notified": false, "artworkChanged": false }));
 
         // アートワーク変更をためると artworkChanged が残る (ファイル無しの曲は 404 なのでフラグを直接ためて確認)。
-        notify::hold(&state.held_changes, notify::LibraryChange { playlist_id: None, artwork_changed: true });
+        notify::hold(
+            &state.held_changes,
+            notify::LibraryChange {
+                playlist_id: None,
+                artwork_changed: true,
+            },
+        );
         let (status, _) = req(
             app.clone(),
             "PATCH",
@@ -3277,7 +3425,8 @@ mod tests {
         std::fs::write(&src2, b"dummy").unwrap();
         {
             let db = crate::db::Database::open(dir.path()).unwrap();
-            db.set_state("library_root", &root.to_string_lossy()).unwrap();
+            db.set_state("library_root", &root.to_string_lossy())
+                .unwrap();
             for (id, p) in [(1, &src1), (2, &src2)] {
                 let p = p.to_string_lossy().to_string();
                 let url = crate::itunes_xml::writer::path_to_file_url(&p);
@@ -3318,7 +3467,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["relocateFailed"], json!([]));
         // name は seed の "Midnight"、トラック番号なし。
-        assert!(root.join("Artist").join("Album").join("Midnight.mp3").exists());
+        assert!(root
+            .join("Artist")
+            .join("Album")
+            .join("Midnight.mp3")
+            .exists());
         assert!(!src2.exists());
     }
 
@@ -3975,8 +4128,16 @@ mod tests {
         let before = db.get_static_playlist_track_ids(100).unwrap();
 
         for (method, uri, body) in [
-            ("PUT", "/api/playlists/100/tracks", Some(json!({ "trackIds": [3, 2] }))),
-            ("POST", "/api/playlists/100/tracks", Some(json!({ "trackIds": [4] }))),
+            (
+                "PUT",
+                "/api/playlists/100/tracks",
+                Some(json!({ "trackIds": [3, 2] })),
+            ),
+            (
+                "POST",
+                "/api/playlists/100/tracks",
+                Some(json!({ "trackIds": [4] })),
+            ),
             ("DELETE", "/api/playlists/100/tracks/1", None),
         ] {
             let (status, resp) = req(app.clone(), method, uri, body).await;
@@ -4122,7 +4283,9 @@ mod tests {
         let first = bind_with_fallback([127, 0, 0, 1], 0).await.unwrap();
         let port = first.local_addr().unwrap().port();
         // 接続を 1 本張ってサーバー側から閉じ、TIME_WAIT を残す。
-        let client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
         let (server_side, _) = first.accept().await.unwrap();
         drop(server_side);
         drop(first);
@@ -4209,7 +4372,9 @@ mod tests {
         // 401 には断ったサーバーの serverId を載せる（health と同じ値）。
         let expected_id = crate::server_identity::ensure_server_id(&db).unwrap();
         assert_eq!(
-            resp.headers().get(SERVER_ID_HEADER).and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get(SERVER_ID_HEADER)
+                .and_then(|v| v.to_str().ok()),
             Some(expected_id.as_str())
         );
 
@@ -4304,7 +4469,11 @@ mod tests {
             Some(json!({ "trackIds": [1], "tag": "review:later" })),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "remote から first-class tags を書ける");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "remote から first-class tags を書ける"
+        );
         let (status, _) = lan_req(
             app.clone(),
             Some("remote-token"),
@@ -5307,7 +5476,13 @@ mod tests {
             "native=true",
             "original=false",
         ] {
-            let (status, _) = req(app.clone(), "GET", &format!("/api/tracks/1/stream?{q}"), None).await;
+            let (status, _) = req(
+                app.clone(),
+                "GET",
+                &format!("/api/tracks/1/stream?{q}"),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{q}");
         }
         let (status, _) = req(app, "GET", "/api/tracks/1/stream?native=maybe", None).await;
@@ -5541,7 +5716,13 @@ mod tests {
         };
         let (_, body) = req(app.clone(), "GET", "/api/tracks?album=Dawn", None).await;
         assert_eq!(ids(&body), vec![1, 6]);
-        let (_, body) = req(app.clone(), "GET", "/api/tracks?album=Dawn&albumExact=true", None).await;
+        let (_, body) = req(
+            app.clone(),
+            "GET",
+            "/api/tracks?album=Dawn&albumExact=true",
+            None,
+        )
+        .await;
         assert_eq!(ids(&body), vec![1]);
         let (_, body) = req(app, "GET", "/api/tracks?album=Dawn&albumExact=1", None).await;
         assert_eq!(ids(&body), vec![1]);
@@ -5554,12 +5735,22 @@ mod tests {
         let (_dir, app) = setup();
         let plain = app
             .clone()
-            .oneshot(Request::builder().uri("/api/tracks").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/tracks")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert!(plain.headers().get("content-encoding").is_none());
-        let plain_bytes = axum::body::to_bytes(plain.into_body(), usize::MAX).await.unwrap();
-        assert!(plain_bytes.len() >= GZIP_MIN_BYTES, "fixture should be large enough");
+        let plain_bytes = axum::body::to_bytes(plain.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            plain_bytes.len() >= GZIP_MIN_BYTES,
+            "fixture should be large enough"
+        );
 
         let gz = app
             .clone()
@@ -5574,7 +5765,9 @@ mod tests {
             .unwrap();
         assert_eq!(gz.status(), StatusCode::OK);
         assert_eq!(gz.headers()["content-encoding"], "gzip");
-        let gz_bytes = axum::body::to_bytes(gz.into_body(), usize::MAX).await.unwrap();
+        let gz_bytes = axum::body::to_bytes(gz.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let mut out = Vec::new();
         flate2::read::GzDecoder::new(&gz_bytes[..])
             .read_to_end(&mut out)
@@ -5656,8 +5849,14 @@ mod tests {
             held_changes: Default::default(),
             shutdown: Default::default(),
         });
-        let body = json!({ "trackIds": [1], "format": "mp3", "bitrateKbps": 320, "original": "trash" });
-        for token in [None, Some("remote-token"), Some("sync-token"), Some("bogus")] {
+        let body =
+            json!({ "trackIds": [1], "format": "mp3", "bitrateKbps": 320, "original": "trash" });
+        for token in [
+            None,
+            Some("remote-token"),
+            Some("sync-token"),
+            Some("bogus"),
+        ] {
             let (status, _) = lan_req(
                 app.clone(),
                 token,
@@ -5666,7 +5865,11 @@ mod tests {
                 Some(body.clone()),
             )
             .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "POST from LAN with {token:?}");
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "POST from LAN with {token:?}"
+            );
             let (status, _) =
                 lan_req(app.clone(), token, "GET", "/api/convert-replace/abc", None).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "GET from LAN with {token:?}");
@@ -5693,7 +5896,10 @@ mod tests {
             Some(json!({ "trackIds": [1], "original": "delete" })),
         )
         .await;
-        assert!(status.is_client_error(), "unknown original is rejected: {status}");
+        assert!(
+            status.is_client_error(),
+            "unknown original is rejected: {status}"
+        );
         let (status, _) = req(
             app.clone(),
             "POST",
@@ -5717,8 +5923,20 @@ mod tests {
         let flac = dir.path().join("Music/Artist/Album/01 Song.flac");
         std::fs::create_dir_all(flac.parent().unwrap()).unwrap();
         let st = std::process::Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
-            .args(["sine=frequency=440:duration=2:sample_rate=44100", "-c:a", "flac"])
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .args([
+                "sine=frequency=440:duration=2:sample_rate=44100",
+                "-c:a",
+                "flac",
+            ])
             .arg(&flac)
             .status()
             .unwrap();
@@ -5821,11 +6039,20 @@ mod tests {
             shutdown: Default::default(),
         });
         let body = json!({ "paths": [dir.path().to_string_lossy()] });
-        for token in [None, Some("remote-token"), Some("sync-token"), Some("bogus")] {
+        for token in [
+            None,
+            Some("remote-token"),
+            Some("sync-token"),
+            Some("bogus"),
+        ] {
             for uri in ["/api/import", "/api/import/plan"] {
                 let (status, _) =
                     lan_req(app.clone(), token, "POST", uri, Some(body.clone())).await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{uri} from LAN with {token:?}");
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{uri} from LAN with {token:?}"
+                );
             }
         }
         assert!(is_loopback_only_path("/api/import"));
@@ -5841,7 +6068,11 @@ mod tests {
         let body = json!({ "paths": [dir.path().to_string_lossy()] });
         let post = |headers: Vec<(&'static str, &'static str)>, uri: &'static str| {
             let (app, body) = (app.clone(), body.clone());
-            async move { req_with_headers(app, "POST", uri, &headers, Some(body)).await.0 }
+            async move {
+                req_with_headers(app, "POST", uri, &headers, Some(body))
+                    .await
+                    .0
+            }
         };
         for uri in ["/api/import/plan", "/api/import"] {
             // 外の名前の Host (リバインディング) / 外のオリジンは拒否。
@@ -5851,11 +6082,18 @@ mod tests {
                 vec![("host", "192.168.1.10:8080")],
                 vec![("host", "127.0.0.1.evil.example")],
                 vec![("host", "localhost.evil.example:80")],
-                vec![("host", "127.0.0.1:8080"), ("origin", "https://evil.example")],
+                vec![
+                    ("host", "127.0.0.1:8080"),
+                    ("origin", "https://evil.example"),
+                ],
                 vec![("host", "localhost:8080"), ("origin", "null")],
                 vec![("origin", "http://evil.example")],
             ] {
-                assert_eq!(post(headers.clone(), uri).await, StatusCode::FORBIDDEN, "{uri} {headers:?}");
+                assert_eq!(
+                    post(headers.clone(), uri).await,
+                    StatusCode::FORBIDDEN,
+                    "{uri} {headers:?}"
+                );
             }
             // この PC 自身の名前は通す (Host 無しも)。
             for headers in [
@@ -5864,22 +6102,40 @@ mod tests {
                 vec![("host", "127.0.0.1")],
                 vec![("host", "LocalHost:8080")],
                 vec![("host", "[::1]:8080")],
-                vec![("host", "localhost:8080"), ("origin", "http://localhost:8080")],
-                vec![("host", "127.0.0.1:8080"), ("origin", "http://127.0.0.1:5173")],
+                vec![
+                    ("host", "localhost:8080"),
+                    ("origin", "http://localhost:8080"),
+                ],
+                vec![
+                    ("host", "127.0.0.1:8080"),
+                    ("origin", "http://127.0.0.1:5173"),
+                ],
                 vec![("host", "[::1]:8080"), ("origin", "http://[::1]:8080")],
             ] {
-                assert_eq!(post(headers.clone(), uri).await, StatusCode::OK, "{uri} {headers:?}");
+                assert_eq!(
+                    post(headers.clone(), uri).await,
+                    StatusCode::OK,
+                    "{uri} {headers:?}"
+                );
             }
         }
         // convert-replace も同じ (状態の取得: 無いジョブは 404、外の Host は 403)。
         let get = |headers: Vec<(&'static str, &'static str)>| {
             let app = app.clone();
             async move {
-                req_with_headers(app, "GET", "/api/convert-replace/nope", &headers, None).await.0
+                req_with_headers(app, "GET", "/api/convert-replace/nope", &headers, None)
+                    .await
+                    .0
             }
         };
-        assert_eq!(get(vec![("host", "evil.example")]).await, StatusCode::FORBIDDEN);
-        assert_eq!(get(vec![("host", "127.0.0.1:8080")]).await, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(vec![("host", "evil.example")]).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get(vec![("host", "127.0.0.1:8080")]).await,
+            StatusCode::NOT_FOUND
+        );
         // ほかのパスは従来どおり。
         let (status, _) = req_with_headers(
             app.clone(),
@@ -6031,7 +6287,13 @@ mod tests {
         .await;
         assert_eq!(skipped["imported"], 0);
         assert_eq!(skipped["planSkipped"][0]["reason"], "duplicate");
-        assert_eq!(skipped["planSkipped"][0]["trackIds"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            skipped["planSkipped"][0]["trackIds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         let (_, forced) = req(
             app.clone(),
             "POST",
@@ -6065,7 +6327,12 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
-            (&out["imported"], &out["skipped"], &out["replaced"], &out["failed"]),
+            (
+                &out["imported"],
+                &out["skipped"],
+                &out["replaced"],
+                &out["failed"]
+            ),
             (&json!(1), &json!(1), &json!(0), &json!(1))
         );
         assert_eq!(out["results"][2]["ok"], false);
@@ -6410,7 +6677,11 @@ mod tests {
         let events = state.ctx.events.clone();
         let app = router(state);
 
-        let resp = app.clone().oneshot(lan_events_request("revoked")).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(lan_events_request("revoked"))
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let mut revoked = resp.into_body().into_data_stream();
         let resp = app.oneshot(lan_events_request("kept")).await.unwrap();
@@ -6463,7 +6734,8 @@ mod tests {
         let (closed_tx, closed_rx) = mpsc::channel::<()>();
         let client = std::thread::spawn(move || {
             let mut sock = std::net::TcpStream::connect(addr).unwrap();
-            sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
             write!(
                 sock,
                 "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: text/event-stream\r\n\r\n",
@@ -6492,10 +6764,16 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             events.emit("library-changed", json!({ "playlistId": null }));
-            if got_event_rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+            if got_event_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_ok()
+            {
                 break;
             }
-            assert!(Instant::now() < deadline, "SSE client never received an event");
+            assert!(
+                Instant::now() < deadline,
+                "SSE client never received an event"
+            );
         }
 
         let started = Instant::now();

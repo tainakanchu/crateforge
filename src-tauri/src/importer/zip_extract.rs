@@ -1006,7 +1006,10 @@ mod tests {
 
     #[test]
     fn decode_prefers_utf8_then_shift_jis_then_crate_default() {
-        assert_eq!(decode_entry_name("曲.flac".as_bytes(), Some("x")), "曲.flac");
+        assert_eq!(
+            decode_entry_name("曲.flac".as_bytes(), Some("x")),
+            "曲.flac"
+        );
         let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("曲.flac");
         assert_eq!(decode_entry_name(&sjis, Some("x")), "曲.flac");
         // Shift_JIS としても不正 (0x81 の後に 0x20) → クレートの解釈。

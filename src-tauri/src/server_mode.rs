@@ -463,7 +463,10 @@ mod tests {
         assert_eq!(resolve_listen(None, None, 8787, false), (8787, false));
         assert_eq!(resolve_listen(Some(0), None, 8787, true), (0, true));
         assert_eq!(resolve_listen(None, Some(true), 9000, false), (9000, true));
-        assert_eq!(resolve_listen(Some(9001), Some(false), 9000, true), (9001, false));
+        assert_eq!(
+            resolve_listen(Some(9001), Some(false), 9000, true),
+            (9001, false)
+        );
     }
 
     #[test]

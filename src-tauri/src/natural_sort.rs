@@ -92,8 +92,18 @@ mod tests {
     #[test]
     fn numbers_compare_by_value() {
         assert_eq!(
-            sorted(vec!["Bulk Song 10", "Bulk Song 2", "Bulk Song 1", "Bulk Song 100"]),
-            vec!["Bulk Song 1", "Bulk Song 2", "Bulk Song 10", "Bulk Song 100"]
+            sorted(vec![
+                "Bulk Song 10",
+                "Bulk Song 2",
+                "Bulk Song 1",
+                "Bulk Song 100"
+            ]),
+            vec![
+                "Bulk Song 1",
+                "Bulk Song 2",
+                "Bulk Song 10",
+                "Bulk Song 100"
+            ]
         );
         assert_eq!(natural_cmp("Track 9", "Track 10"), Ordering::Less);
         assert_eq!(natural_cmp("a10b2", "a10b10"), Ordering::Less);
@@ -129,7 +139,9 @@ mod tests {
         let start = std::time::Instant::now();
         v.sort_by(|a, b| natural_cmp(a, b));
         let elapsed = start.elapsed();
-        assert!(v.windows(2).all(|w| natural_cmp(&w[0], &w[1]) != Ordering::Greater));
+        assert!(v
+            .windows(2)
+            .all(|w| natural_cmp(&w[0], &w[1]) != Ordering::Greater));
         assert!(elapsed.as_secs() < 10, "{elapsed:?}");
     }
 }

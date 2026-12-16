@@ -231,10 +231,13 @@ impl MasterClient {
         for chunk in persistent_ids.chunks(LOOKUP_CHUNK) {
             let response = Self::checked(
                 // effectiveBpm=false: base との比較はタグ値で行う (解析 BPM を親の変更と誤認しない)。
-                self.request(reqwest::Method::POST, "/api/tracks/lookup?effectiveBpm=false")
-                    .json(&json!({ "persistentIds": chunk }))
-                    .send()
-                    .await,
+                self.request(
+                    reqwest::Method::POST,
+                    "/api/tracks/lookup?effectiveBpm=false",
+                )
+                .json(&json!({ "persistentIds": chunk }))
+                .send()
+                .await,
             )
             .await?;
             let page = response
@@ -268,9 +271,9 @@ impl MasterClient {
                 reqwest::Method::PATCH,
                 &format!("/api/tracks/{track_id}?effectiveBpm=false"),
             )
-                .json(&body)
-                .send()
-                .await,
+            .json(&body)
+            .send()
+            .await,
         )
         .await?;
         response
@@ -675,8 +678,9 @@ fn compute_plan(local: &LocalInput, remote: &RemoteInput) -> Result<WritebackPla
                         plan.playlist_ops.push(PlaylistOp::SkippedConflict {
                             persistent_id: pid,
                             name: row.playlist.name.clone(),
-                            reason: "スマートプレイリストの曲目は条件で決まるため母艦へ反映しません"
-                                .to_string(),
+                            reason:
+                                "スマートプレイリストの曲目は条件で決まるため母艦へ反映しません"
+                                    .to_string(),
                         })
                     }
                     PlaylistChange::Push => plan.playlist_ops.push(PlaylistOp::ReplaceTracks {
@@ -2379,7 +2383,10 @@ mod tests {
         let slave = Database::open(slave_dir.path()).unwrap();
         use crate::library::activity::{undo, Source, UndoOutcome};
         match undo(&slave, writeback_activity, false, Source::Desktop).unwrap() {
-            UndoOutcome::Conflict { conflicts, revertable } => {
+            UndoOutcome::Conflict {
+                conflicts,
+                revertable,
+            } => {
                 assert_eq!(revertable, 1);
                 assert!(conflicts.iter().all(|c| c.reason == "sent"));
                 assert!(conflicts.iter().any(|c| c.field == "master:rating"));

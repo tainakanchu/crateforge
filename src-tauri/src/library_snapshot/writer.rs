@@ -44,9 +44,7 @@ fn collect_json(root: &Path, dir: &Path, out: &mut Vec<String>) -> io::Result<()
         let path = entry.path();
         if ft.is_dir() {
             collect_json(root, &path, out)?;
-        } else if ft.is_file()
-            && path.extension().and_then(|e| e.to_str()) == Some("json")
-        {
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
             if let Ok(rel) = path.strip_prefix(root) {
                 let rel = rel
                     .components()

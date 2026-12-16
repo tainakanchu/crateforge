@@ -39,7 +39,10 @@ pub fn cached_server_id(app_data_dir: &std::path::Path) -> Option<String> {
     }
     let db = Database::open(app_data_dir).ok()?;
     let id = ensure_server_id(&db).ok()?;
-    cache.lock().ok()?.insert(app_data_dir.to_path_buf(), id.clone());
+    cache
+        .lock()
+        .ok()?
+        .insert(app_data_dir.to_path_buf(), id.clone());
     Some(id)
 }
 
@@ -107,7 +110,10 @@ mod tests {
 
     #[test]
     fn normalize_trims_and_clears() {
-        assert_eq!(normalize_server_name("  Studio  ").unwrap(), Some("Studio".into()));
+        assert_eq!(
+            normalize_server_name("  Studio  ").unwrap(),
+            Some("Studio".into())
+        );
         assert_eq!(normalize_server_name("").unwrap(), None);
         assert_eq!(normalize_server_name("  \u{3000} ").unwrap(), None);
     }
@@ -124,7 +130,10 @@ mod tests {
         let (_d, db) = temp_db();
         assert_eq!(stored_server_name(&db).unwrap(), None);
         assert_eq!(effective_server_name(&db).unwrap(), default_server_name());
-        assert_eq!(save_server_name(&db, " Studio ").unwrap(), Some("Studio".into()));
+        assert_eq!(
+            save_server_name(&db, " Studio ").unwrap(),
+            Some("Studio".into())
+        );
         assert_eq!(stored_server_name(&db).unwrap(), Some("Studio".into()));
         assert_eq!(effective_server_name(&db).unwrap(), "Studio");
         assert_eq!(save_server_name(&db, "   ").unwrap(), None);

@@ -192,7 +192,10 @@ mod tests {
         // 捨てたパスを開き直すと新しい ID になる (古い ID は再利用しない)。
         let ia2 = reg.register(&a);
         assert!(ia2 != ia && ia2 != ib);
-        assert_eq!(reg.remove(ia2).map(|t| t.path), a.to_str().map(String::from));
+        assert_eq!(
+            reg.remove(ia2).map(|t| t.path),
+            a.to_str().map(String::from)
+        );
         assert!(reg.get(ia2).is_none());
     }
 }

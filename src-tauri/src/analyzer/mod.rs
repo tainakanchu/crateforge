@@ -234,7 +234,13 @@ fn select_todo(db: &Database, ids: &[i64], force: bool) -> rusqlite::Result<Vec<
     let unique: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
 
     // track_id → (persistent_id, location_path, total_time_ms, sample_rate_hz, 解析済みか)
-    type Row = (Option<String>, Option<String>, Option<i64>, Option<i64>, bool);
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        bool,
+    );
     let mut rows: HashMap<i64, Row> = HashMap::with_capacity(unique.len());
     for chunk in unique.chunks(PRESCAN_CHUNK) {
         let placeholders = vec!["?"; chunk.len()].join(",");
@@ -260,7 +266,8 @@ fn select_todo(db: &Database, ids: &[i64], force: bool) -> rusqlite::Result<Vec<
 
     let mut todo = Vec::new();
     for id in unique {
-        let Some((persistent_id, path, duration_ms, sample_rate_hz, analyzed)) = rows.remove(&id) else {
+        let Some((persistent_id, path, duration_ms, sample_rate_hz, analyzed)) = rows.remove(&id)
+        else {
             continue;
         };
         if !force && analyzed {
@@ -317,8 +324,7 @@ mod tests {
             }
             if let Ok(Some(t)) = db.get_track_by_track_id(id) {
                 if let (Some(persistent_id), Some(path)) = (t.persistent_id, t.location_path) {
-                    if !persistent_id.is_empty() && !path.is_empty() && Path::new(&path).exists()
-                    {
+                    if !persistent_id.is_empty() && !path.is_empty() && Path::new(&path).exists() {
                         todo.push((id, persistent_id, path));
                     }
                 }
@@ -346,7 +352,11 @@ mod tests {
                 _ if i % 17 == 0 => None,
                 _ => Some(format!("PID{i:04}")),
             };
-            let loc = if i % 19 == 0 { String::new() } else { path.to_string_lossy().to_string() };
+            let loc = if i % 19 == 0 {
+                String::new()
+            } else {
+                path.to_string_lossy().to_string()
+            };
             db.conn
                 .execute(
                     "INSERT INTO tracks (track_id, persistent_id, name, location_path, total_time_ms)
@@ -356,9 +366,11 @@ mod tests {
                 .unwrap();
             if let Some(pid) = pid.as_deref().filter(|p| !p.is_empty()) {
                 if i % 5 == 0 {
-                    db.upsert_analysis(pid, &analysis(i, ANALYSIS_VERSION)).unwrap();
+                    db.upsert_analysis(pid, &analysis(i, ANALYSIS_VERSION))
+                        .unwrap();
                 } else if i % 7 == 0 {
-                    db.upsert_analysis(pid, &analysis(i, ANALYSIS_VERSION - 1)).unwrap();
+                    db.upsert_analysis(pid, &analysis(i, ANALYSIS_VERSION - 1))
+                        .unwrap();
                 }
             }
             ids.push(1201 - i);

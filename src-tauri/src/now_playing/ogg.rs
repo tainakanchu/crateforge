@@ -57,7 +57,10 @@ impl TrackInfo {
 
     /// "Artist - Title" (as used by updinfo song=) when artist is empty.
     pub fn from_song(song: &str) -> TrackInfo {
-        let mut t = TrackInfo { title: song.trim().to_string(), ..Default::default() };
+        let mut t = TrackInfo {
+            title: song.trim().to_string(),
+            ..Default::default()
+        };
         t.split_combined();
         t
     }
@@ -126,7 +129,13 @@ impl Default for OggParser {
 
 impl OggParser {
     pub fn new() -> Self {
-        OggParser { buf: Vec::with_capacity(64 * 1024), streams: HashMap::new(), pages: 0, crc_errors: 0, bytes: 0 }
+        OggParser {
+            buf: Vec::with_capacity(64 * 1024),
+            streams: HashMap::new(),
+            pages: 0,
+            crc_errors: 0,
+            bytes: 0,
+        }
     }
 
     /// Feed bytes. Returns comment tag lists (lowercase keys) for every comment
@@ -183,10 +192,13 @@ impl OggParser {
                 }
                 self.crc_errors += 1;
                 if self.crc_errors <= 5 || self.crc_errors.is_multiple_of(1000) {
-                    crate::logging::write_line("warn", &format!(
-                        "ogg: CRC mismatch serial={:08x} page={} (total {})",
-                        hdr.serial, hdr.page_seq, self.crc_errors
-                    ));
+                    crate::logging::write_line(
+                        "warn",
+                        &format!(
+                            "ogg: CRC mismatch serial={:08x} page={} (total {})",
+                            hdr.serial, hdr.page_seq, self.crc_errors
+                        ),
+                    );
                 }
             }
             self.pages += 1;
@@ -206,7 +218,13 @@ impl OggParser {
         out
     }
 
-    fn handle_page(&mut self, hdr: &PageHeader, segs: &[u8], body: &[u8], out: &mut Vec<Vec<(String, String)>>) {
+    fn handle_page(
+        &mut self,
+        hdr: &PageHeader,
+        segs: &[u8],
+        body: &[u8],
+        out: &mut Vec<Vec<(String, String)>>,
+    ) {
         let bos = hdr.header_type & 0x02 != 0;
         let eos = hdr.header_type & 0x04 != 0;
         let cont = hdr.header_type & 0x01 != 0;
@@ -220,12 +238,19 @@ impl OggParser {
             }
             self.streams.insert(
                 hdr.serial,
-                StreamState { codec: Codec::Unknown, packet: Vec::new(), packet_no: 0, done: false },
+                StreamState {
+                    codec: Codec::Unknown,
+                    packet: Vec::new(),
+                    packet_no: 0,
+                    done: false,
+                },
             );
         }
         // No BOS seen for this serial (joined mid-stream, or evicted): we can't know the
         // packet numbering, so the page is ignored (and not tracked).
-        let Some(st) = self.streams.get_mut(&hdr.serial) else { return };
+        let Some(st) = self.streams.get_mut(&hdr.serial) else {
+            return;
+        };
         if !st.done {
             if !cont && !st.packet.is_empty() {
                 // lost continuation; drop partial packet
@@ -258,8 +283,12 @@ impl OggParser {
                         }
                         1 => {
                             let tags = match st.codec {
-                                Codec::Vorbis if pkt.starts_with(b"\x03vorbis") => parse_comments(&pkt[7..]),
-                                Codec::Opus if pkt.starts_with(b"OpusTags") => parse_comments(&pkt[8..]),
+                                Codec::Vorbis if pkt.starts_with(b"\x03vorbis") => {
+                                    parse_comments(&pkt[7..])
+                                }
+                                Codec::Opus if pkt.starts_with(b"OpusTags") => {
+                                    parse_comments(&pkt[8..])
+                                }
                                 _ => None,
                             };
                             if let Some(t) = tags {
@@ -299,7 +328,9 @@ pub fn parse_comments(d: &[u8]) -> Option<Vec<(String, String)>> {
     for _ in 0..n.min(10_000) {
         let Some(len) = rd_u32(&mut p) else { break };
         let len = len as usize;
-        let Some(raw) = p.checked_add(len).and_then(|e| d.get(p..e)) else { break };
+        let Some(raw) = p.checked_add(len).and_then(|e| d.get(p..e)) else {
+            break;
+        };
         p += len;
         let s = String::from_utf8_lossy(raw);
         if let Some((k, v)) = s.split_once('=') {
@@ -321,7 +352,11 @@ fn crc_table() -> &'static [u32; 256] {
         for (i, e) in t.iter_mut().enumerate() {
             let mut r = (i as u32) << 24;
             for _ in 0..8 {
-                r = if r & 0x8000_0000 != 0 { (r << 1) ^ 0x04c1_1db7 } else { r << 1 };
+                r = if r & 0x8000_0000 != 0 {
+                    (r << 1) ^ 0x04c1_1db7
+                } else {
+                    r << 1
+                };
             }
             *e = r;
         }
@@ -458,7 +493,11 @@ mod tests {
 
     #[test]
     fn clamp_truncates_on_char_boundary() {
-        let mut t = TrackInfo { title: "あ".repeat(MAX_FIELD_CHARS + 10), artist: "a".repeat(10_000), ..Default::default() };
+        let mut t = TrackInfo {
+            title: "あ".repeat(MAX_FIELD_CHARS + 10),
+            artist: "a".repeat(10_000),
+            ..Default::default()
+        };
         t.clamp();
         assert_eq!(t.title.chars().count(), MAX_FIELD_CHARS);
         assert_eq!(t.artist.len(), MAX_FIELD_CHARS);
@@ -474,7 +513,10 @@ mod tests {
         assert_eq!(t.title, "ハッピー - ジャム");
         let t = TrackInfo::from_tags(&[("title".into(), "A - B".into())]);
         assert_eq!((t.artist.as_str(), t.title.as_str()), ("A", "B"));
-        let t = TrackInfo::from_tags(&[("title".into(), "A - B".into()), ("artist".into(), "Z".into())]);
+        let t = TrackInfo::from_tags(&[
+            ("title".into(), "A - B".into()),
+            ("artist".into(), "Z".into()),
+        ]);
         assert_eq!(t.title, "A - B");
     }
 }

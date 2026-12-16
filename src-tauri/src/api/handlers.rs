@@ -224,11 +224,7 @@ pub(crate) fn effective_bpm_allowed(
     if requested == Some(false) {
         return false;
     }
-    let token = query_token.or_else(|| {
-        headers
-            .get("X-API-Token")
-            .and_then(|v| v.to_str().ok())
-    });
+    let token = query_token.or_else(|| headers.get("X-API-Token").and_then(|v| v.to_str().ok()));
     token.and_then(|t| state.tokens.role_for(t)) != Some(crate::devices::DeviceRole::Sync)
 }
 
@@ -1726,7 +1722,8 @@ pub async fn create_playlist(
         ),
     };
     if created {
-        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        let mut journal =
+            crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
         journal.created_playlist(&db, &playlist);
         state.record_activity(&db, journal);
         // 作成成功を WebView へ通知 (起動中アプリの UI に即時反映させる)。
@@ -1759,7 +1756,8 @@ pub async fn patch_playlist(
         return Err(ApiError::not_found("playlist not found"));
     }
     if let Some(name) = body.name {
-        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        let mut journal =
+            crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
         journal.rename_playlist(&db, playlist_id, &name)?;
         state.record_activity(&db, journal);
         state.notify_library_changed(Some(playlist_id));
@@ -1776,7 +1774,8 @@ pub async fn delete_playlist(
     if db.get_playlist(playlist_id)?.is_none() {
         return Err(ApiError::not_found("playlist not found"));
     }
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     journal.delete_playlist(&db, playlist_id, false)?;
     state.record_activity(&db, journal);
     state.notify_library_changed(Some(playlist_id));
@@ -1795,7 +1794,8 @@ pub async fn add_tracks(
     ExtractJson(body): ExtractJson<ByIdsBody>,
 ) -> Result<Json<Value>, ApiError> {
     let db = state.db()?;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     let added = journal.playlist_tracks(&db, playlist_id, || {
         crate::library::playlists::add_tracks(&db, playlist_id, &body.track_ids)
     })?;
@@ -1811,7 +1811,8 @@ pub async fn remove_track(
     Path((playlist_id, track_id)): Path<(i64, i64)>,
 ) -> Result<StatusCode, ApiError> {
     let db = state.db()?;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     journal.playlist_tracks(&db, playlist_id, || {
         crate::library::playlists::remove_track(&db, playlist_id, track_id)
     })?;
@@ -1829,7 +1830,8 @@ pub async fn replace_playlist_tracks(
     ExtractJson(body): ExtractJson<ByIdsBody>,
 ) -> Result<StatusCode, ApiError> {
     let db = state.db()?;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     journal.playlist_tracks(&db, playlist_id, || {
         crate::library::playlists::replace_tracks(&db, playlist_id, &body.track_ids)
     })?;
@@ -1864,7 +1866,8 @@ fn edit_genre_tags(
         GenreTagOp::Add => (&tag, &[]),
         GenreTagOp::Remove => (&[], &tag),
     };
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     let outcome = journal
         .edit_genre_tags(&db, &body.track_ids, add, remove)
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1923,7 +1926,8 @@ pub async fn add_track_tags(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "tag is empty"));
     }
     let db = state.db()?;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     let updated = journal.add_tag(&db, &body.track_ids, tag)?;
     state.record_activity(&db, journal);
     if updated > 0 {
@@ -1942,7 +1946,8 @@ pub async fn remove_track_tags(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "tag is empty"));
     }
     let db = state.db()?;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     let updated = journal.remove_tag(&db, &body.track_ids, tag)?;
     state.record_activity(&db, journal);
     if updated > 0 {
@@ -2047,7 +2052,8 @@ pub async fn set_track_artwork(
         crate::artwork::set_picture(path_str, body.to_vec())
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let _ = db.record_file_size_after_write(track_id, path_str);
-        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        let mut journal =
+            crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
         journal.artwork_changed(&db, &[track_id], false);
         st.record_activity(&db, journal);
         Ok(())
@@ -2082,7 +2088,8 @@ pub async fn delete_track_artwork(
         crate::artwork::remove_cover(path_str)
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let _ = db.record_file_size_after_write(track_id, path_str);
-        let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        let mut journal =
+            crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
         journal.artwork_changed(&db, &[track_id], true);
         st.record_activity(&db, journal);
         Ok(())
@@ -2667,7 +2674,8 @@ fn patch_track_blocking(
         check_track_preconditions(&current, if_match.as_deref(), body.expect.as_ref())?;
     }
     let edit = body.edit;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     let applied = journal.apply_track_edit(&db, track_id, &edit);
     state.record_activity(&db, journal);
     let mut r = match applied? {
@@ -2702,7 +2710,8 @@ pub async fn set_track_rating(
     ExtractJson(body): ExtractJson<SetRatingBody>,
 ) -> Result<StatusCode, ApiError> {
     let db = state.db()?;
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     journal.set_rating(&db, &[track_id], body.rating)?;
     state.record_activity(&db, journal);
     state.notify_library_changed(None);
@@ -2780,23 +2789,24 @@ fn patch_tracks_bulk_blocking(
     let mut file_write_failed: Vec<i64> = Vec::new();
     let mut relocate_failed: Vec<i64> = Vec::new();
     // 1 リクエスト = 操作履歴 1 件。途中で DB エラーになっても、それまでの変更は記録する。
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     let applied = (|| -> Result<(), ApiError> {
-    for (id, requested) in targets {
-        match journal.edit_track(&db, id, &edit)? {
-            Some(r) => {
-                updated += 1;
-                if r.file_write_failed {
-                    file_write_failed.push(id);
+        for (id, requested) in targets {
+            match journal.edit_track(&db, id, &edit)? {
+                Some(r) => {
+                    updated += 1;
+                    if r.file_write_failed {
+                        file_write_failed.push(id);
+                    }
+                    if r.relocate_failed {
+                        relocate_failed.push(id);
+                    }
                 }
-                if r.relocate_failed {
-                    relocate_failed.push(id);
-                }
+                None => not_found.push(requested),
             }
-            None => not_found.push(requested),
         }
-    }
-    Ok(())
+        Ok(())
     })();
     state.record_activity(&db, journal);
     applied?;
@@ -2840,7 +2850,8 @@ pub async fn patch_tracks_batch(
 ) -> Result<Json<Value>, ApiError> {
     // DB 更新・タグの書き戻し・フォルダ移動はブロッキング用スレッドで行う。
     let st = state.clone();
-    let (res, updated) = super::run_blocking(move || patch_tracks_batch_blocking(&st, items)).await?;
+    let (res, updated) =
+        super::run_blocking(move || patch_tracks_batch_blocking(&st, items)).await?;
     if updated > 0 {
         state.notify_library_changed(None);
     }
@@ -2881,7 +2892,8 @@ fn patch_tracks_batch_blocking(
     let mut updated = 0_i64;
     let mut results: Vec<Value> = Vec::with_capacity(items.len());
     // 1 リクエスト = 操作履歴 1 件。
-    let mut journal = crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+    let mut journal =
+        crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
     for (item, edit) in items.iter().zip(checked.iter()) {
         let id = item.track_id;
         let outcome = (|| -> Result<crate::library::edit::TrackEditOutcome, ApiError> {
@@ -3279,12 +3291,13 @@ fn plan_for_roots(
     roots: &[PathBuf],
 ) -> Result<Vec<crate::models::ImportPlanItem>, ApiError> {
     // 上限はタグを読む前に確かめる (ドライブ全体などを指定されても、走査を打ち切ってすぐ 400 を返す)。
-    let files = crate::importer::collect_audio_files_capped(roots, IMPORT_MAX_FILES).map_err(|_| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            format!("too many files (max {IMPORT_MAX_FILES} per request)"),
-        )
-    })?;
+    let files =
+        crate::importer::collect_audio_files_capped(roots, IMPORT_MAX_FILES).map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("too many files (max {IMPORT_MAX_FILES} per request)"),
+            )
+        })?;
     let db = state.db()?;
     Ok(crate::importer::plan_import_files(&db, &files, |_, _| {})?)
 }
@@ -3301,8 +3314,7 @@ pub async fn plan_import(
     let (mut new, mut duplicate, mut same_path, mut broken) = (0usize, 0usize, 0usize, 0usize);
     let mut rows = Vec::with_capacity(items.len());
     for item in &items {
-        let (action, reason) =
-            suggested_import_action(item, ImportDuplicatePolicy::Skip, false);
+        let (action, reason) = suggested_import_action(item, ImportDuplicatePolicy::Skip, false);
         match reason {
             None => new += 1,
             Some("same_path") => same_path += 1,
@@ -3350,8 +3362,7 @@ pub async fn import_tracks(
                 let mut actions = Vec::with_capacity(plan.len());
                 let mut skipped = Vec::new();
                 for item in &plan {
-                    let (action, reason) =
-                        suggested_import_action(item, duplicates, import_broken);
+                    let (action, reason) = suggested_import_action(item, duplicates, import_broken);
                     if let Some(reason) = reason {
                         skipped.push(json!({
                             "path": item.path,
@@ -3502,7 +3513,10 @@ pub async fn undo_activity(
             let mut extra = serde_json::Map::new();
             extra.insert("conflicts".into(), json!(conflicts));
             extra.insert("revertable".into(), json!(revertable));
-            Err(ApiError::conflict("changed after the recorded activity", extra))
+            Err(ApiError::conflict(
+                "changed after the recorded activity",
+                extra,
+            ))
         }
     }
 }

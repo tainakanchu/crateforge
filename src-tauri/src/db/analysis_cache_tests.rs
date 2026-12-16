@@ -23,7 +23,11 @@ fn val(seed: i64, k: i64) -> f64 {
 }
 
 fn camelot(n: i64) -> String {
-    format!("{}{}", n.rem_euclid(12) + 1, if n % 2 == 0 { "A" } else { "B" })
+    format!(
+        "{}{}",
+        n.rem_euclid(12) + 1,
+        if n % 2 == 0 { "A" } else { "B" }
+    )
 }
 
 /// 解析行の値。`vector_seed` が同じ曲は同じベクトル (= 同距離のタイ) になる。
@@ -140,7 +144,12 @@ fn set_key_override(db: &Database, track_id: i64, key: Option<&str>) {
 // ---------------------------------------------------------------------------
 
 /// 導入前の `similar_hits`: 毎回 `get_all_analysis()` を読み直し、ヒット曲を 1 件ずつ引く。
-fn reference_hits(db: &Database, track_id: i64, opts: &SimilarOpts, limit: usize) -> Vec<SimilarHit> {
+fn reference_hits(
+    db: &Database,
+    track_id: i64,
+    opts: &SimilarOpts,
+    limit: usize,
+) -> Vec<SimilarHit> {
     let base = match db.get_analysis(track_id).unwrap() {
         Some(b) if !b.vector.is_empty() => b,
         _ => return Vec::new(),
@@ -164,7 +173,9 @@ fn wire(hits: &[SimilarHit]) -> (String, Vec<i64>) {
 }
 
 fn ids_dist(hits: &[SimilarHit]) -> Vec<(i64, f64)> {
-    hits.iter().map(|h| (h.track.track_id, h.distance)).collect()
+    hits.iter()
+        .map(|h| (h.track.track_id, h.distance))
+        .collect()
 }
 
 fn json<T: serde::Serialize>(v: &T) -> String {
@@ -174,7 +185,11 @@ fn json<T: serde::Serialize>(v: &T) -> String {
 /// キャッシュ版が非キャッシュ版と同じ内容 (行順も) であること。
 fn assert_cache_fresh(db: &Database, ctx: &str) -> Arc<Vec<TrackAnalysis>> {
     let cached = db.get_all_analysis_cached().unwrap();
-    assert_eq!(json(&*cached), json(&db.get_all_analysis().unwrap()), "{ctx}");
+    assert_eq!(
+        json(&*cached),
+        json(&db.get_all_analysis().unwrap()),
+        "{ctx}"
+    );
     cached
 }
 
@@ -233,7 +248,10 @@ fn similar_hits_match_reference_matrix() {
         ranked.windows(2).any(|w| w[0].1 == w[1].1),
         "同距離のタイがあること"
     );
-    assert!(ranked.iter().any(|(t, _)| *t == 99), "消えた曲の解析行も順位付けに入る");
+    assert!(
+        ranked.iter().any(|(t, _)| *t == 99),
+        "消えた曲の解析行も順位付けに入る"
+    );
     assert!(all.iter().any(|a| a.key_camelot_user.is_some()));
 
     assert_similar_matches_reference(&db, "initial");
@@ -263,7 +281,10 @@ fn cached_analysis_is_reused_until_a_relevant_write() {
     db.set_rating(3, 80).unwrap();
     db.set_rating_many(&[4, 5], 40).unwrap();
     db.conn
-        .execute("UPDATE tracks SET name = 'renamed', genre = 'Disco' WHERE track_id = 6", [])
+        .execute(
+            "UPDATE tracks SET name = 'renamed', genre = 'Disco' WHERE track_id = 6",
+            [],
+        )
         .unwrap();
     db.set_state("playback_position", "123").unwrap();
     let c = db.get_all_analysis_cached().unwrap();
@@ -309,7 +330,10 @@ fn analysis_cache_invalidates_on_every_write_path() {
         .unwrap();
     step(&db, &mut prev, "raw update");
     db.conn
-        .execute("DELETE FROM track_analysis WHERE persistent_id = ?1", [pid(5)])
+        .execute(
+            "DELETE FROM track_analysis WHERE persistent_id = ?1",
+            [pid(5)],
+        )
         .unwrap();
     step(&db, &mut prev, "raw delete");
     // Key 上書き (Get Info の編集と同じ関数)。設定・解除。
@@ -322,7 +346,10 @@ fn analysis_cache_invalidates_on_every_write_path() {
     step(&db, &mut prev, "key override cleared");
     // 生 SQL での Key 上書き。
     db.conn
-        .execute("UPDATE tracks SET key_camelot_user = '1A' WHERE track_id = 8", [])
+        .execute(
+            "UPDATE tracks SET key_camelot_user = '1A' WHERE track_id = 8",
+            [],
+        )
         .unwrap();
     step(&db, &mut prev, "raw key override");
     // 曲の削除 (ライブラリから削除と同じ経路。解析行もカスケードで消える)。
@@ -383,7 +410,8 @@ fn rewriting_same_values_keeps_analysis_cache() {
         let mut claimed = HashSet::new();
         db.begin_import().unwrap();
         for (raw, path) in raws.iter().zip(&paths) {
-            db.insert_track(raw, path, true, &mut pids, &mut claimed).unwrap();
+            db.insert_track(raw, path, true, &mut pids, &mut claimed)
+                .unwrap();
         }
         db.finish_import().unwrap();
     };
@@ -434,15 +462,24 @@ fn uncommitted_reads_are_not_cached() {
     let before = assert_cache_fresh(&db, "before");
     {
         let tx = db.write_txn().unwrap();
-        tx.execute("DELETE FROM track_analysis WHERE persistent_id = ?1", [pid(1)])
-            .unwrap();
+        tx.execute(
+            "DELETE FROM track_analysis WHERE persistent_id = ?1",
+            [pid(1)],
+        )
+        .unwrap();
         let inside = db.get_all_analysis_cached().unwrap();
-        assert!(inside.iter().all(|a| a.track_id != 1), "自分の書き込みは見える");
+        assert!(
+            inside.iter().all(|a| a.track_id != 1),
+            "自分の書き込みは見える"
+        );
         // tx を drop = rollback
     }
     let after = assert_cache_fresh(&db, "after rollback");
     assert!(after.iter().any(|a| a.track_id == 1));
-    assert!(Arc::ptr_eq(&before, &after), "ロールバック後は元のエントリが使える");
+    assert!(
+        Arc::ptr_eq(&before, &after),
+        "ロールバック後は元のエントリが使える"
+    );
 }
 
 /// 古い DB (cache_generation とトリガが無い) でも動く (キャッシュはしない)。
@@ -504,8 +541,13 @@ fn similar_and_summaries_follow_library_changes() {
     assert!(!hit_ids(&db, 1, &plain).contains(&9));
     db.upsert_analysis(&pid(9), &new_analysis(9, 1)).unwrap();
     let hits = similar_hits(&db, 1, &plain, 100).unwrap();
-    assert!(hits.iter().any(|h| h.track.track_id == 9 && h.distance == 0.0));
-    assert_eq!(ids_dist(&hits), ids_dist(&reference_hits(&db, 1, &plain, 100)));
+    assert!(hits
+        .iter()
+        .any(|h| h.track.track_id == 9 && h.distance == 0.0));
+    assert_eq!(
+        ids_dist(&hits),
+        ids_dist(&reference_hits(&db, 1, &plain, 100))
+    );
     let s9 = all_analysis_summaries(&db)
         .unwrap()
         .into_iter()
@@ -515,7 +557,13 @@ fn similar_and_summaries_follow_library_changes() {
 
     // Key 上書き: 曲 9 の解析キーは曲 1 と同じなので Key 互換に入る。互換でないキーに上書きすると消え、
     // 戻すとまた入る。
-    let base_key = db.get_analysis(1).unwrap().unwrap().effective_key_camelot().unwrap().to_string();
+    let base_key = db
+        .get_analysis(1)
+        .unwrap()
+        .unwrap()
+        .effective_key_camelot()
+        .unwrap()
+        .to_string();
     assert!(hit_ids(&db, 1, &keyed).contains(&9));
     let far = crate::analyzer::similarity::normalize_key_to_camelot(&base_key)
         .map(|k| {
@@ -525,7 +573,10 @@ fn similar_and_summaries_follow_library_changes() {
         })
         .unwrap();
     set_key_override(&db, 9, Some(&far));
-    assert!(!hit_ids(&db, 1, &keyed).contains(&9), "非互換に上書きしたら消える");
+    assert!(
+        !hit_ids(&db, 1, &keyed).contains(&9),
+        "非互換に上書きしたら消える"
+    );
     assert!(hit_ids(&db, 1, &plain).contains(&9), "Key 互換オフなら残る");
     assert_eq!(
         ids_dist(&similar_hits(&db, 1, &keyed, 100).unwrap()),
@@ -536,8 +587,16 @@ fn similar_and_summaries_follow_library_changes() {
         .into_iter()
         .find(|s| s.track_id == 9)
         .unwrap();
-    assert_eq!(s9.key_camelot_user.as_deref(), Some(far.as_str()), "実効 Key = 上書き");
-    assert_eq!(s9.key_camelot.as_deref(), Some(base_key.as_str()), "解析値はそのまま");
+    assert_eq!(
+        s9.key_camelot_user.as_deref(),
+        Some(far.as_str()),
+        "実効 Key = 上書き"
+    );
+    assert_eq!(
+        s9.key_camelot.as_deref(),
+        Some(base_key.as_str()),
+        "解析値はそのまま"
+    );
     set_key_override(&db, 9, None);
     assert!(hit_ids(&db, 1, &keyed).contains(&9), "上書きを外せば戻る");
 
@@ -571,7 +630,10 @@ fn analysis_summaries_match_full_rows() {
         );
         assert_eq!(serde_json::to_value(s).unwrap(), want);
     }
-    assert!(summaries.iter().any(|s| !s.has_vector), "ベクトル空の行を含む");
+    assert!(
+        summaries.iter().any(|s| !s.has_vector),
+        "ベクトル空の行を含む"
+    );
     assert!(summaries.iter().any(|s| s.key_camelot_user.is_some()));
 }
 
@@ -588,7 +650,10 @@ fn file_db_cache_is_shared_across_connections_and_sees_their_writes() {
 
     let ca = a.get_all_analysis_cached().unwrap();
     let cb = b.get_all_analysis_cached().unwrap();
-    assert!(Arc::ptr_eq(&ca, &cb), "書いていなければ別コネクションでも同じキャッシュ");
+    assert!(
+        Arc::ptr_eq(&ca, &cb),
+        "書いていなければ別コネクションでも同じキャッシュ"
+    );
     // 3 本目 (API のコネクション = 一覧キャッシュを使わない) でも解析キャッシュは共用。
     let api = Database::open(dir.path()).unwrap().bypass_list_cache();
     assert!(Arc::ptr_eq(&ca, &api.get_all_analysis_cached().unwrap()));
@@ -607,7 +672,10 @@ fn file_db_cache_is_shared_across_connections_and_sees_their_writes() {
     // アプリの外 (hook も Database も通らない素のコネクション) の書き込みもトリガで気づく。
     let outside = rusqlite::Connection::open(dir.path().join("library.db")).unwrap();
     outside
-        .execute("DELETE FROM track_analysis WHERE persistent_id = ?1", [pid(9)])
+        .execute(
+            "DELETE FROM track_analysis WHERE persistent_id = ?1",
+            [pid(9)],
+        )
         .unwrap();
     assert_cache_fresh(&a, "after outside write");
     assert!(!hit_ids(&a, 1, &SimilarOpts::default()).contains(&9));
@@ -637,7 +705,10 @@ fn read_snapshot_never_sees_newer_cached_rows() {
         }));
     });
     let from_c = c.get_all_analysis_cached().unwrap();
-    assert!(from_c.iter().any(|x| x.track_id == 9), "C は B の書き込み後の行を読んでいる");
+    assert!(
+        from_c.iter().any(|x| x.track_id == 9),
+        "C は B の書き込み後の行を読んでいる"
+    );
     // ほかの自動コミットの読み手でキャッシュを埋める。
     let fresh = assert_cache_fresh(&c, "c after b's write");
     assert!(fresh.iter().any(|x| x.track_id == 9));
@@ -677,7 +748,10 @@ fn write_between_generation_read_and_load_is_not_cached_under_old_key() {
     // 以後の読み出しは今の内容で、次からはキャッシュが効く。
     let next = assert_cache_fresh(&a, "after race");
     assert!(next.iter().any(|x| x.track_id == 9));
-    assert!(!Arc::ptr_eq(&raced, &next), "挟まれた計算の結果は覚えていない");
+    assert!(
+        !Arc::ptr_eq(&raced, &next),
+        "挟まれた計算の結果は覚えていない"
+    );
     let new_key = super::generation::current(&a.conn, "analysis").unwrap();
     assert!(new_key.value > old_key.value);
     assert_eq!(a.analysis_cache.stored_key(), Some(new_key));
@@ -758,21 +832,36 @@ fn restore_replaces_cached_results() {
     // 復元 (C0 に戻る)。
     crate::commands::backup::restore_library_file(live.path(), &backup).unwrap();
     let db = Database::open(live.path()).unwrap();
-    assert_eq!(wire(&similar_hits(&db, 1, &plain, 100).unwrap()), wire(&c0_hits));
+    assert_eq!(
+        wire(&similar_hits(&db, 1, &plain, 100).unwrap()),
+        wire(&c0_hits)
+    );
     assert_eq!(smart_ids(&db, 50), c0_smart);
     assert!(!smart_ids(&db, 50).contains(&9));
     let restored = super::generation::current(&db.conn, "analysis").unwrap();
-    assert_eq!((restored.uid, restored.value), (g0.uid, g0.value), "世代は戻る");
+    assert_eq!(
+        (restored.uid, restored.value),
+        (g0.uid, g0.value),
+        "世代は戻る"
+    );
 
     // 別の書き込み w2 (C2): 曲 9 を別のベクトル・低い energy で解析。世代値は C1 と同じになる。
     let mut w2 = new_analysis(9, 6);
     w2.energy = Some(0.1);
     db.upsert_analysis(&pid(9), &w2).unwrap();
     let g2 = super::generation::current(&db.conn, "analysis").unwrap();
-    assert_eq!((g2.uid, g2.value), (g1.uid, g1.value), "(uid, 世代値) がキャッシュ時と一致する");
+    assert_eq!(
+        (g2.uid, g2.value),
+        (g1.uid, g1.value),
+        "(uid, 世代値) がキャッシュ時と一致する"
+    );
     assert_ne!(g2.epoch, g1.epoch, "エポックで区別する");
     let c2_hits = similar_hits(&db, 1, &plain, 100).unwrap();
-    assert_ne!(wire(&c2_hits), wire(&c1_hits), "C1 のキャッシュを返していない");
+    assert_ne!(
+        wire(&c2_hits),
+        wire(&c1_hits),
+        "C1 のキャッシュを返していない"
+    );
     assert_eq!(wire(&c2_hits), wire(&reference_hits(&db, 1, &plain, 100)));
     assert_cache_fresh(&db, "after restore + w2");
     db.settle_list_cache();
@@ -939,14 +1028,24 @@ fn analysis_cache_bench() {
         let mut s = |k: &str, v: String| {
             raw.fields.insert(k.to_string(), PlistValue::Str(v));
         };
-        s("Persistent ID", format!("{:016X}", 0xA000_0000_0000u64 + id as u64));
-        s("Name", format!("Track {} of the {} mix", (id * 7919) % N, id % 97));
+        s(
+            "Persistent ID",
+            format!("{:016X}", 0xA000_0000_0000u64 + id as u64),
+        );
+        s(
+            "Name",
+            format!("Track {} of the {} mix", (id * 7919) % N, id % 97),
+        );
         s("Artist", format!("Artist {}", (id * 31) % 3152));
         s("Album", format!("Album {}", (id * 17) % 5210));
         s("Genre", "House Techno".into());
-        s("Location", format!("file:///music/a{}/b{}/{id}.flac", id % 3152, id % 5210));
+        s(
+            "Location",
+            format!("file:///music/a{}/b{}/{id}.flac", id % 3152, id % 5210),
+        );
         raw.fields.insert("Track ID".into(), PlistValue::Int(id));
-        raw.fields.insert("Bit Rate".into(), PlistValue::Int(1000 + id % 7));
+        raw.fields
+            .insert("Bit Rate".into(), PlistValue::Int(1000 + id % 7));
         raw
     };
     let analysis_for = |id: i64| {
@@ -976,7 +1075,8 @@ fn analysis_cache_bench() {
         let mut claimed = HashSet::new();
         db.begin_import().unwrap();
         for (raw, path) in raws.iter().zip(&paths) {
-            db.insert_track(raw, path, true, &mut pids, &mut claimed).unwrap();
+            db.insert_track(raw, path, true, &mut pids, &mut claimed)
+                .unwrap();
         }
         db.finish_import().unwrap();
     };
@@ -987,7 +1087,11 @@ fn analysis_cache_bench() {
     let mut results: [Vec<[f64; 5]>; 2] = [vec![], vec![]];
     for round in 1..=3 {
         for triggers in [false, true] {
-            let label = if triggers { "B トリガあり" } else { "A トリガなし" };
+            let label = if triggers {
+                "B トリガあり"
+            } else {
+                "A トリガなし"
+            };
             let dir = tempfile::tempdir().unwrap();
             let db = Database::open(dir.path()).unwrap();
             if !triggers {
@@ -1083,7 +1187,12 @@ fn analysis_cache_bench() {
         }
         tx.commit().unwrap();
     }
-    let ids: Vec<i64> = db.get_all_analysis().unwrap().iter().map(|a| a.track_id).collect();
+    let ids: Vec<i64> = db
+        .get_all_analysis()
+        .unwrap()
+        .iter()
+        .map(|a| a.track_id)
+        .collect();
     let base = ids[ids.len() / 2];
     let opts = SimilarOpts::default();
 
@@ -1095,7 +1204,10 @@ fn analysis_cache_bench() {
         v.push(ms(t));
         assert_eq!(n, 25);
     }
-    println!("導入前相当 (毎回読み直し + 1 件ずつ取得, 5 回の中央値): {:.1} ms", median(v));
+    println!(
+        "導入前相当 (毎回読み直し + 1 件ずつ取得, 5 回の中央値): {:.1} ms",
+        median(v)
+    );
     db.analysis_cache.clear();
     let t = Instant::now();
     similar_hits(&db, base, &opts, 25).unwrap();
@@ -1106,12 +1218,19 @@ fn analysis_cache_bench() {
         similar_hits(&db, base, &opts, 25).unwrap();
         v.push(ms(t));
     }
-    println!("導入後 2 回目以降 (ウォーム, 10 回の中央値): {:.2} ms", median(v));
+    println!(
+        "導入後 2 回目以降 (ウォーム, 10 回の中央値): {:.2} ms",
+        median(v)
+    );
 
     println!("== get_all_analyses 相当 ==");
     let t = Instant::now();
     let old = serde_json::to_vec(&db.get_all_analysis().unwrap()).unwrap();
-    println!("旧 (Vec<TrackAnalysis>, 読み出し + 直列化): {:.1} ms, {} bytes", ms(t), old.len());
+    println!(
+        "旧 (Vec<TrackAnalysis>, 読み出し + 直列化): {:.1} ms, {} bytes",
+        ms(t),
+        old.len()
+    );
     let mut v = vec![];
     let mut bytes = 0;
     for _ in 0..10 {
@@ -1120,7 +1239,10 @@ fn analysis_cache_bench() {
         bytes = serde_json::to_vec(&s).unwrap().len();
         v.push(ms(t));
     }
-    println!("新 (AnalysisSummary, ウォーム, 10 回の中央値): {:.1} ms, {bytes} bytes", median(v));
+    println!(
+        "新 (AnalysisSummary, ウォーム, 10 回の中央値): {:.1} ms, {bytes} bytes",
+        median(v)
+    );
 
     println!("== スマートプレイリスト (energy >= 0.5) ==");
     db.conn
@@ -1131,7 +1253,11 @@ fn analysis_cache_bench() {
         .unwrap();
     db.set_smart_criteria(900, &energy_rule("0.5")).unwrap();
     db.settle_list_cache();
-    let run = || db.get_smart_playlist_tracks_filtered(900, None, 200, 0, None, None).unwrap().len();
+    let run = || {
+        db.get_smart_playlist_tracks_filtered(900, None, 200, 0, None, None)
+            .unwrap()
+            .len()
+    };
     let mut v = vec![];
     for _ in 0..3 {
         db.drop_list_cache();
@@ -1140,7 +1266,10 @@ fn analysis_cache_bench() {
         run();
         v.push(ms(t));
     }
-    println!("コールド (list_cache も解析キャッシュも空, 3 回の中央値): {:.1} ms", median(v));
+    println!(
+        "コールド (list_cache も解析キャッシュも空, 3 回の中央値): {:.1} ms",
+        median(v)
+    );
     run();
     let mut v = vec![];
     for _ in 0..10 {
@@ -1148,7 +1277,10 @@ fn analysis_cache_bench() {
         run();
         v.push(ms(t));
     }
-    println!("2 回目以降 (list_cache ヒット, 10 回の中央値): {:.2} ms", median(v));
+    println!(
+        "2 回目以降 (list_cache ヒット, 10 回の中央値): {:.2} ms",
+        median(v)
+    );
     db.get_all_analysis_cached().unwrap();
     let mut v = vec![];
     for _ in 0..5 {
@@ -1157,23 +1289,42 @@ fn analysis_cache_bench() {
         run();
         v.push(ms(t));
     }
-    println!("list_cache は空・解析キャッシュはウォーム (5 回の中央値): {:.1} ms", median(v));
+    println!(
+        "list_cache は空・解析キャッシュはウォーム (5 回の中央値): {:.1} ms",
+        median(v)
+    );
 
     println!("== GET /api/tracks?analyzed= の解析済み集合 ==");
     let mut v = vec![];
     for _ in 0..5 {
         let t = Instant::now();
-        let s: HashSet<i64> = db.get_all_analysis().unwrap().into_iter().map(|a| a.track_id).collect();
+        let s: HashSet<i64> = db
+            .get_all_analysis()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.track_id)
+            .collect();
         v.push(ms(t));
         assert_eq!(s.len(), N as usize);
     }
-    println!("旧 (get_all_analysis を毎回, 5 回の中央値): {:.1} ms", median(v));
+    println!(
+        "旧 (get_all_analysis を毎回, 5 回の中央値): {:.1} ms",
+        median(v)
+    );
     let mut v = vec![];
     for _ in 0..10 {
         let t = Instant::now();
-        let s: HashSet<i64> = db.get_all_analysis_cached().unwrap().iter().map(|a| a.track_id).collect();
+        let s: HashSet<i64> = db
+            .get_all_analysis_cached()
+            .unwrap()
+            .iter()
+            .map(|a| a.track_id)
+            .collect();
         v.push(ms(t));
         assert_eq!(s.len(), N as usize);
     }
-    println!("新 (解析キャッシュ, ウォーム, 10 回の中央値): {:.1} ms", median(v));
+    println!(
+        "新 (解析キャッシュ, ウォーム, 10 回の中央値): {:.1} ms",
+        median(v)
+    );
 }

@@ -26,7 +26,13 @@ fn write_artwork(db: &Database, track_ids: &[i64], data: Vec<u8>) -> Vec<i64> {
 
 /// 指定トラック群のカバーアートを `data` で差し替える。成功件数を返す。
 /// 操作履歴には Undo 不可として記録する (画像は保存しない)。
-fn apply(app: &AppHandle, db: &Database, track_ids: &[i64], data: Vec<u8>, group: Option<String>) -> usize {
+fn apply(
+    app: &AppHandle,
+    db: &Database,
+    track_ids: &[i64],
+    data: Vec<u8>,
+    group: Option<String>,
+) -> usize {
     let done = write_artwork(db, track_ids, data);
     let mut journal = activity::journal(group);
     journal.artwork_changed(db, &done, false);
@@ -103,7 +109,17 @@ mod tests {
         let db = Database::open_memory().unwrap();
         let id = db
             .add_imported_track(
-                Some("Song"), None, None, None, None, None, None, None, None, None, None,
+                Some("Song"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 &path,
                 &path_to_file_url(&path),
             )
@@ -116,7 +132,9 @@ mod tests {
             8,
             image::Rgb([10, 20, 30]),
         ));
-        let jpeg = artwork::encode_image(&img, artwork::ThumbFormat::Jpeg(90)).unwrap().0;
+        let jpeg = artwork::encode_image(&img, artwork::ThumbFormat::Jpeg(90))
+            .unwrap()
+            .0;
         assert_eq!(write_artwork(&db, &[id], jpeg), vec![id]);
         let after = std::fs::metadata(&wav).unwrap().len();
         assert_ne!(before, after, "アートワーク埋め込みでサイズが変わる前提");

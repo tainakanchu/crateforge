@@ -9,9 +9,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::activity;
 use crate::commands::library::open_db;
-use crate::library::activity::{Journal, Source};
 use crate::db::sync::{SyncSelectionRecord, SyncSource};
 use crate::db::Database;
+use crate::library::activity::{Journal, Source};
 use crate::models::Playlist;
 use crate::sync::writeback::{ConflictResolution, WritebackPlan, WritebackSummary};
 use crate::sync::{
@@ -299,7 +299,10 @@ pub fn sync_provision(
                     };
                 }
                 let _ = task_app.emit("sync-complete", summary);
-                let _ = task_app.emit("library-changed", serde_json::json!({ "playlistId": null, "artworkChanged": true }));
+                let _ = task_app.emit(
+                    "library-changed",
+                    serde_json::json!({ "playlistId": null, "artworkChanged": true }),
+                );
             }
             Err(error) => {
                 let message = sync_error(error);
@@ -378,7 +381,10 @@ pub async fn sync_writeback_apply(
     }
     let summary = result.map_err(WritebackApplyError::from_sync)?;
     let _ = app.emit("writeback-complete", summary.clone());
-    let _ = app.emit("library-changed", serde_json::json!({ "playlistId": null, "artworkChanged": true }));
+    let _ = app.emit(
+        "library-changed",
+        serde_json::json!({ "playlistId": null, "artworkChanged": true }),
+    );
     Ok(summary)
 }
 
@@ -398,7 +404,10 @@ pub async fn sync_resync(app: AppHandle, source_id: i64) -> Result<ResyncSummary
     .map_err(sync_error)?;
     let _ = app.emit("resync-complete", summary.clone());
     if summary.mutations_committed {
-        let _ = app.emit("library-changed", serde_json::json!({ "playlistId": null, "artworkChanged": true }));
+        let _ = app.emit(
+            "library-changed",
+            serde_json::json!({ "playlistId": null, "artworkChanged": true }),
+        );
     }
     Ok(summary)
 }
@@ -461,7 +470,10 @@ pub async fn sync_evict(
         crate::commands::playback::drop_tracks_from_playback(&app, &player, &removed);
     }
     if summary.evicted > 0 {
-        let _ = app.emit("library-changed", serde_json::json!({ "playlistId": null, "artworkChanged": true }));
+        let _ = app.emit(
+            "library-changed",
+            serde_json::json!({ "playlistId": null, "artworkChanged": true }),
+        );
     }
     Ok(summary)
 }

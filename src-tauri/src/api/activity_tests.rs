@@ -86,7 +86,13 @@ fn db(dir: &tempfile::TempDir) -> crate::db::Database {
 async fn api_writes_are_recorded_one_entry_per_request() {
     let (dir, app) = setup();
 
-    let (s, _) = req(&app, "PATCH", "/api/tracks/1", Some(json!({ "name": "Uno" }))).await;
+    let (s, _) = req(
+        &app,
+        "PATCH",
+        "/api/tracks/1",
+        Some(json!({ "name": "Uno" })),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let (s, _) = req(
         &app,
@@ -107,7 +113,13 @@ async fn api_writes_are_recorded_one_entry_per_request() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let (s, _) = req(&app, "POST", "/api/tracks/1/rating", Some(json!({ "rating": 100 }))).await;
+    let (s, _) = req(
+        &app,
+        "POST",
+        "/api/tracks/1/rating",
+        Some(json!({ "rating": 100 })),
+    )
+    .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _) = req(
         &app,
@@ -129,7 +141,12 @@ async fn api_writes_are_recorded_one_entry_per_request() {
     let list = items(&app).await;
     let kinds: Vec<(&str, i64)> = list
         .iter()
-        .map(|a| (a["kind"].as_str().unwrap(), a["itemCount"].as_i64().unwrap()))
+        .map(|a| {
+            (
+                a["kind"].as_str().unwrap(),
+                a["itemCount"].as_i64().unwrap(),
+            )
+        })
         .collect();
     assert_eq!(
         kinds,
@@ -157,7 +174,10 @@ async fn api_writes_are_recorded_one_entry_per_request() {
     assert_eq!(body["activity"]["kind"], "undo");
     assert_eq!(body["activity"]["undoOf"], bulk_id);
     for id in 1..=3 {
-        assert_eq!(db(&dir).get_track_by_track_id(id).unwrap().unwrap().year, Some(2000));
+        assert_eq!(
+            db(&dir).get_track_by_track_id(id).unwrap().unwrap().year,
+            Some(2000)
+        );
     }
     // 二度目は 409。
     let (s, _) = req(&app, "POST", &format!("/api/activity/{bulk_id}/undo"), None).await;
@@ -180,12 +200,21 @@ async fn detail_conflict_and_partial_undo() {
 
     let (s, d) = req(&app, "GET", &format!("/api/activity/{id}"), None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(d["changes"][0], json!({ "target": "Uno", "field": "name", "before": "One", "after": "Uno" }));
+    assert_eq!(
+        d["changes"][0],
+        json!({ "target": "Uno", "field": "name", "before": "One", "after": "Uno" })
+    );
     let (s, _) = req(&app, "GET", "/api/activity/424242", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     // あとから名前だけ変えた → 既定は 409 + 衝突一覧、何も書かない。
-    req(&app, "PATCH", "/api/tracks/1", Some(json!({ "name": "Ichi" }))).await;
+    req(
+        &app,
+        "PATCH",
+        "/api/tracks/1",
+        Some(json!({ "name": "Ichi" })),
+    )
+    .await;
     let (s, body) = req(&app, "POST", &format!("/api/activity/{id}/undo"), None).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(body["revertable"], 1);
@@ -193,7 +222,10 @@ async fn detail_conflict_and_partial_undo() {
         body["conflicts"],
         json!([{ "target": "Uno", "field": "name", "expected": "Uno", "current": "Ichi", "reason": "changed" }])
     );
-    assert_eq!(db(&dir).get_track_by_track_id(1).unwrap().unwrap().year, Some(2010));
+    assert_eq!(
+        db(&dir).get_track_by_track_id(1).unwrap().unwrap().year,
+        Some(2010)
+    );
 
     // partial: 年だけ戻す。
     let (s, body) = req(
@@ -204,7 +236,10 @@ async fn detail_conflict_and_partial_undo() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{body}");
-    assert_eq!((body["reverted"].as_i64(), body["skipped"].as_i64()), (Some(1), Some(1)));
+    assert_eq!(
+        (body["reverted"].as_i64(), body["skipped"].as_i64()),
+        (Some(1), Some(1))
+    );
     let t = db(&dir).get_track_by_track_id(1).unwrap().unwrap();
     assert_eq!((t.name.as_deref(), t.year), (Some("Ichi"), Some(2000)));
 }
@@ -212,7 +247,13 @@ async fn detail_conflict_and_partial_undo() {
 #[tokio::test]
 async fn playlist_api_ops_are_recorded_and_undone() {
     let (dir, app) = setup();
-    let (s, created) = req(&app, "POST", "/api/playlists", Some(json!({ "name": "Set" }))).await;
+    let (s, created) = req(
+        &app,
+        "POST",
+        "/api/playlists",
+        Some(json!({ "name": "Set" })),
+    )
+    .await;
     assert_eq!(s, StatusCode::CREATED);
     let pid = created["playlistId"].as_i64().unwrap();
     req(
@@ -222,7 +263,13 @@ async fn playlist_api_ops_are_recorded_and_undone() {
         Some(json!({ "trackIds": [1, 2, 3] })),
     )
     .await;
-    req(&app, "DELETE", &format!("/api/playlists/{pid}/tracks/2"), None).await;
+    req(
+        &app,
+        "DELETE",
+        &format!("/api/playlists/{pid}/tracks/2"),
+        None,
+    )
+    .await;
     req(
         &app,
         "PUT",
@@ -230,11 +277,20 @@ async fn playlist_api_ops_are_recorded_and_undone() {
         Some(json!({ "trackIds": [3, 2] })),
     )
     .await;
-    req(&app, "PATCH", &format!("/api/playlists/{pid}"), Some(json!({ "name": "Set 2" }))).await;
+    req(
+        &app,
+        "PATCH",
+        &format!("/api/playlists/{pid}"),
+        Some(json!({ "name": "Set 2" })),
+    )
+    .await;
     req(&app, "DELETE", &format!("/api/playlists/{pid}"), None).await;
 
     let list = items(&app).await;
-    let summaries: Vec<&str> = list.iter().map(|a| a["summary"].as_str().unwrap()).collect();
+    let summaries: Vec<&str> = list
+        .iter()
+        .map(|a| a["summary"].as_str().unwrap())
+        .collect();
     assert_eq!(
         summaries,
         vec![
@@ -255,22 +311,41 @@ async fn playlist_api_ops_are_recorded_and_undone() {
     }
     let d = db(&dir);
     let persistent_id = created["persistentId"].as_str().unwrap();
-    let p = d.get_playlist_by_persistent_id(persistent_id).unwrap().unwrap();
+    let p = d
+        .get_playlist_by_persistent_id(persistent_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(p.name, "Set");
-    assert_eq!(d.get_static_playlist_track_ids(p.playlist_id).unwrap(), vec![1, 3]);
+    assert_eq!(
+        d.get_static_playlist_track_ids(p.playlist_id).unwrap(),
+        vec![1, 3]
+    );
 }
 
 /// LAN からは一覧・詳細は読めるが、Undo は 403 (PATCH /api/tracks と同じくループバック専用)。
 #[tokio::test]
 async fn lan_can_read_but_not_undo() {
     let (_dir, app) = setup();
-    req(&app, "POST", "/api/tracks/1/rating", Some(json!({ "rating": 100 }))).await;
+    req(
+        &app,
+        "POST",
+        "/api/tracks/1/rating",
+        Some(json!({ "rating": 100 })),
+    )
+    .await;
     let id = items(&app).await[0]["id"].as_i64().unwrap();
     let (s, body) = send(&app, "GET", "/api/activity", None, true).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
     let (s, _) = send(&app, "GET", &format!("/api/activity/{id}"), None, true).await;
     assert_eq!(s, StatusCode::OK);
-    let (s, _) = send(&app, "POST", &format!("/api/activity/{id}/undo"), None, true).await;
+    let (s, _) = send(
+        &app,
+        "POST",
+        &format!("/api/activity/{id}/undo"),
+        None,
+        true,
+    )
+    .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }

@@ -118,7 +118,9 @@ pub enum AutostartAction {
 pub enum Command {
     /// 従来どおりのデスクトップ起動 (ファイルパスは `open_with` が別途拾う)。
     /// `--data-dir` があればデータの置き場所をすべてその下にする。
-    Desktop { data_dir: Option<PathBuf> },
+    Desktop {
+        data_dir: Option<PathBuf>,
+    },
     Help,
     Version,
     Server(ServerArgs),
@@ -311,7 +313,12 @@ pub fn server_launch(
     wayland_display: Option<&OsStr>,
 ) -> ServerLaunch {
     if !desktop_build
-        || should_run_headless(explicit_headless, uses_x11_or_wayland, display, wayland_display)
+        || should_run_headless(
+            explicit_headless,
+            uses_x11_or_wayland,
+            display,
+            wayland_display,
+        )
     {
         ServerLaunch::Headless
     } else {
@@ -525,11 +532,9 @@ fn read_state_readonly(app_data_dir: &Path, key: &str) -> Option<String> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    conn.query_row(
-        "SELECT value FROM app_state WHERE key = ?1",
-        [key],
-        |r| r.get::<_, String>(0),
-    )
+    conn.query_row("SELECT value FROM app_state WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
     .ok()
 }
 
@@ -733,10 +738,7 @@ fn pair_list(args: &PairArgs) -> i32 {
             }
             0
         }
-        Ok((status, body)) => report(
-            AdminError::Http(status, body.to_string()),
-            &client.data_dir,
-        ),
+        Ok((status, body)) => report(AdminError::Http(status, body.to_string()), &client.data_dir),
         Err(e) => report(e, &client.data_dir),
     }
 }
@@ -763,10 +765,7 @@ fn pair_approve(code: &str, role: DeviceRole, args: &PairArgs) -> i32 {
             );
             EXIT_PAIR_NOT_FOUND
         }
-        Ok((status, body)) => report(
-            AdminError::Http(status, body.to_string()),
-            &client.data_dir,
-        ),
+        Ok((status, body)) => report(AdminError::Http(status, body.to_string()), &client.data_dir),
         Err(e) => report(e, &client.data_dir),
     }
 }
@@ -833,26 +832,32 @@ mod tests {
         use ServerLaunch::*;
         // 表示のある環境のデスクトップビルドはトレイ常駐。
         assert_eq!(server_launch(false, true, true, some(":0"), None), Tray);
-        assert_eq!(server_launch(false, true, true, None, some("wayland-0")), Tray);
+        assert_eq!(
+            server_launch(false, true, true, None, some("wayland-0")),
+            Tray
+        );
         assert_eq!(server_launch(false, true, false, None, None), Tray); // Windows / macOS
-        // --headless は表示があってもヘッドレス。
+                                                                         // --headless は表示があってもヘッドレス。
         assert_eq!(server_launch(true, true, true, some(":0"), None), Headless);
         assert_eq!(server_launch(true, true, false, None, None), Headless);
         // Linux で表示が無ければヘッドレス。
         assert_eq!(server_launch(false, true, true, None, None), Headless);
-        assert_eq!(server_launch(false, true, true, some(""), some("")), Headless);
+        assert_eq!(
+            server_launch(false, true, true, some(""), some("")),
+            Headless
+        );
         // サーバー専用ビルドは常にヘッドレス。
         assert_eq!(server_launch(false, false, false, None, None), Headless);
-        assert_eq!(server_launch(false, false, true, some(":0"), None), Headless);
+        assert_eq!(
+            server_launch(false, false, true, some(":0"), None),
+            Headless
+        );
     }
 
     #[test]
     fn file_paths_and_unknown_flags_stay_desktop() {
         // 「このアプリで開く」のパスや、OS / 起動ツールが付けるフラグで起動を止めない。
-        assert_eq!(
-            parse(&argv(&["/music/a.flac", "song.mp3"])),
-            Ok(DESKTOP)
-        );
+        assert_eq!(parse(&argv(&["/music/a.flac", "song.mp3"])), Ok(DESKTOP));
         assert_eq!(
             parse(&argv(&["-psn_0_12345", "--some-unknown-flag", "/a.wav"])),
             Ok(DESKTOP)

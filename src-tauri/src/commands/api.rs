@@ -268,12 +268,7 @@ pub fn set_api_server_config(
     // 1. 設定を永続化 (トレイ常駐では「有効」を書き換えない。persist_server_config を参照)。
     {
         let db = open_db(&app)?;
-        persist_server_config(
-            &db,
-            enabled,
-            port,
-            server_args(&app).is_some(),
-        )?;
+        persist_server_config(&db, enabled, port, server_args(&app).is_some())?;
     }
 
     // 2. 既存ハンドルがあれば停止する。
