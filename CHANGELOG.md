@@ -10,6 +10,28 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### 仕様変更
+- **ウィンドウを閉じてもトレイに残るようにした（既定オン）**: 設定「一般」に「閉じたときにトレイに残す」を追加。オンのあいだは起動時からトレイ（通知領域・macOS はメニューバー）にアイコンを出し、ウィンドウを閉じてもアプリは終了しない（WebView は破棄してメモリを返す。再生・API サーバー・キャストはそのまま）。アイコンのメニューは「ウィンドウを開く」「終了」（Windows / macOS はクリックでも開く）。アプリをもう一度起動する・macOS で Dock をクリックするとウィンドウを作り直す。最初に閉じたときだけ「トレイで動いています。終了はトレイのメニューから。」と OS の通知を出す。終了はトレイの「終了」か macOS の「終了」（`⌘Q`）。トレイアイコンを出せない環境（Linux で AppIndicator が無いなど）では、オンでも閉じたら終了する。v0.25.0 までは閉じたら終了していた（オフにすると戻る）。 (#324, #88)
+- **通常起動中に `crateforge --server` を起動すると、動いているアプリがサーバーに切り替わるようにした**: API サーバーを `--server` のオプション（`--port`・`--lan` / `--no-lan`）で、設定の「有効」に関係なく起動し直し、`GET /api/health` の `mode` を `server` にし、以後は閉じてもトレイに残る（設定画面も「サーバーとして起動中」の表示になる）。`--data-dir` が違うときは切り替えない（ログに残す）。これまでは何も起きず、終了コード 0 で終わっていた。 (#324, #88)
+- **アプリ内の「今すぐ更新」でインストーラを起動したあと、アプリを終了するようにした**: 閉じてもトレイに残るため、インストーラが実行ファイルを置き換えられるように。 (#324)
+
+#### デスクトップ
+- **起動直後にもう一度起動したとき・ファイルを開いたときに、それが無視されることがある問題を修正（Linux）**: 起動処理が終わる前に届いた 2 回目の起動を捨てていた。溜めておいて、起動処理の最後に処理する（ライブラリが使用中で起動を止めたときは処理しない）。 (#324, #88)
+- **アプリ内の更新で起動し直した新しいプロセスや、終了の途中に起動したアプリが消えることがある問題を修正**: 終了中の古いプロセスへ転送されて失われていた。新しいプロセスは古いプロセスが終わるのを待ってから（最大 10 秒）起動し、終了の途中に届いた起動は終了後に起動し直す。デスクトップの起動時に、終了中の前のプロセスがまだライブラリのロックを持っていれば少し（最大 3 秒）待つ（「サーバーが同じライブラリで動いています」で終わらないように）。 (#324, #88)
+
+### English
+
+#### Spec changes
+- **Closing the window now keeps the app running in the tray (on by default)**: added "閉じたときにトレイに残す" (keep running in the tray when closed) under Settings → General. While it is on, an icon is shown in the tray (notification area; the menu bar on macOS) from startup, and closing the window does not quit the app (the WebView is destroyed to free its memory; playback, the API server and casting keep running). The icon's menu has "Open window" and "Quit" (clicking the icon also opens the window on Windows / macOS). Starting the app again, or clicking the Dock icon on macOS, recreates the window. The first time the window is closed, an OS notification says it is still running in the tray. Quit with "Quit" in the tray menu or Quit (`⌘Q`) on macOS. Where the tray icon cannot be shown (e.g. Linux without AppIndicator), closing the window still quits. Up to v0.25.0 closing the window quit the app (turn the setting off to get that back). (#324, #88)
+- **Starting `crateforge --server` while the desktop app runs normally now turns the running app into the server**: it restarts the API server with the `--server` options (`--port`, `--lan` / `--no-lan`) regardless of the "enabled" setting, reports `mode` = `server` in `GET /api/health`, and from then on stays in the tray when the window is closed (the settings show "running as a server"). It does not switch when `--data-dir` differs (this is logged). Previously nothing happened and the command exited with code 0. (#324, #88)
+- **"Update now" in the app quits the app after launching the installer**, so the installer can replace the executable now that closing the window keeps the app running. (#324)
+
+#### Desktop
+- **Fixed a second launch or an opened file being ignored right after startup (Linux)**: a launch forwarded before startup finished was dropped. It is now queued and handled at the end of startup (not when startup stopped because the library is in use). (#324, #88)
+- **Fixed the process relaunched by the in-app update, or an app started while the previous one was exiting, sometimes disappearing**: it was forwarded to the exiting process and lost. The new process now waits (up to 10 seconds) for the old one to exit, and launches forwarded while exiting are started again after the exit. At startup the desktop app also waits briefly (up to 3 seconds) if an exiting previous process still holds the library lock, instead of failing with "a server is running on the same library". (#324, #88)
+
 ## [v0.25.0] - 2026-12-09
 
 <!-- [installer-required] -->
