@@ -1,6 +1,6 @@
 ---
 title: Library import
-description: Importing iTunes / Music Library.xml, importing folders and files, and auto-exporting iTunes-compatible XML.
+description: Importing iTunes / Music Library.xml, importing folders and files, importing and exporting M3U / M3U8 playlists, and auto-exporting iTunes-compatible XML.
 ---
 
 You can import a library into Crateforge from either the **iTunes / Music `Library.xml`** or your **own music files**.
@@ -165,6 +165,34 @@ This is handy when you always want to keep your DJ software fed with the latest 
 
 When an auto-export succeeds, `library.db` is backed up along with it
 (toggle it under [library backups](../install/) in **Settings → "ライブラリ"**). The current state (on / off / output location not set) is also shown in the ⋯ menu, and clicking it opens the same settings.
+
+## M3U / M3U8 playlists
+
+You can import and export playlist files (`.m3u` / `.m3u8`) to exchange playlists with other players and DJ software.
+
+### Importing
+
+Choose **"取り込み ▾" (Import) → "M3U プレイリストを取り込む…" (Import M3U playlist)** in the toolbar and pick a file. Crateforge creates a **new playlist** from it and opens it
+(named after `#PLAYLIST:` in the file, or the file name).
+
+- Tracks are matched to the library **by file path**. On Windows / macOS differences in upper/lower case, and on macOS the two Unicode
+  forms of accented / Japanese file names (NFC / NFD), are treated as the same, and the same file reached through a link or hard link counts as the same track.
+- **Tracks not in the library** are imported first (like "ファイルを追加…" (Add Files); copied into the organize folder if one is set) when the file exists.
+- **Tracks whose file cannot be found** are not imported, and URLs (`http://` …) are skipped. When there are any, a list is shown after the import.
+  Connect the external drive and import again to include them.
+- Relative paths, absolute paths, `file://` URLs and Windows `\` separators are all read. Besides UTF-8, Shift_JIS `.m3u` files made on Japanese Windows are read too.
+- The import is recorded in the activity history as "create playlist"; undoing it removes the playlist (imported tracks stay in the library).
+
+### Exporting
+
+**Right-click** a playlist in the sidebar → **"M3U8 に書き出し…" (Export to M3U8)** (or use the **⋯ menu** for the playlist on screen) to write an `.m3u8` (UTF-8)
+in the playlist order. Smart playlists export the tracks their rules match right now (folders cannot be exported).
+
+- **Relative paths (default)** — paths from the folder of the exported file to each track. It keeps working when moved together with the music folders
+  (tracks on another drive are written with absolute paths).
+- **Absolute paths** — the track locations as they are, for reading the file in another app without moving anything.
+
+The audio files are not copied. For CDJ USB sticks use [Export to USB](../usb-export/) (it does not write an M3U8).
 
 ## Importing from a CD (ripping)
 
