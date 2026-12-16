@@ -344,6 +344,7 @@ describe("コマンドパレット × App", () => {
       "importFolders",
       "importItunesXml",
       "restoreSmart",
+      "importM3u",
       "exportItunesXml",
       "rescanFiles",
     ] as const;

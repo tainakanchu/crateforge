@@ -508,6 +508,16 @@ test("ツールバーの処理 (取り込み等) は登録された実処理を�
   assert.deepEqual(calls, ['invokeHandler("importFiles")']);
 });
 
+test("M3U8 に書き出し (#290): 表示中のプレイリスト (スマート可) だけ、フォルダ・ライブラリ表示では無効", async () => {
+  const off = (over: Partial<CommandContext>) => commandEnabled("exportM3u", fakeContext(over).ctx);
+  assert.equal(off({ viewMode: "library", selectedPlaylistId: 1 }), "プレイリストを表示してください");
+  assert.equal(off({ viewMode: "playlist", selectedPlaylistId: 4 }), "フォルダは書き出せません");
+  assert.equal(off({ viewMode: "playlist", selectedPlaylistId: 3 }), true);
+  const { ctx, calls } = fakeContext({ viewMode: "playlist", selectedPlaylistId: 2 });
+  assert.equal(await runCommand("exportM3u", ctx), true);
+  assert.deepEqual(calls, ["openM3uExport(2)"]);
+});
+
 // ---- 元に戻す (#126) ----
 
 test("undo: パレットから直近の操作を戻す (実処理は ui.undoLatest)、Ctrl/Cmd+Z は一覧に載る", async () => {

@@ -76,6 +76,9 @@ export const ICON_PATHS: Record<string, string> = {
   // USB メモリ: 上に角ばったコネクタ (接点 2 つ)、下に本体。南京錠に見えないよう角は丸めない。
   usb: '<path d="M8 9V2h8v7"/><path d="M10.5 5h1M12.5 5h1"/><rect x="6" y="9" width="12" height="13" rx="2"/><path d="M10 15h4"/>',
   panelRight: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  // プレイリストファイル (M3U / M3U8, #290): 角を折ったファイルに曲の行。取り込み・書き出しの両方に使う。
+  playlistFile:
+    '<path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
   // Inbox / Triage (#118)
   inbox:
     '<path d="M4 6a2 2 0 012-2h12a2 2 0 012 2v10a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><path d="M4 12h4l2 3h4l2-3h4"/>',

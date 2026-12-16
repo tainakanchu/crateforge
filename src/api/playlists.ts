@@ -7,6 +7,8 @@ import type {
   SortOrder,
   SmartCriteria,
   SmartRestoreReport,
+  M3uImportReport,
+  M3uExportReport,
 } from "../types";
 
 export async function getPlaylists(): Promise<Playlist[]> {
@@ -151,6 +153,25 @@ export async function restoreItunesSmartPlaylists(
   overwrite: boolean,
 ): Promise<SmartRestoreReport> {
   return invoke("restore_itunes_smart_playlists", { paths, overwrite });
+}
+
+/// M3U / M3U8 から新しいプレイリストを作る (#290)。ライブラリに無い曲はファイルがあれば取り込み、
+/// 見つからない曲は報告だけする。入れる曲が無ければプレイリストは作らない (`playlist` が null)。
+export async function importM3uPlaylist(
+  path: string,
+  activityGroup?: string,
+): Promise<M3uImportReport> {
+  return invoke("import_m3u_playlist", { path, activityGroup });
+}
+
+/// プレイリスト (スマートはいまの評価結果) を M3U8 で書き出す (#290)。フォルダは不可。
+/// `relativePaths` が true なら書き出し先からの相対パス (別ドライブの曲だけ絶対パス)。
+export async function exportPlaylistM3u(
+  playlistId: number,
+  outputPath: string,
+  relativePaths: boolean,
+): Promise<M3uExportReport> {
+  return invoke("export_playlist_m3u", { playlistId, outputPath, relativePaths });
 }
 
 /// スマートプレイリストの曲をライブ評価で取得する。`query` は通常プレイリストと同じく

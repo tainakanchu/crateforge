@@ -17,6 +17,7 @@ import * as trackActions from "../lib/trackActions.ts";
 import type { PlayApi, PlaylistApi, QueueApi, RatingApi } from "../lib/trackActions.ts";
 import { starsToRating } from "../lib/rating.ts";
 import { SMOOTH_MIN_TRACKS } from "../lib/setSmooth.ts";
+import { currentM3uTarget, m3uExportBlockedReason } from "../lib/m3u.ts";
 import type { DisplayMode, RailTab, ViewMode } from "../types/playback.ts";
 
 export type NotifyKind = "success" | "error" | "info";
@@ -69,6 +70,8 @@ export interface CommandUi {
   openGigReadiness: () => void;
   openSyncProvision: () => void;
   openUsbExport: () => void;
+  /** M3U8 書き出しダイアログを開く (#290)。 */
+  openM3uExport: (playlistId: number) => void;
   openRipDialog: () => void;
   openRules: () => void;
   openSmartEditor: () => void;
@@ -335,7 +338,18 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
   importFolders: viaHandler("importFolders"),
   importItunesXml: viaHandler("importItunesXml"),
   restoreSmart: viaHandler("restoreSmart"),
+  importM3u: viaHandler("importM3u"),
   exportItunesXml: viaHandler("exportItunesXml"),
+  // 表示中のプレイリスト (スマート可・フォルダ不可) を書き出す。
+  exportM3u: {
+    enabled: (ctx) =>
+      m3uExportBlockedReason(currentM3uTarget(ctx.viewMode, ctx.selectedPlaylistId, ctx.playlists)) ??
+      true,
+    run: (ctx) => {
+      const pl = currentM3uTarget(ctx.viewMode, ctx.selectedPlaylistId, ctx.playlists);
+      if (pl && !pl.isFolder) ctx.ui.openM3uExport(pl.playlistId);
+    },
+  },
   rescanFiles: viaHandler("rescanFiles"),
   ripCd: { run: (ctx) => ctx.ui.openRipDialog() },
   usbExport: { run: (ctx) => ctx.ui.openUsbExport() },

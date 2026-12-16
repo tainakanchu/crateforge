@@ -25,6 +25,7 @@ import { DropImportOverlay } from "./components/DropImportOverlay";
 import { ShortcutHelp } from "./components/ShortcutHelp";
 import { SyncProvisionDialog } from "./components/SyncProvisionDialog";
 import { UsbExportDialog } from "./components/UsbExportDialog";
+import { M3uExportDialog } from "./components/M3uDialogs";
 import { UsbExportStatusBar } from "./components/UsbExportStatusBar";
 import { TriagePanel } from "./components/TriagePanel";
 import { SetHistoryView } from "./components/SetHistoryView";
@@ -70,7 +71,7 @@ import {
 } from "./lib/triage";
 import { loadSetWorkspacePersist } from "./lib/setWorkspacePersist";
 import { createAutoExportScheduler, type AutoExportScheduler } from "./lib/autoExportScheduler";
-import type { ConvertMode, DiscToc, PlaybackState, RepeatMode, Track } from "./types";
+import type { ConvertMode, DiscToc, PlaybackState, Playlist, RepeatMode, Track } from "./types";
 import { isTauri } from "./lib/env";
 import { createCoalescer } from "./lib/coalesce";
 import { startGuardedPoller } from "./lib/guardedPoller";
@@ -278,6 +279,12 @@ export default function App() {
   const [syncProvisionOpen, setSyncProvisionOpen] = useState(false);
   // USB 書き出しダイアログ (開いているときは初期選択のプレイリスト ID 群)。
   const [usbExportIds, setUsbExportIds] = useState<number[] | null>(null);
+  // M3U8 書き出しダイアログの対象プレイリスト (#290)。null で非表示。
+  const [m3uExport, setM3uExport] = useState<Playlist | null>(null);
+  const openM3uExport = useCallback((playlistId: number) => {
+    const pl = useStore.getState().playlists.find((p) => p.playlistId === playlistId);
+    if (pl) setM3uExport(pl);
+  }, []);
   // 書き出しの進捗はダイアログを閉じていても store に集める。
   useUsbExportEvents();
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1105,6 +1112,7 @@ export default function App() {
             cur.viewMode === "playlist" && cur.selectedPlaylistId != null ? [cur.selectedPlaylistId] : [],
           );
         },
+        openM3uExport,
         openRipDialog: () => setRipOpen(true),
         openRules: () => setRulesOpen(true),
         openSmartEditor: () => setSmartEditor({ playlistId: null }),
@@ -1411,6 +1419,7 @@ export default function App() {
         onPlaylistsChanged={triggerReload}
         onEditSmart={(id, name) => setSmartEditor({ playlistId: id, name })}
         onUsbExport={(ids) => setUsbExportIds(ids)}
+        onM3uExport={openM3uExport}
         onOpenRules={() => setRulesOpen(true)}
         onOpenSettings={() => setSettingsSection("general")}
         onOpenHelp={() => setHelpOpen(true)}
@@ -1427,6 +1436,7 @@ export default function App() {
               viewMode === "playlist" && selectedPlaylistId != null ? [selectedPlaylistId] : [],
             )
           }
+          onOpenM3uExport={openM3uExport}
           onOpenSettings={(section) => setSettingsSection(section ?? "general")}
         />
         {viewMode === "inbox" && !triageMode && (
@@ -1545,6 +1555,7 @@ export default function App() {
           onClose={() => setUsbExportIds(null)}
         />
       )}
+      {m3uExport && <M3uExportDialog playlist={m3uExport} onClose={() => setM3uExport(null)} />}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
       {activityOpen && <ActivityDialog />}
       <CommandPalette getContext={getCommandContext} onRun={runFromPalette} />
