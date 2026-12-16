@@ -16,6 +16,8 @@ pub use push::{
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
@@ -179,11 +181,18 @@ struct PulledPlaylist {
     tracks: Vec<Track>,
 }
 
+/// 母艦の Track JSON が `keyCamelotUser` を運ぶか (#195) の観測結果。
+const KEY_OVERRIDE_UNKNOWN: u8 = 0;
+const KEY_OVERRIDE_PRESENT: u8 = 1;
+const KEY_OVERRIDE_ABSENT: u8 = 2;
+
 #[derive(Clone)]
 pub struct MasterClient {
     client: Client,
     base_url: String,
     token: Option<String>,
+    /// 受け取った Track JSON に `keyCamelotUser` があったか ([`Self::carries_key_override`])。
+    key_override_wire: Arc<AtomicU8>,
 }
 
 impl MasterClient {
@@ -212,6 +221,7 @@ impl MasterClient {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
+            key_override_wire: Arc::new(AtomicU8::new(KEY_OVERRIDE_UNKNOWN)),
         })
     }
 
@@ -305,6 +315,42 @@ impl MasterClient {
             .await
     }
 
+    /// 母艦が Key の手動上書き (`keyCamelotUser`) を Track JSON で運ぶ版か (#195)。
+    ///
+    /// v0.13.0 (#172) より前の母艦はこのキー自体を送らない。`Track` へ読むと欠落も `null` (上書きなし) も
+    /// `None` になり区別できないため、欠落を「上書きを解除した」と読んで手元の上書きを消したり、
+    /// 届かない値を毎回送り直したりしないよう、三者マージはこれが真のときだけこの項目を扱う。
+    /// この母艦から曲を 1 曲も受け取っていない (未観測) 間は false。1 曲でも欠けていれば false。
+    pub(crate) fn carries_key_override(&self) -> bool {
+        self.key_override_wire.load(Ordering::Relaxed) == KEY_OVERRIDE_PRESENT
+    }
+
+    /// 母艦が返した Track JSON の配列を読み、`keyCamelotUser` の有無を記録する。
+    pub(crate) fn decode_tracks(
+        &self,
+        values: Vec<serde_json::Value>,
+    ) -> Result<Vec<Track>, SyncError> {
+        values
+            .into_iter()
+            .map(|value| {
+                if value.get(writeback::KEY_OVERRIDE_FIELD).is_some() {
+                    // 欠落を一度でも見ていたら PRESENT に戻さない。
+                    let _ = self.key_override_wire.compare_exchange(
+                        KEY_OVERRIDE_UNKNOWN,
+                        KEY_OVERRIDE_PRESENT,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                } else {
+                    self.key_override_wire
+                        .store(KEY_OVERRIDE_ABSENT, Ordering::Relaxed);
+                }
+                serde_json::from_value::<Track>(value)
+                    .map_err(|error| SyncError::InvalidResponse(error.to_string()))
+            })
+            .collect()
+    }
+
     async fn playlist_tracks(&self, playlist_id: i64) -> Result<Vec<Track>, SyncError> {
         let mut tracks = Vec::new();
         loop {
@@ -314,7 +360,8 @@ impl MasterClient {
                 "/api/playlists/{playlist_id}/tracks?limit={PLAYLIST_PAGE}&offset={}&effectiveBpm=false",
                 tracks.len()
             );
-            let page: Vec<Track> = self.get_json(&path).await?;
+            let page: Vec<serde_json::Value> = self.get_json(&path).await?;
+            let page = self.decode_tracks(page)?;
             let page_len = page.len();
             tracks.extend(page);
             if page_len < PLAYLIST_PAGE as usize {
@@ -721,6 +768,7 @@ where
                         &snapshot.base_meta,
                         &snapshot.local,
                         track,
+                        client.carries_key_override(),
                     )?
                 {
                     summary.failures.push(SyncFailure {
@@ -733,7 +781,12 @@ where
                 summary.tracks += 1;
                 summary.bytes += downloaded_bytes;
             }
-            None => match db.upsert_synced_track(track, &landed, source.id) {
+            None => match db.upsert_synced_track_with(
+                track,
+                &landed,
+                source.id,
+                client.carries_key_override(),
+            ) {
                 Ok(Some(track_id)) => {
                     // 技術メタデータ (#171) は着地した実ファイルから読む (変換取得もあるため
                     // master の値は使わない)。失敗しても同期は続行。

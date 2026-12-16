@@ -191,11 +191,27 @@ impl Database {
 
     /// master DTO を正としてメタデータを更新し、ローカルの persistent_id を維持する。
     /// 既存行では track_id を変えず、新規行だけ MAX+1 を割り当てる。
+    /// 母艦が `keyCamelotUser` を運ぶ前提の版 ([`Self::upsert_synced_track_with`])。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn upsert_synced_track(
         &self,
         track: &Track,
         path: &Path,
         source_id: i64,
+    ) -> Result<Option<i64>> {
+        self.upsert_synced_track_with(track, path, source_id, true)
+    }
+
+    /// [`Self::upsert_synced_track`] の本体。Key の手動上書き (`key_camelot_user`, #195) も
+    /// 他のユーザー編集項目と同じく母艦の値にする。ただし `carries_key_override` が偽
+    /// (母艦が `keyCamelotUser` を送らない旧版で、`None` が「欠落」か「上書きなし」か区別できない)
+    /// なら、既存行の上書きは手元の値を残す (新規行は上書きなし)。
+    pub fn upsert_synced_track_with(
+        &self,
+        track: &Track,
+        path: &Path,
+        source_id: i64,
+        carries_key_override: bool,
     ) -> Result<Option<i64>> {
         let persistent_id = track
             .persistent_id
@@ -220,7 +236,13 @@ impl Database {
             if owner != Some(source_id) {
                 return Ok(None);
             }
-            self.update_synced_track(track_id, track, &location_raw, &location_path)?;
+            self.update_synced_track(
+                track_id,
+                track,
+                &location_raw,
+                &location_path,
+                carries_key_override,
+            )?;
             return Ok(Some(track_id));
         }
 
@@ -236,10 +258,11 @@ impl Database {
                     (track_id, persistent_id, name, artist, album_artist, composer, album, genre,
                      year, rating, play_count, skip_count, total_time_ms, date_added, date_modified,
                      bpm, comments, location_raw, location_path, track_type, disabled, compilation,
-                     disc_number, disc_count, track_number, track_count, file_exists, last_played)
+                     disc_number, disc_count, track_number, track_count, file_exists, last_played,
+                     key_camelot_user)
                  VALUES
                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, 1, ?27)",
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, 1, ?27, ?28)",
                 params![
                     track_id,
                     persistent_id,
@@ -268,6 +291,7 @@ impl Database {
                     track.track_number,
                     track.track_count,
                     track.last_played,
+                    track.key_camelot_user,
                 ],
             );
             match inserted {
@@ -296,6 +320,7 @@ impl Database {
                             track,
                             &location_raw,
                             &location_path,
+                            carries_key_override,
                         )?;
                         return Ok(Some(existing_id));
                     }
@@ -312,6 +337,7 @@ impl Database {
         track: &Track,
         location_raw: &str,
         location_path: &str,
+        carries_key_override: bool,
     ) -> Result<()> {
         self.conn.execute(
             "UPDATE tracks SET
@@ -320,7 +346,8 @@ impl Database {
                  date_added=?12, date_modified=?13, bpm=?14, comments=?15, location_raw=?16,
                  location_path=?17, track_type=?18, disabled=?19, compilation=?20,
                  disc_number=?21, disc_count=?22, track_number=?23, track_count=?24,
-                 file_exists=1, last_played=?25
+                 file_exists=1, last_played=?25,
+                 key_camelot_user=CASE WHEN ?27 THEN ?28 ELSE key_camelot_user END
              WHERE track_id=?26",
             params![
                 track.name,
@@ -349,6 +376,8 @@ impl Database {
                 track.track_count,
                 track.last_played,
                 track_id,
+                carries_key_override,
+                track.key_camelot_user,
             ],
         )?;
         self.recompute_synced_search_text(track_id)
@@ -953,6 +982,8 @@ impl Database {
                 "discNumber" => ("disc_number", false),
                 "discCount" => ("disc_count", false),
                 "compilation" => ("compilation", false),
+                // Key の手動上書き (#195)。解析値 (track_analysis) には触らない。
+                "keyCamelotUser" => ("key_camelot_user", false),
                 _ => continue,
             };
             let changed = tx.execute(
@@ -1490,5 +1521,96 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(names, ("Local".to_string(), "From One".to_string()));
+    }
+
+    /// Key の手動上書き (#195): 新規の取り寄せは母艦の上書きを入れ、既存行の取り直しは
+    /// 母艦がキーを運ぶときだけ母艦の値にする (旧版の母艦の欠落で手元の上書きを消さない)。
+    #[test]
+    fn synced_track_key_override_follows_master_only_when_carried() {
+        let db = Database::open_memory().unwrap();
+        let source = db
+            .upsert_sync_source("key-server", Some("Key"), "http://key", "token")
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.mp3");
+        std::fs::write(&path, b"audio").unwrap();
+        let key_of = |db: &Database| -> Option<String> {
+            db.conn
+                .query_row(
+                    "SELECT key_camelot_user FROM tracks WHERE persistent_id='AAAABBBBCCCCEE01'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let mut master = track("AAAABBBBCCCCEE01", "Keyed", 60);
+        master.key_camelot_user = Some("8A".to_string());
+        db.upsert_synced_track_with(&master, &path, source.id, true)
+            .unwrap()
+            .unwrap();
+        db.record_sync_track("AAAABBBBCCCCEE01", source.id, "{}")
+            .unwrap();
+        assert_eq!(key_of(&db).as_deref(), Some("8A"));
+
+        // 旧版の母艦: Track の None は欠落かもしれないので手元の上書きを残す。
+        master.key_camelot_user = None;
+        db.upsert_synced_track_with(&master, &path, source.id, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(key_of(&db).as_deref(), Some("8A"));
+        // キーを運ぶ母艦の null は「上書きなし」なので解除する。
+        db.upsert_synced_track_with(&master, &path, source.id, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(key_of(&db), None);
+    }
+
+    #[test]
+    fn writeback_pull_sets_and_clears_key_override() {
+        let db = Database::open_memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO tracks (track_id, persistent_id, name, key_camelot_user)
+                 VALUES (1, 'AAAABBBBCCCCEE02', 'Song', NULL)",
+                [],
+            )
+            .unwrap();
+        let key_of = || -> Option<String> {
+            db.conn
+                .query_row(
+                    "SELECT key_camelot_user FROM tracks WHERE track_id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let field = |value: serde_json::Value, previous: serde_json::Value| {
+            vec![("keyCamelotUser".to_string(), value, previous)]
+        };
+        let skipped = db
+            .apply_writeback_pull(
+                "AAAABBBBCCCCEE02",
+                &field("8A".into(), serde_json::Value::Null),
+                None,
+            )
+            .unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(key_of().as_deref(), Some("8A"));
+        // 手元が previous と違えば (適用中に変わった) スキップする。
+        let skipped = db
+            .apply_writeback_pull("AAAABBBBCCCCEE02", &field("9A".into(), "1A".into()), None)
+            .unwrap();
+        assert_eq!(skipped, vec!["keyCamelotUser".to_string()]);
+        assert_eq!(key_of().as_deref(), Some("8A"));
+        // 解除 (null) も取り込む。
+        let skipped = db
+            .apply_writeback_pull(
+                "AAAABBBBCCCCEE02",
+                &field(serde_json::Value::Null, "8A".into()),
+                None,
+            )
+            .unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(key_of(), None);
     }
 }

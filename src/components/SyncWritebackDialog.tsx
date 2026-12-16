@@ -19,6 +19,8 @@ import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useDialogAutoFocus, useFocusTrap } from "../hooks/useFocusTrap";
 import { useRestoreFocus } from "../hooks/useRestoreFocus";
 import { ModalFrame } from "./modal/ModalFrame";
+import { useStore } from "../store/useStore";
+import { formatKey, type KeyNotation } from "../lib/keyNotation";
 
 interface SyncWritebackDialogProps {
   source: SyncSource;
@@ -46,7 +48,13 @@ const FIELD_LABELS: Record<string, string> = {
   discNumber: "ディスク番号",
   discCount: "ディスク数",
   compilation: "コンピレーション",
+  keyCamelotUser: "Key（手動上書き）",
 };
+
+/** Key の手動上書き (#195)。値は Camelot で届くので、表示は設定の Key 表記に合わせる。 */
+const KEY_OVERRIDE_FIELD = "keyCamelotUser";
+/** 上書きなし (null) の表示。解析値に戻ることを示す。 */
+const NO_KEY_OVERRIDE = "なし（解析値）";
 
 
 function isStalePlanError(error: unknown): boolean {
@@ -62,21 +70,39 @@ function conflictKey(conflict: WritebackConflict): string {
   return `${conflict.persistentId}\u0000${conflict.field}`;
 }
 
-function formatValue(value: WritebackValue): string {
+/** 衝突の選択肢に出す値。 */
+export function formatValue(
+  field: string,
+  value: WritebackValue,
+  notation: KeyNotation = "camelot",
+): string {
+  if (field === KEY_OVERRIDE_FIELD) return formatKeyOverride(value, notation);
   if (value === null) return "未設定";
   if (typeof value === "boolean") return value ? "はい" : "いいえ";
   if (typeof value === "string") return value || "（空欄）";
   return value.toLocaleString("ja-JP");
 }
 
-function formatDiffValue(value: WritebackValue): string {
+/** 変更一覧の old → new に出す値。 */
+export function formatDiffValue(
+  field: string,
+  value: WritebackValue,
+  notation: KeyNotation = "camelot",
+): string {
+  if (field === KEY_OVERRIDE_FIELD) return formatKeyOverride(value, notation);
   if (value === null || value === "") return "（なし）";
   if (typeof value === "boolean") return value ? "はい" : "いいえ";
   if (typeof value === "string") return value;
   return value.toLocaleString("ja-JP");
 }
 
+function formatKeyOverride(value: WritebackValue, notation: KeyNotation): string {
+  if (typeof value !== "string" || value.trim() === "") return NO_KEY_OVERRIDE;
+  return formatKey(value, notation) ?? value;
+}
+
 function FieldChanges({ changes }: { changes: WritebackTrackChange[] }) {
+  const keyNotation = useStore((s) => s.keyNotation);
   return (
     <ul className="writeback-track-list">
       {changes.map((change) => (
@@ -87,7 +113,8 @@ function FieldChanges({ changes }: { changes: WritebackTrackChange[] }) {
               <li key={update.field}>
                 <span>{FIELD_LABELS[update.field] ?? update.field}</span>
                 <span className="writeback-field-value">
-                  {formatDiffValue(update.previous)} → {formatDiffValue(update.value)}
+                  {formatDiffValue(update.field, update.previous, keyNotation)} →{" "}
+                  {formatDiffValue(update.field, update.value, keyNotation)}
                 </span>
               </li>
             ))}
@@ -165,6 +192,7 @@ export function SyncWritebackDialog({
   onClose,
   onLibraryChanged,
 }: SyncWritebackDialogProps) {
+  const keyNotation = useStore((s) => s.keyNotation);
   const [step, setStep] = useState<Step>("loading");
   const [plan, setPlan] = useState<WritebackPlan | null>(null);
   const [resolutions, setResolutions] = useState<Record<string, ResolutionChoice>>({});
@@ -482,7 +510,7 @@ export function SyncWritebackDialog({
                                   <small>
                                     母艦の値{newerKnown && !conflict.localNewer ? "（新しい）" : ""}
                                   </small>
-                                  <strong>{formatValue(conflict.master)}</strong>
+                                  <strong>{formatValue(conflict.field, conflict.master, keyNotation)}</strong>
                                 </span>
                               </label>
                               <label className={choice === "local" ? "selected" : undefined}>
@@ -499,7 +527,7 @@ export function SyncWritebackDialog({
                                   <small>
                                     持ち出しの値{newerKnown && conflict.localNewer ? "（新しい）" : ""}
                                   </small>
-                                  <strong>{formatValue(conflict.local)}</strong>
+                                  <strong>{formatValue(conflict.field, conflict.local, keyNotation)}</strong>
                                 </span>
                               </label>
                             </div>

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::writeback::{
-    classify_field, field_value, has_local_changes, track_json, FieldDiff, WRITEBACK_FIELDS,
+    classify_field, field_value, has_local_changes, merge_fields, track_json, FieldDiff,
 };
 use super::{required_pid, MasterClient, SyncError, SyncFailure, SyncProgress, SyncedTrackState};
 use crate::db::sync::{SyncSelectionRecord, SyncSource, SyncedTrackFileRecord};
@@ -157,12 +157,15 @@ pub(crate) enum MetadataMerge {
 
 /// 母艦 DTO を既存の同期曲へ反映する。LocalOnly / Conflict のフィールドは手元の値を残し、
 /// base_meta は実際に適用できたフィールドだけ母艦値へ進める。
+/// `carries_key_override` が偽 (母艦が `keyCamelotUser` を運ばない旧版) なら Key の手動上書きは
+/// 比較せず、手元の値も base_meta もそのまま残す ([`merge_fields`])。
 pub(crate) fn merge_synced_track_metadata(
     db: &Database,
     persistent_id: &str,
     base_meta: &str,
     local: &crate::models::Track,
     master: &crate::models::Track,
+    carries_key_override: bool,
 ) -> Result<MetadataMerge, SyncError> {
     let old_base: Value = match serde_json::from_str(base_meta) {
         Ok(value) => value,
@@ -177,7 +180,7 @@ pub(crate) fn merge_synced_track_metadata(
     let mut merged_base = old_base.clone();
     let mut pulls = Vec::new();
     let mut baseline_fields = HashSet::new();
-    for field in WRITEBACK_FIELDS {
+    for field in merge_fields(carries_key_override) {
         match classify_field(
             field,
             field_value(&old_base, field),
@@ -352,7 +355,12 @@ async fn resync_selection(
                         continue;
                     }
                 };
-                match db.upsert_synced_track(track, &landed, source.id)? {
+                match db.upsert_synced_track_with(
+                    track,
+                    &landed,
+                    source.id,
+                    client.carries_key_override(),
+                )? {
                     Some(track_id) => {
                         // 技術メタデータ (#171) は着地した実ファイルから読む。失敗しても続行。
                         let _ = crate::importer::refresh_tech_meta_from_file(db, track_id, &landed);
@@ -393,7 +401,14 @@ async fn resync_selection(
         let Some(row) = snapshots.get(pid) else {
             continue;
         };
-        match merge_synced_track_metadata(db, pid, &row.base_meta, &row.local, master)? {
+        match merge_synced_track_metadata(
+            db,
+            pid,
+            &row.base_meta,
+            &row.local,
+            master,
+            client.carries_key_override(),
+        )? {
             MetadataMerge::InvalidBase(error) => {
                 summary
                     .failures
@@ -1814,5 +1829,69 @@ mod tests {
             Some("AAAAAAAAAAAA0005")
         );
         server.abort();
+    }
+
+    /// 再同期の三者マージも Key の手動上書きを運ぶ (#195)。旧版の母艦 (キーを送らない) では
+    /// 手元の上書きも base_meta も触らない。
+    #[test]
+    fn resync_merge_carries_key_override_only_when_master_sends_it() {
+        let db = Database::open_memory().unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("song.mp3");
+        std::fs::write(&path, b"audio").unwrap();
+        let source = db
+            .upsert_sync_source("key-resync", Some("Key"), "http://key", "token")
+            .unwrap();
+        let pid = "5A5A5A5A5A5A5A0B";
+        let base = track(pid, "Keyed", &path);
+        db.upsert_synced_track(&base, &path, source.id).unwrap();
+        let base_meta = serde_json::to_string(&base).unwrap();
+        db.record_sync_track(pid, source.id, &base_meta).unwrap();
+        let local = || {
+            db.get_tracks_by_persistent_ids(&[pid.to_string()])
+                .unwrap()
+                .remove(0)
+        };
+        let stored_base = || -> Value {
+            let raw: String = db
+                .conn
+                .query_row(
+                    "SELECT base_meta FROM sync_track WHERE persistent_id = ?1",
+                    [pid],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let master = Track {
+            key_camelot_user: Some("8A".to_string()),
+            ..base.clone()
+        };
+
+        // 旧版の母艦: 比べない。
+        let merged =
+            merge_synced_track_metadata(&db, pid, &base_meta, &local(), &master, false).unwrap();
+        assert!(matches!(merged, MetadataMerge::Merged { updated: false }));
+        assert_eq!(local().key_camelot_user, None);
+        assert_eq!(stored_base()["keyCamelotUser"], Value::Null);
+
+        // キーを運ぶ母艦: 母艦だけの上書きを取り込み、基準も進める。
+        let merged =
+            merge_synced_track_metadata(&db, pid, &base_meta, &local(), &master, true).unwrap();
+        assert!(matches!(merged, MetadataMerge::Merged { updated: true }));
+        assert_eq!(local().key_camelot_user.as_deref(), Some("8A"));
+        assert_eq!(stored_base()["keyCamelotUser"], Value::from("8A"));
+
+        // 手元だけの変更 (解除) は再同期で潰さない (書き戻しで送る)。
+        db.conn
+            .execute(
+                "UPDATE tracks SET key_camelot_user = NULL WHERE persistent_id = ?1",
+                [pid],
+            )
+            .unwrap();
+        let base_meta = stored_base().to_string();
+        merge_synced_track_metadata(&db, pid, &base_meta, &local(), &master, true).unwrap();
+        assert_eq!(local().key_camelot_user, None);
+        assert_eq!(stored_base()["keyCamelotUser"], Value::from("8A"));
     }
 }
