@@ -28,6 +28,8 @@ pub mod fonts;
 #[cfg(feature = "desktop")]
 pub mod library;
 #[cfg(feature = "desktop")]
+pub mod m3u;
+#[cfg(feature = "desktop")]
 pub mod now_playing;
 #[cfg(feature = "desktop")]
 pub mod open_with;

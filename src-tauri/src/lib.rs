@@ -30,6 +30,9 @@ mod itunes_xml;
 mod library_match;
 mod library_snapshot;
 mod logging;
+// M3U / M3U8 の取り込み・書き出し (#290)。パスの照合に `open_with` を使うのでデスクトップだけ。
+#[cfg(feature = "desktop")]
+mod m3u;
 mod mdns;
 mod metadata;
 mod models;
@@ -533,6 +536,8 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::playlists::get_smart_criteria,
             commands::playlists::get_smart_playlist_tracks,
             commands::playlists::restore_itunes_smart_playlists,
+            commands::m3u::import_m3u_playlist,
+            commands::m3u::export_playlist_m3u,
             // playback
             commands::playback::play_track,
             commands::playback::pause,

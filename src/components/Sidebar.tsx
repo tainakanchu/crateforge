@@ -29,6 +29,8 @@ interface SidebarProps {
   onEditSmart: (playlistId: number | null, name?: string) => void;
   /** USB 書き出しダイアログを、このプレイリスト / フォルダを選んだ状態で開く。 */
   onUsbExport: (playlistIds: number[]) => void;
+  /** このプレイリストを M3U8 に書き出すダイアログを開く (#290)。フォルダには出さない。 */
+  onM3uExport: (playlistId: number) => void;
   /** Rules (YAML でスマートプレイリストを定義) パネルを開く。 */
   onOpenRules: () => void;
   /** 設定ダイアログを開く (フッターの「設定」)。 */
@@ -183,6 +185,7 @@ export function Sidebar({
   onPlaylistsChanged,
   onEditSmart,
   onUsbExport,
+  onM3uExport,
   onOpenRules,
   onOpenSettings,
   onOpenHelp,
@@ -427,6 +430,14 @@ export function Sidebar({
         label: "USB に書き出し…",
         run: () => onUsbExport([pl.playlistId]),
       });
+      if (!pl.isFolder) {
+        actions.push({
+          id: "m3u-export",
+          icon: "playlistFile",
+          label: "M3U8 に書き出し…",
+          run: () => onM3uExport(pl.playlistId),
+        });
+      }
       if (editable) {
         actions.push({
           id: "edit",
@@ -444,7 +455,7 @@ export function Sidebar({
       });
       return actions;
     },
-    [startRename, handleDuplicate, onEditSmart, onUsbExport, handleDelete],
+    [startRename, handleDuplicate, onEditSmart, onUsbExport, onM3uExport, handleDelete],
   );
 
   // === トラックのドロップ受け入れ (TrackTable / Similar からの D&D) ===

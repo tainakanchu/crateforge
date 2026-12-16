@@ -53,8 +53,10 @@ export type CommandId =
   | "syncProvision"
   | "importItunesXml"
   | "restoreSmart"
+  | "importM3u"
   | "usbExport"
   | "exportItunesXml"
+  | "exportM3u"
   | "rescanFiles"
   // アプリ
   | "toggleRightPane"
@@ -142,12 +144,24 @@ const COMMANDS: Record<CommandId, Omit<CommandMeta, "id">> = {
     group: "library",
     keywords: ["restore smart playlist", "itunes"],
   },
+  importM3u: {
+    label: "M3U プレイリストを取り込む…",
+    icon: "playlistFile",
+    group: "library",
+    keywords: ["import m3u", "m3u8", "playlist file", "プレイリストファイル"],
+  },
   usbExport: { label: "USB に書き出し", icon: "usb", group: "library", keywords: ["usb export", "cdj", "rekordbox"] },
   exportItunesXml: {
     label: "iTunes XML に書き出し",
     icon: "upload",
     group: "library",
     keywords: ["export itunes xml"],
+  },
+  exportM3u: {
+    label: "M3U8 に書き出し…",
+    icon: "playlistFile",
+    group: "library",
+    keywords: ["export m3u", "m3u8", "playlist file", "プレイリストファイル"],
   },
   rescanFiles: {
     label: "リンク切れを再チェック",

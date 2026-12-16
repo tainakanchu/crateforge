@@ -17,8 +17,17 @@ import type { CommandId } from "../commands/registry";
 import { registerCommandHandler } from "../commands/handlers";
 import type { SettingsSection } from "./SettingsDialog";
 import { SmartRestoreDialog } from "./SmartRestoreDialog";
+import { M3uImportResultDialog } from "./M3uDialogs";
+import { newActivityGroup } from "../api/activity";
+import { openPlaylist } from "../lib/navigation";
+import {
+  M3U_EXTENSIONS,
+  m3uExportBlockedReason,
+  m3uImportHasIssues,
+  summarizeM3uImport,
+} from "../lib/m3u";
 import { useArtistsResult } from "./ArtistsView";
-import type { LibraryStats, SortField, ViewMode } from "../types";
+import type { LibraryStats, M3uImportReport, SortField, ViewMode } from "../types";
 import { ALBUM_SORT_FIELDS, ARTIST_SORT_FIELDS } from "../types";
 import { AUDIO_EXTENSIONS } from "../lib/audioExtensions";
 import {
@@ -32,6 +41,8 @@ interface ToolbarProps {
   onOpenRipDialog: () => void;
   onOpenSyncProvision: () => void;
   onOpenUsbExport: () => void;
+  /** 表示中のプレイリストを M3U8 に書き出すダイアログを開く (#290)。 */
+  onOpenM3uExport: (playlistId: number) => void;
   /** 設定ダイアログを指定のセクションで開く (状態行から ライブラリ を開く)。 */
   onOpenSettings: (section?: SettingsSection) => void;
 }
@@ -118,6 +129,7 @@ export function Toolbar({
   onOpenRipDialog,
   onOpenSyncProvision,
   onOpenUsbExport,
+  onOpenM3uExport,
   onOpenSettings,
 }: ToolbarProps) {
   const {
@@ -186,6 +198,9 @@ export function Toolbar({
   const [exporting, setExporting] = useState(false);
   const [importingFiles, setImportingFiles] = useState(false);
   const [importingFolders, setImportingFolders] = useState(false);
+  const [importingM3u, setImportingM3u] = useState(false);
+  // M3U の取り込みで、見つからない曲などがあったときの詳細 (null で非表示)。
+  const [m3uResult, setM3uResult] = useState<M3uImportReport | null>(null);
   const [checkingFiles, setCheckingFiles] = useState(false);
   // 整理先フォルダ (undefined = 未取得)。設定ダイアログで変わるので、取り込みメニューを開くたびに読み直す。
   const [libraryRoot, setLibraryRoot] = useState<string | null | undefined>(undefined);
@@ -424,6 +439,38 @@ export function Toolbar({
     }
   }, [runImportWithDuplicateCheck]);
 
+  // M3U / M3U8 から新しいプレイリストを作る (#290)。ライブラリに無い曲はファイルがあれば取り込む。
+  const handleImportM3u = useCallback(async () => {
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "M3U / M3U8 プレイリスト", extensions: [...M3U_EXTENSIONS] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    setImportingM3u(true);
+    setStatus("M3U を取り込み中…");
+    try {
+      const r = await playlistsApi.importM3uPlaylist(selected, newActivityGroup());
+      const summary = summarizeM3uImport(r);
+      setStatus(summary);
+      const issues = m3uImportHasIssues(r);
+      useStore
+        .getState()
+        .pushToast(r.playlist ? (issues ? "info" : "success") : "error", summary, 5200);
+      if (issues) setM3uResult(r);
+      if (r.playlist || r.imported > 0) {
+        onLibraryChanged();
+        refreshStats();
+      }
+      if (r.playlist) openPlaylist(useStore.getState(), r.playlist.playlistId);
+    } catch (err) {
+      setStatus(`M3U の取り込みに失敗しました: ${err}`);
+      useStore.getState().pushToast("error", `M3U の取り込みに失敗しました: ${err}`);
+    } finally {
+      setImportingM3u(false);
+    }
+  }, [onLibraryChanged, refreshStats, setStatus]);
+
   // 空状態のボタン (EmptyState) からの取り込み要求をツールバーと同じ処理で受ける。
   useEffect(
     () =>
@@ -489,10 +536,10 @@ export function Toolbar({
   }, [setStatus]);
 
   // コマンドパレットから同じ処理を呼べるよう登録する (処理中の多重実行はボタンの無効化と同じ条件で止める)。
-  const busyRef = useRef({ importing, importingFiles, importingFolders, exporting, checkingFiles });
-  busyRef.current = { importing, importingFiles, importingFolders, exporting, checkingFiles };
-  const handlersRef = useRef({ handleImport, handleImportFiles, handleImportFolders, handleExport, handleRescanFiles });
-  handlersRef.current = { handleImport, handleImportFiles, handleImportFolders, handleExport, handleRescanFiles };
+  const busyRef = useRef({ importing, importingFiles, importingFolders, importingM3u, exporting, checkingFiles });
+  busyRef.current = { importing, importingFiles, importingFolders, importingM3u, exporting, checkingFiles };
+  const handlersRef = useRef({ handleImport, handleImportFiles, handleImportFolders, handleImportM3u, handleExport, handleRescanFiles });
+  handlersRef.current = { handleImport, handleImportFiles, handleImportFolders, handleImportM3u, handleExport, handleRescanFiles };
   useEffect(() => {
     const h = handlersRef;
     const b = busyRef;
@@ -507,6 +554,9 @@ export function Toolbar({
         if (!b.current.importing) void h.current.handleImport();
       }),
       registerCommandHandler("restoreSmart", () => setSmartRestoreOpen(true)),
+      registerCommandHandler("importM3u", () => {
+        if (!b.current.importingM3u) void h.current.handleImportM3u();
+      }),
       registerCommandHandler("exportItunesXml", () => {
         if (!b.current.exporting) void h.current.handleExport();
       }),
@@ -654,6 +704,11 @@ export function Toolbar({
       title: "フォルダを丸ごと取り込む (サブフォルダも再帰的に走査)",
     }),
     cmdItem("ripCd", onOpenRipDialog, { title: "音楽 CD を取り込む (リッピング)" }),
+    cmdItem("importM3u", handleImportM3u, {
+      disabled: importingM3u,
+      title:
+        "M3U / M3U8 から新しいプレイリストを作る (ライブラリに無い曲はファイルがあれば取り込む)",
+    }),
     { kind: "separator", id: "sep-sync" },
     cmdItem("syncProvision", onOpenSyncProvision, {
       title: "接続済みサーバーからプレイリストと曲を取り寄せる",
@@ -704,6 +759,9 @@ export function Toolbar({
   const usbTitle = activePlaylist
     ? `“${activePlaylist.name}” を USB に書き出し`
     : "プレイリストを CDJ 用 USB (rekordbox 互換) に書き出す";
+
+  // M3U8 に書き出す対象 = 表示中のプレイリスト (フォルダは不可)。
+  const m3uBlocked = m3uExportBlockedReason(activePlaylist);
 
   // ⋯ メニューの中身。畳み段階に応じて、検索範囲・表示・取り込み/書き出しのセクションが加わる。
   const moreEntries = (): MenuEntry[] => {
@@ -777,6 +835,10 @@ export function Toolbar({
       cmdItem("exportItunesXml", handleExport, {
         disabled: exporting || (stats?.trackCount ?? 0) === 0,
         title: "ライブラリを iTunes 互換の XML に書き出す",
+      }),
+      cmdItem("exportM3u", () => activePlaylist && onOpenM3uExport(activePlaylist.playlistId), {
+        disabled: m3uBlocked != null,
+        title: m3uBlocked ?? `“${activePlaylist?.name}” を M3U8 に書き出す`,
       }),
       autoExportStatus,
       { kind: "separator", id: "sep-assist" },
@@ -1085,6 +1147,7 @@ export function Toolbar({
         </div>
       )}
 
+      {m3uResult && <M3uImportResultDialog report={m3uResult} onClose={() => setM3uResult(null)} />}
       {smartRestoreOpen && (
         <SmartRestoreDialog
           onClose={() => setSmartRestoreOpen(false)}
