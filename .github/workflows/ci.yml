@@ -107,6 +107,13 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
+          components: rustfmt
+
+      # 整形のずれを貯めないよう、PR ごとに rustfmt の差分が無いことを確かめる (#197)。
+      # ビルドより前に走らせて、ずれだけなら早く落とす。
+      - name: Cargo fmt check
+        working-directory: src-tauri
+        run: cargo fmt --check
 
       # 頻繁に走る CI 用の安定キャッシュ。OS/rustc は rust-cache が自動で鍵に含めるため
       # 全 CI ジョブで同じ shared-key にしても Linux/Windows は別キャッシュになる。
