@@ -1180,7 +1180,7 @@ pub fn start(
     services: ApiServices,
 ) -> Result<ServerControl, String> {
     let app_data_dir = ctx.app_data_dir.clone();
-    let writes_port_file = ctx.mode == crate::app_ctx::RunMode::Server;
+    let writes_port_file = ctx.mode() == crate::app_ctx::RunMode::Server;
     let tokens = services.tokens.clone();
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     // bind は同期的に確定させたいので block_on で待つ (crate::rt。デスクトップでは tauri の tokio)。

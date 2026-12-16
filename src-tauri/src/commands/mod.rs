@@ -48,9 +48,9 @@ pub mod rules;
 #[cfg(feature = "desktop")]
 pub mod snapshot;
 #[cfg(feature = "desktop")]
-pub mod smtc;
-#[cfg(feature = "desktop")]
 pub mod sync;
+#[cfg(feature = "desktop")]
+pub mod tray;
 #[cfg(feature = "desktop")]
 pub mod updater;
 #[cfg(feature = "desktop")]

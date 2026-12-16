@@ -48,7 +48,6 @@ import { trackApi } from "./lib/trackActionsApi";
 import { useStore, markSetWorkspaceHydrationDone } from "./store/useStore";
 import { useShallow } from "zustand/react/shallow";
 import { useTrackListQuery } from "./hooks/useTrackList";
-import { useCurrentTrack } from "./hooks/useCurrentTrack";
 import { selectionTooLargeMessage } from "./lib/selectionLimit";
 import { tracksInListOrder } from "./api/trackList";
 import { useDiscWatcher } from "./hooks/useDiscWatcher";
@@ -146,10 +145,6 @@ function startAutoSnapshot() {
   });
 }
 
-/**
- * OS のメディア表示 (SMTC) へ再生中の曲・位置を送る。描画は持たない。
- * 再生位置 (positionMs) を購読するので App 本体から分けている (#293)。
- */
 /** パレットの「ジャンルタグを追加…」のダイアログ。入力中の値はここに持つ (打鍵で App を描き直さない)。 */
 function PaletteAddTagDialog({
   draftRef,
@@ -172,64 +167,6 @@ function PaletteAddTagDialog({
       onClose={onClose}
     />
   );
-}
-
-function SmtcSync() {
-  // 再生中の曲のメタデータ (一覧に無い曲は ID で取り直す) は PlayerBar と同じ hook で引く。
-  const playback = useStore((s) => s.playback);
-  const smtcTrack = useCurrentTrack();
-  const smtcTitle = smtcTrack?.name ?? "";
-  const smtcArtist = smtcTrack?.artist ?? "";
-  const smtcAlbum = smtcTrack?.album ?? "";
-  // 最後に OS へ送った内容。再生中の位置は OS 側が進めてくれるので、
-  // 250ms ごとではなく「曲・再生状態・メタデータが変わった」「シーク（想定位置から 2 秒超ずれた）」
-  // のときと、念のための 5 秒おきの再同期だけ update_smtc を呼ぶ。
-  const smtcLastRef = useRef<{ key: string; positionMs: number; at: number } | null>(null);
-  useEffect(() => {
-    if (!isTauri) return;
-
-    const key = JSON.stringify([
-      playback.currentTrackId,
-      playback.isPlaying,
-      playback.durationMs,
-      smtcTitle,
-      smtcArtist,
-      smtcAlbum,
-    ]);
-    const now = Date.now();
-    const last = smtcLastRef.current;
-    if (last && last.key === key) {
-      if (playback.isPlaying) {
-        const expected = last.positionMs + (now - last.at);
-        const drift = Math.abs(playback.positionMs - expected);
-        if (drift <= 2000 && now - last.at < 5000) return;
-      } else if (playback.positionMs === last.positionMs) {
-        // 一時停止・停止中は位置が動いたとき（シーク）だけ送る。
-        return;
-      }
-    }
-    smtcLastRef.current = { key, positionMs: playback.positionMs, at: now };
-
-    systemApi
-      .updateSmtc(
-        smtcTitle,
-        smtcArtist,
-        smtcAlbum,
-        playback.isPlaying,
-        playback.positionMs,
-        playback.durationMs,
-      )
-      .catch(() => {});
-  }, [
-    playback.currentTrackId,
-    playback.isPlaying,
-    playback.positionMs,
-    playback.durationMs,
-    smtcTitle,
-    smtcArtist,
-    smtcAlbum,
-  ]);
-  return null;
 }
 
 export default function App() {
@@ -297,9 +234,8 @@ export default function App() {
     })),
   );
   // 再生位置 (positionMs) は購読しない。App が 250ms ごとに描き直されると画面全体が
-  // 描き直されるため。位置を使う OS メディア表示の同期は SmtcSync に分けている (#293)。
+  // 描き直されるため (#293)。OS のメディア表示はバックエンドが直接更新する (#324)。
   // キー操作・コマンドの再生状態は useStore.getState() から都度読む (getCommandContext)。
-  const isPlaying = useStore((s) => s.playback.isPlaying);
 
   const ripStatus = useStore((s) => s.ripStatus);
 
@@ -575,7 +511,7 @@ export default function App() {
   // 一過性の食い違いを掴まないよう「2 回続けて同じ値がストアと違う」ときだけ反映する。
   // 前回の要求が返る前の tick は飛ばし (バックエンドが詰まったときに要求を積み上げない)、
   // 表示に戻ったら即座に 1 回取り直す (startGuardedPoller)。
-  // 非表示中・停止中も止めない (最小化中のメディアキー → SMTC 反映、リモート操作の逆同期が依存する)。
+  // 非表示中・停止中も止めない (リモート操作・OS のメディアキーでの操作を画面へ逆同期するのに使う)。
   useEffect(() => {
     if (!isTauri) return;
     return startGuardedPoller(async () => {
@@ -588,35 +524,6 @@ export default function App() {
       }
     }, 250);
   }, [setPlayback]);
-
-  // OS のメディアキー (SMTC のボタン) を購読する。再生中の曲・位置の送信は SmtcSync。
-  useTauriEvent(() => {
-    return systemApi.onSmtcButton((kind) => {
-      switch (kind) {
-        case "play":
-          playbackApi.resume().catch(() => {});
-          break;
-        case "pause":
-          playbackApi.pause().catch(() => {});
-          break;
-        case "toggle":
-          if (isPlaying) playbackApi.pause();
-          else playbackApi.resume();
-          break;
-        case "next":
-          playbackApi.playNext();
-          break;
-        case "prev":
-          playbackApi.playPrev();
-          break;
-        case "stop":
-          playbackApi.stop();
-          break;
-      }
-    });
-    // isPlaying read inside handler is intentionally lagging
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // 解析結果の読み込み + 進捗購読 (BPM/Key/Energy)。
   // getAllAnalyses もメインスレッド外で並行実行されるので、最新の呼び出しの結果だけ反映する。
@@ -1581,7 +1488,6 @@ export default function App() {
         />
       )}
       <PlayerBar />
-      <SmtcSync />
       <RipStatusBar onOpenLog={() => setRipOpen(true)} />
       <UsbExportStatusBar
         hidden={usbExportIds != null}

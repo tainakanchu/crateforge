@@ -46,9 +46,10 @@ How it runs depends on whether there is a display.
 - **With a display (Windows / macOS / desktop Linux): it stays in the tray.** No window opens; an icon appears in the tray (notification area / menu bar). Remote playback and casting keep working.
   - Open the window from the tray menu ("ウィンドウを開く" / Open window; on Windows / macOS clicking the icon also works) or by **starting the app again** (a shortcut or the executable). The second start does not create a new process; it opens the window of the running server.
   - Closing the window keeps the server running (the window's memory is released). Quit from the tray menu ("終了" / Quit).
-  - While there is no window, the OS media controls (the Windows media overlay, "Now Playing" on macOS, MPRIS on Linux) are not updated and the media keys do not work (playback itself continues). They come back when you open the window.
+  - Even without a window, the OS media controls (the Windows media overlay, "Now Playing" on macOS, MPRIS on Linux) show the playing track, and the media keys work for play / pause, previous / next track and seeking.
   - When a pairing request arrives, the approval dialog appears if the window is open. Without a window you are told through an OS notification and standard output (approve via "Open window" → Settings → "モバイル・API", or with `crateforge pair approve` below).
   - On desktop Linux the tray needs AppIndicator (`libayatana-appindicator3` or similar). If the icon cannot be shown, the server keeps running (it is logged).
+- The desktop app started without `--server` also stays in the tray by default when you close its window (Settings → "一般" (General) → "閉じたときにトレイに残す" (keep running in the tray when closed); see [Customization](../customize/#keep-running-in-the-tray-when-the-window-is-closed)). The difference is that with `--server` the API server always runs regardless of the settings, and the app starts without opening a window.
 - **Without a display, or with `--headless`: headless.** The GUI (GTK) is not initialized. On Linux, when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, it runs headless automatically even without the flag.
 
 Options:
@@ -58,6 +59,7 @@ Options:
 - **`--data-dir PATH`**: puts the library database, cache, and logs under `PATH`. When omitted it uses the same location as the desktop app, so you can use the same library as is.
 - It starts even when the API server is turned OFF in the settings.
 - A second instance cannot start on the same data folder (prevented by `server.lock`).
+- **Running `crateforge --server` while the desktop app (started normally) is running turns the running app into the server** (up to v0.25.0 nothing happened). It restarts the API server with the `--server` options (even when the API server is OFF in the settings) and from then on stays in the tray when you close the window. It does not switch when the data folder (`--data-dir`) differs (this is logged).
 - **While a headless server is running, the desktop app cannot be opened on the same library** (it shows "a server (crateforge --server) is running on the same library" and exits). This keeps two processes from writing to the same database and fighting over the API port. Conversely, a headless server does not start while the desktop app (including the tray mode) is running. The tray mode has no such limit, because the window and the server are one process.
 
 On startup (in both tray and headless mode) it prints this line to standard output:

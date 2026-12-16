@@ -275,9 +275,10 @@ fn apply_portable_update(zip_bytes: &[u8]) -> Result<String, String> {
     }
 
     // 新しい exe を起動（現プロセスは呼び出し側で終了する）。起動したときの引数
-    // (`--server` / `--port` / `--lan` / `--data-dir` など) をそのまま渡す。
-    std::process::Command::new(&cur)
-        .args(std::env::args_os().skip(1))
+    // (`--server` / `--port` / `--lan` / `--data-dir` など) をそのまま渡す。新しいプロセスは
+    // このプロセスが終わるのを待ってから起動する (終了中のこのプロセスへ single-instance で
+    // 転送されて消えないように。#324)。
+    crate::relaunch::successor_command(&cur, std::env::args_os().skip(1))
         .spawn()
         .map_err(|e| format!("再起動に失敗: {e}"))?;
     Ok(cur.to_string_lossy().to_string())

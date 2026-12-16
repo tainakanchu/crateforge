@@ -114,6 +114,24 @@ to the library view, and the syntax above works exactly the same inside a playli
   If a restored playlist can no longer be found, it falls back to the library view.
 - Triage / Preview / Audition are session-only modes and are not carried over to the next launch.
 
+## Keep running in the tray when the window is closed
+
+While **閉じたときにトレイに残す** (keep running in the tray when closed; on by default) under Settings → "一般" (General) is on,
+closing the window does not quit the app: it stays in the tray (the notification area on Windows, the menu bar on macOS, the panel on Linux).
+Playback and the API server keep running (the window's memory is released).
+
+- An icon appears in the tray at startup. Its menu has "ウィンドウを開く" (Open window) and "終了" (Quit); on Windows / macOS clicking the icon also opens the window.
+  **Starting the app again** (on macOS, clicking its Dock icon) also brings the closed window back.
+- The first time you close the window, an OS notification says "トレイで動いています。終了はトレイのメニューから。" (running in the tray; quit from the tray menu).
+- To quit, choose **"終了" (Quit)** in the tray menu (on macOS, Quit in the app menu / `⌘Q` also quits).
+- Turn it off to quit when the window is closed, as before.
+- On desktop Linux the tray needs AppIndicator (`libayatana-appindicator3` or similar). If the icon cannot be shown, closing the window quits even with the setting on (a note appears under the toggle).
+- When running as `crateforge --server`, closing the window always keeps it in the tray regardless of this setting ([API server](../api-server/#running-as-a-server-tray--headless)).
+
+:::note[Changed after v0.25.0]
+Up to v0.25.0, closing the window quit the app. Turn this setting off to get the old behavior back.
+:::
+
 ## Keyboard shortcuts
 
 Press `?` (or the `?` button at the bottom of the sidebar) to show the shortcut list overlay.

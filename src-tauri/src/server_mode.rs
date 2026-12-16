@@ -165,6 +165,30 @@ pub fn pairing_request_line(data: &serde_json::Value) -> String {
     )
 }
 
+/// `pairing-requested` を購読して、標準出力とログに [`pairing_request_line`] の行を出し続ける
+/// (ヘッドレスとトレイ常駐で共通)。行を出したあとに `extra` を呼ぶ (トレイは OS 通知を足す)。
+/// 購読 (`events`) は、取りこぼしを避けたい時点で呼び出し側が先に作っておく。
+pub(crate) fn spawn_pairing_logger(
+    mut events: tokio::sync::broadcast::Receiver<crate::app_ctx::ServerEvent>,
+    extra: impl Fn(&serde_json::Value) + Send + 'static,
+) {
+    crate::rt::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match events.recv().await {
+                Ok(ev) if ev.event == "pairing-requested" => {
+                    let line = pairing_request_line(&ev.data);
+                    crate::logging::write_line("info", &line);
+                    say(&line);
+                    extra(&ev.data);
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 /// `server.lock` が取れなかった (同じデータでほかのサーバーかデスクトップが動いている) ときの文言。
 pub fn lock_busy_message(app_data_dir: &Path) -> String {
     format!(
@@ -224,42 +248,39 @@ pub fn run(args: ServerArgs) -> i32 {
 
     // 3. DB を開いて (初回はマイグレーション)、設定と有効トークンを読む。
     let tokens = crate::devices::ValidTokens::default();
-    let (cfg_port, cfg_lan, token) = {
-        let db = match crate::db::Database::open(&dirs.data) {
-            Ok(db) => db,
-            Err(e) => {
-                let msg = format!("cannot open the library database: {e}");
-                crate::logging::write_line("error", &msg);
-                crate::elog!("crateforge: {msg}");
-                return 1;
-            }
-        };
-        crate::devices::reload_valid_tokens(&db, &tokens);
-        match crate::commands::api::read_config_from_db(&db) {
-            // `api_server_enabled` は見ない: サーバー常駐なので設定が off でも起動する。
-            Ok((_enabled, port, lan, token)) => (port, lan, token),
-            Err(e) => {
-                crate::elog!("crateforge: cannot read settings: {e}");
-                return 1;
-            }
+    let db = match crate::db::Database::open(&dirs.data) {
+        Ok(db) => db,
+        Err(e) => {
+            let msg = format!("cannot open the library database: {e}");
+            crate::logging::write_line("error", &msg);
+            crate::elog!("crateforge: {msg}");
+            return 1;
+        }
+    };
+    crate::devices::reload_valid_tokens(&db, &tokens);
+    let (cfg_port, cfg_lan, token) = match crate::commands::api::read_config_from_db(&db) {
+        // `api_server_enabled` は見ない: サーバー常駐なので設定が off でも起動する。
+        Ok((_enabled, port, lan, token)) => (port, lan, token),
+        Err(e) => {
+            crate::elog!("crateforge: cannot read settings: {e}");
+            return 1;
         }
     };
     let (port, lan) = resolve_listen(args.port, args.lan, cfg_port, cfg_lan);
     // LAN 公開でトークンが未生成なら作る (デスクトップの自動起動と同じ手順)。
-    if let Err(e) = crate::db::Database::open(&dirs.data)
-        .map_err(|e| e.to_string())
-        .and_then(|db| crate::commands::api::ensure_lan_token(&db, lan, token.as_deref()))
-    {
+    if let Err(e) = crate::commands::api::ensure_lan_token(&db, lan, token.as_deref()) {
         crate::elog!("crateforge: cannot create the LAN token: {e}");
         return 1;
     }
+    // 以降は API サーバーが自分で DB を開くので、ここの接続は閉じる。
+    drop(db);
 
     // 4. 解析ワーカー。投入 (`POST /api/tracks/analyze`) されたときだけ動く。起動時に自動では
     //    解析しない (CPU の弱いサーバー機で常時 1 コアを使わないように。#88 の「常駐機では既定 OFF」)。
     let analyzer = crate::analyzer::Analyzer::new(ctx.clone());
 
     // 7. の購読はサーバー起動より前に始める (起動直後のペアリング要求を取りこぼさないため)。
-    let mut events = ctx.events.subscribe();
+    let events = ctx.events.subscribe();
 
     // 5. API サーバー。
     let services = crate::api::ApiServices {
@@ -291,20 +312,7 @@ pub fn run(args: ServerArgs) -> i32 {
     }
 
     // 7. ペアリング要求を標準出力とログに出す (承認する画面が無いので、承認のしかたも添える)。
-    crate::rt::spawn(async move {
-        use tokio::sync::broadcast::error::RecvError;
-        loop {
-            match events.recv().await {
-                Ok(ev) if ev.event == "pairing-requested" => {
-                    let msg = pairing_request_line(&ev.data);
-                    crate::logging::write_line("info", &msg);
-                    say(&msg);
-                }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
-    });
+    spawn_pairing_logger(events, |_| {});
 
     // 8. Ctrl+C / SIGTERM でグレースフルに止める。`ServerControl::stop` は中で block_on するので、
     //    待ち合わせの block_on を抜けてから呼ぶ (入れ子の block_on は panic する)。

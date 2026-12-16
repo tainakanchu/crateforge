@@ -24,6 +24,7 @@ import { LicenseList } from "./LicenseList";
 import { KEY_NOTATIONS, KEY_NOTATION_LABELS, isKeyNotation } from "../lib/keyNotation";
 import { playRipChime } from "../lib/ripChime";
 import { formatSnapshotResult } from "../lib/librarySnapshot";
+import { CLOSE_TO_TRAY_INFO, closeToTrayView } from "../lib/closeToTray";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 
 const REPO_URL = "https://github.com/tainakanchu/crateforge";
@@ -154,6 +155,8 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
   const [apiStatus, setApiStatus] = useState<ApiServerStatus | null>(null);
   // ログイン時にサーバーとして起動 (#88)。null = 読み込み中 / 取得失敗。
   const [autostart, setAutostartState] = useState<boolean | null>(null);
+  // 閉じたときにトレイに残す (#324)。null = 読み込み中 / 取得失敗。
+  const [closeToTray, setCloseToTrayState] = useState<systemApi.CloseToTrayStatus | null>(null);
   // ポート入力の一時 state（フォーカス中の未確定値）
   const [portInput, setPortInput] = useState<string>("8787");
   // サーバー名 (入力中の値と既定名)。空 = 既定名。
@@ -236,6 +239,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       setPortInput(String(s.configuredPort));
     }).catch(() => {});
     serverApi.getAutostart().then(setAutostartState).catch(() => setAutostartState(null));
+    systemApi.getCloseToTray().then(setCloseToTrayState).catch(() => setCloseToTrayState(null));
     // フォント設定の初期読み込み（重い OS フォント列挙 listSystemFonts は
     // 「表示(fonts)」セクションを開いた時に遅延ロードする＝設定を開くだけでは走らせない）。
     fontsApi.getUiFont().then((f) => setUiFont(f ?? "")).catch(() => setUiFont(""));
@@ -459,6 +463,18 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
       serverApi.getAutostart().then(setAutostartState).catch(() => setAutostartState(null));
     }
   }, [autostart, pushToast]);
+
+  // 閉じたときにトレイに残す (#324)。
+  const handleToggleCloseToTray = useCallback(async () => {
+    if (!closeToTray || closeToTray.serverRole) return;
+    try {
+      setCloseToTrayState(await systemApi.setCloseToTray(!closeToTray.enabled));
+    } catch (err) {
+      pushToast("error", `設定に失敗しました: ${err}`);
+      systemApi.getCloseToTray().then(setCloseToTrayState).catch(() => setCloseToTrayState(null));
+    }
+  }, [closeToTray, pushToast]);
+  const closeToTrayUi = closeToTrayView(closeToTray);
 
   // ポート番号の変更を適用（enabled=true のときのみ即時反映）。
   const handleApplyPort = useCallback(async () => {
@@ -1031,6 +1047,18 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                     </button>
                     <Toggle on={ripSoundEnabled} onClick={() => setRipSoundEnabled(!ripSoundEnabled)} />
                   </div>
+                </Row>
+
+                <Row
+                  title="閉じたときにトレイに残す"
+                  info={CLOSE_TO_TRAY_INFO}
+                  desc={closeToTrayUi.note ?? undefined}
+                >
+                  <Toggle
+                    on={closeToTrayUi.on}
+                    onClick={handleToggleCloseToTray}
+                    disabled={closeToTrayUi.disabled}
+                  />
                 </Row>
               </>
             )}
