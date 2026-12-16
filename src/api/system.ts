@@ -56,3 +56,22 @@ export async function onSmtcButton(
 ): Promise<UnlistenFn> {
   return listen<string>("smtc-button", (e) => handler(e.payload as SmtcButton));
 }
+
+/** 設定「閉じたときにトレイに残す」(#324) の状態。 */
+export interface CloseToTrayStatus {
+  /** 保存されている設定 (既定オン)。 */
+  enabled: boolean;
+  /** トレイアイコンが出ているか。出ていなければ、閉じると終了する。 */
+  trayActive: boolean;
+  /** サーバーとして動作中 (`crateforge --server`)。設定に関係なく閉じてもトレイに残る。 */
+  serverRole: boolean;
+}
+
+export async function getCloseToTray(): Promise<CloseToTrayStatus> {
+  return invoke("get_close_to_tray");
+}
+
+/** 設定を保存してすぐ反映する (トレイアイコンを出す / 消す)。 */
+export async function setCloseToTray(enabled: boolean): Promise<CloseToTrayStatus> {
+  return invoke("set_close_to_tray", { enabled });
+}

@@ -65,13 +65,13 @@ pub struct ApiServerStatus {
     pub server_mode: bool,
 }
 
-/// トレイ常駐 (`--server`) で起動したときの引数 (`LaunchState::server`、#88)。これがあると
-/// API サーバーは設定の「有効」に関係なく起動し、ポートと LAN 公開は起動引数を優先する
-/// (ヘッドレスと同じ決め方: `server_mode::resolve_listen`)。通常起動では `None`。
+/// サーバー役の `--server` の引数 (トレイ常駐で起動した `LaunchState::server`、#88。または通常起動へ
+/// `--server` が転送されて切り替わったときの引数、#324)。これがあると API サーバーは設定の「有効」に
+/// 関係なく起動し、ポートと LAN 公開は起動引数を優先する (ヘッドレスと同じ決め方:
+/// `server_mode::resolve_listen`)。通常起動では `None`。
 #[cfg(feature = "desktop")]
 fn server_args(app: &AppHandle) -> Option<crate::cli::ServerArgs> {
-    app.try_state::<crate::desktop_mode::LaunchState>()
-        .and_then(|s| s.server.clone())
+    crate::desktop_mode::server_args(app)
 }
 
 /// 設定 (enabled, port, lan_enabled, token) に、トレイ常駐の上書きを反映する。

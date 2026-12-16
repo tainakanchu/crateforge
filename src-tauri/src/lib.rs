@@ -47,6 +47,7 @@ mod rating;
 mod rt;
 #[cfg(feature = "desktop")]
 mod rbx_cli;
+mod relaunch;
 mod server_identity;
 mod server_mode;
 mod smart;
@@ -78,6 +79,9 @@ fn not_found() -> tauri::http::Response<Vec<u8>> {
 }
 
 pub fn run() {
+    // アプリ内の更新などで、終了中の前のプロセスから起動された: 前のプロセスが終わるまで待つ
+    // (single-instance の転送先が終了中で、起動が消えないように。#324)。
+    relaunch::wait_for_predecessor();
     // ヘッドレスの `--server` / `pair` / `autostart` (管理操作) / `--help` などは
     // Tauri の Builder を作る前に振り分ける (#88)。ヘッドレスでは GTK を初期化しないので、
     // ディスプレイの無いサーバー機でも起動できる。Tauri を起動する (通常起動・トレイ常駐) なら下へ進む。
@@ -106,6 +110,8 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         }
     };
     let tray = launch_state.is_tray();
+    // ウィンドウを閉じたときに残るか・転送されてきた起動の受け付け (#324)。
+    let lifecycle = desktop_mode::Lifecycle::new(tray);
     // `--data-dir` で起動したときは、ウィンドウの位置・大きさもその下に保存する。
     let window_state = match launch_state.window_state_file() {
         Some(f) => tauri_plugin_window_state::Builder::default()
@@ -127,20 +133,10 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         // 単一インスタンス化: 起動中にもう一度起動された (exe をもう一度開いた・「このアプリで開く」で
         // 音声ファイルを開いた・`--server` をもう一度起動した) ときは、既存プロセスへ argv を転送して
         // 新しいプロセスは終了する。プラグインの規約どおり最初に登録する。
+        // setup の途中に届いた起動は溜めて setup の最後に、終了の途中に届いた起動は終了後に
+        // 新しいプロセスとして処理する (#324。desktop_mode::on_second_instance)。
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            // server.lock が取れずに起動を止めているプロセスでは何もしない。
-            if app.try_state::<desktop_mode::SetupDone>().is_none() {
-                return;
-            }
-            match desktop_mode::classify_second_instance(&argv) {
-                // `--server` はもう動いている (このプロセスがサーバーかデスクトップ)。
-                desktop_mode::SecondInstance::Ignore => return,
-                // ウィンドウを開く (トレイ常駐で閉じていれば作り直す)。
-                desktop_mode::SecondInstance::OpenWindow => desktop_mode::show_main_window(app),
-            }
-            let cwd = (!cwd.is_empty()).then(|| std::path::PathBuf::from(&cwd));
-            let paths = open_with::paths_from_args(&argv, cwd.as_deref());
-            open_with::receive(app, paths);
+            desktop_mode::on_second_instance(app, argv, cwd);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -236,15 +232,13 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         // 「このアプリで開く」: フロント準備前に届いたファイルの溜め置きと、一時再生曲のレジストリ。
         .manage(open_with::PendingOpen::default())
         .manage(transient::TransientTracks::default());
-    // トレイ常駐: API サーバーは設定に関係なく起動し、ポート・LAN 公開は起動引数を優先する。
-    // ペアリング要求の OS 通知のプラグインもこのときだけ入れる (通常起動は従来の構成のまま)。
-    // (トレイ常駐かどうか・起動引数は LaunchState::server だけを見る。commands::api::server_args)
-    let builder = match &launch_state.server {
-        Some(_) => builder.plugin(tauri_plugin_notification::init()),
-        None => builder,
-    };
+    // OS 通知: トレイ常駐のペアリング要求と、閉じてトレイに残ったときの案内 (#324)。
+    // (トレイ常駐の API サーバーの上書きは desktop_mode::server_args を見る。commands::api)
     builder
+        .plugin(tauri_plugin_notification::init())
         .manage(launch_state)
+        .manage(lifecycle)
+        .manage(desktop_mode::Tray::default())
         // トレイ常駐でメインウィンドウを閉じたら、次に開くウィンドウのために受け取りの状態を戻す。
         .on_window_event(|window, event| {
             if window.label() == desktop_mode::MAIN_WINDOW
@@ -276,11 +270,15 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             // 動かさない (同じ DB への二重書き込みと API ポートの取り合いを防ぐ)。デスクトップ同士は
             // single-instance で 1 つにまとまるので、ここで取れないのはヘッドレスのサーバーが動いているとき。
             // ロックファイルを作れない (読み取り専用など) ときは従来どおり起動する。
-            match server_mode::acquire_lock(&ctx.app_data_dir) {
+            // 終了中の前のデスクトップがまだ持っていることがあるので、少し待って取り直す (#324)。
+            match desktop_mode::acquire_data_dir_lock(&ctx.app_data_dir) {
                 Ok(Some(lock)) => {
                     app.manage(desktop_mode::DataDirLock(lock));
+                    // 次に起動し直すプロセスには、このロックが離される (= このプロセスが終わる) まで待たせる。
+                    relaunch::set_held_lock(ctx.app_data_dir.join(server_mode::LOCK_FILE));
                 }
                 Ok(None) => {
+                    desktop_mode::abort_setup(app.handle());
                     refuse_to_start_while_server_runs(app.handle(), &ctx.app_data_dir);
                     return Ok(());
                 }
@@ -364,10 +362,13 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             // 有効トークン集合を DB から初期化する (legacy 共有トークン + 全デバイス
             // トークン)。サーバー自動起動より前に済ませておくことで、起動直後から
             // 既存デバイスが認証できる。DB を開けない場合は空集合のまま続行する。
+            // 設定「閉じたときにトレイに残す」(既定オン、#324) も同じ DB から読む。
+            let mut close_to_tray = true;
             {
                 let valid = app.state::<devices::ValidTokens>();
                 if let Ok(db) = db::Database::open(&ctx.app_data_dir) {
                     devices::reload_valid_tokens(&db, &valid);
+                    close_to_tray = desktop_mode::read_close_to_tray(&db);
                 }
             }
 
@@ -444,8 +445,13 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 );
                 desktop_mode::install_tray(app.handle());
             }
+            // 通常起動: 設定「閉じたときにトレイに残す」がオンなら起動時からトレイアイコンを出す (#324)。
+            // トレイ常駐ではアイコンは上で出している (設定の値は覚えておくだけ)。
+            desktop_mode::apply_close_to_tray(app.handle(), close_to_tray);
 
             app.manage(desktop_mode::SetupDone);
+            // setup の途中に届いた 2 回目の起動を処理する (#324 の 5)。
+            desktop_mode::finish_setup(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -626,6 +632,9 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             // ログイン時の自動起動 (#88)
             commands::autostart::get_autostart,
             commands::autostart::set_autostart,
+            // 閉じたときにトレイに残す (#324)
+            commands::tray::get_close_to_tray,
+            commands::tray::set_close_to_tray,
             // デバイスペアリング
             commands::pairing::approve_pairing,
             commands::pairing::list_pending_pairings,
@@ -693,15 +702,21 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                     desktop_mode::show_main_window(app);
                 }
             }
-            // トレイ常駐: 最後のウィンドウを閉じても終了しない (トレイの「終了」は app.exit なので止めない)。
+            // 閉じたらトレイに残す (トレイ常駐・設定「閉じたときにトレイに残す」): 最後のウィンドウを
+            // 閉じても終了しない。トレイの「終了」・quit_app・更新の再起動は app.exit なので止めない。
             if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
-                if desktop_mode::should_prevent_exit(tray, *code) {
+                if desktop_mode::should_prevent_exit(desktop_mode::keeps_running(app), *code) {
                     api.prevent_exit();
+                    desktop_mode::on_closed_to_tray(app);
+                } else {
+                    desktop_mode::begin_exit(app);
                 }
             }
             // 終了時に再生キュー / 再生位置を即時保存する (#159)。server.lock が取れずに起動を
             // 止めたときは何も復元していないので保存しない (空の状態で上書きしないため)。
             if let tauri::RunEvent::Exit = event {
+                // macOS の「終了」(Cmd+Q) は ExitRequested を通らずにここへ来る。
+                desktop_mode::begin_exit(app);
                 if app.try_state::<desktop_mode::SetupDone>().is_none() {
                     return;
                 }
@@ -729,6 +744,8 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 if let Some(c) = ctrl {
                     c.stop_within(std::time::Duration::from_millis(500));
                 }
+                // 終了の途中に届いた起動を、新しいプロセスとして起動し直す (#324 の 1 / 3)。
+                desktop_mode::respawn_forwarded(app);
             }
         });
 }
