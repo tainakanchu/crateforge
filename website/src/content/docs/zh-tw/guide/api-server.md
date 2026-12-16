@@ -230,6 +230,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 - `PATCH /api/tracks/{trackId}` — 部分更新 name / artist / album / genre / year / bpm / rating / composer / comments 等。
   name / artist / album / genre / year / composer / comments 會寫回實際檔案的標籤，`rating` / `disabled` / `playCount` / `skipCount` 僅寫入 DB。
   `rating` 為 0〜100，超出範圍會回傳 `400`（不會更新任何內容）。只更新 `rating` 時不會推進 `dateModified`。
+  也可更新排序用讀音 `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist`（`""` 表示清除），並寫回標籤。
 - `PATCH /api/tracks`（`{trackIds, edit}` 或 `{persistentIds, edit}`） — 多曲一次更新。`trackIds` 與 `persistentIds` 只能指定其中一個（兩者皆有或皆無為 `400`）。
   找不到的曲目會以所指定的值（trackId / persistentId）列在 `notFound`。
 - `PATCH /api/tracks/batch`（`[{ trackId, edit, expect? }, ...]`） — 一次對各曲套用不同的編輯。`edit` / `expect` 的格式與單曲 `PATCH` 相同。

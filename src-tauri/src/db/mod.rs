@@ -173,6 +173,17 @@ impl WriteTxn<'_> {
     }
 }
 
+/// スカラー関数の引数を文字列として読む (NULL は None、数値は文字列にする)。
+fn text_arg(ctx: &rusqlite::functions::Context<'_>, idx: usize) -> Result<Option<String>> {
+    use rusqlite::types::ValueRef;
+    Ok(match ctx.get_raw(idx) {
+        ValueRef::Null => None,
+        ValueRef::Text(t) | ValueRef::Blob(t) => Some(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Integer(n) => Some(n.to_string()),
+        ValueRef::Real(f) => Some(f.to_string()),
+    })
+}
+
 /// SQL から呼べるアプリ定義スカラー関数・照合順序を登録する。`open` / `open_memory` の両方で使う。
 /// `fold(text, level)`: CJK 字体ゆれを `level` (0=Off/1=Light/2=Standard) まで畳む。
 /// NULL 列は NULL のまま返す。決定的なので SQLITE_DETERMINISTIC を付ける。
@@ -214,6 +225,24 @@ fn register_functions(conn: &Connection) -> Result<()> {
         |ctx| {
             let path: Option<String> = ctx.get(0)?;
             Ok(path.map(|p| tracks::album_dir_key(&p)).unwrap_or_default())
+        },
+    )?;
+    // `sort_key(読み, 表示値)`: 一覧の並べ替えのキー (#156)。読み (Sort Name など) があればそれ、
+    // 無ければ表示値を、全角半角・カタカナ→ひらがな・大文字小文字を畳んで返す
+    // (`natural_sort::sort_key`)。どちらも空なら NULL。`COLLATE NATSORT` と組み合わせて使う。
+    // 列に持たず ORDER BY で計算するので、取り込み・編集・同期などどの書き込み経路でも追従が要らない。
+    // ASCII だけの値は確保せずそのまま返すので、欧文のライブラリではほぼ従来どおりの負荷。
+    conn.create_scalar_function(
+        "sort_key",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let explicit = text_arg(ctx, 0)?;
+            let display = text_arg(ctx, 1)?;
+            Ok(
+                crate::natural_sort::sort_key(explicit.as_deref(), display.as_deref())
+                    .map(std::borrow::Cow::into_owned),
+            )
         },
     )?;
     // 自然順の照合順序 (D10): "Song 2" < "Song 10"、大文字小文字は区別しない。
@@ -333,6 +362,15 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !column_exists(conn, "tracks", "grouping")? {
         conn.execute_batch("ALTER TABLE tracks ADD COLUMN grouping TEXT;")?;
     }
+    // 並べ替え用の読み (#156。iTunes の Sort Name など)。NULL = 未設定 (表示値で並べる)。
+    // 並べ替えのキーは列に持たず、ORDER BY で `sort_key(読み, 表示値)` を計算する
+    // (`register_functions`。どの書き込み経路でも追従の漏れが無いように)。
+    for col in SORT_COLUMNS {
+        if !column_exists(conn, "tracks", col)? {
+            // 列名はコード内リテラルのみなので format! で安全。
+            conn.execute_batch(&format!("ALTER TABLE tracks ADD COLUMN {col} TEXT;"))?;
+        }
+    }
     migrate_persistent_ids(conn)?;
     migrate_track_analysis(conn)?;
     migrate_search_text(conn)?;
@@ -350,6 +388,14 @@ fn migrate(conn: &Connection) -> Result<()> {
     generation::install(conn)?;
     Ok(())
 }
+
+/// 並べ替え用の読みの列 (#156)。
+pub(crate) const SORT_COLUMNS: [&str; 4] = [
+    "sort_name",
+    "sort_artist",
+    "sort_album",
+    "sort_album_artist",
+];
 
 /// 技術メタデータ列 (#171)。すべて NULL 許容で、未取得の既存行は NULL のまま残し
 /// 「技術情報を再読み取り」で後から埋める。
@@ -2268,6 +2314,53 @@ mod tests {
     }
 
     /// #171: 技術メタデータ列が無い旧 DB に冪等に列を足し、既存行は NULL のまま残すこと。
+    #[test]
+    fn sort_columns_migration_adds_nullable_columns_idempotently() {
+        // create_tables だけの旧 DB には読みの列 (#156) が無い。
+        let conn = legacy_connection();
+        for col in SORT_COLUMNS {
+            assert!(!column_exists(&conn, "tracks", col).unwrap());
+        }
+        conn.execute(
+            "INSERT INTO tracks (track_id, persistent_id, name) VALUES (1, 'AAAABBBBCCCCDDDD', 'Old')",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap(); // 2 回目も失敗しない
+        for col in SORT_COLUMNS {
+            assert!(
+                column_exists(&conn, "tracks", col).unwrap(),
+                "{col} missing"
+            );
+            let v: Option<String> = conn
+                .query_row(
+                    &format!("SELECT {col} FROM tracks WHERE track_id = 1"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(v, None);
+        }
+    }
+
+    /// `sort_key(読み, 表示値)` は読み優先・畳み込み済み・どちらも空なら NULL (#156)。
+    #[test]
+    fn sort_key_sql_function() {
+        let db = Database::open_memory().unwrap();
+        let q = |sql: &str| -> Option<String> { db.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(q("SELECT sort_key('うみ', '海')").as_deref(), Some("うみ"));
+        assert_eq!(
+            q("SELECT sort_key(NULL, 'サクラ')").as_deref(),
+            Some("さくら")
+        );
+        assert_eq!(q("SELECT sort_key(' ', 'ｻｸﾗ')").as_deref(), Some("さくら"));
+        assert_eq!(q("SELECT sort_key(NULL, 'Song')").as_deref(), Some("Song"));
+        assert_eq!(q("SELECT sort_key(NULL, '  ')"), None);
+        assert_eq!(q("SELECT sort_key(NULL, NULL)"), None);
+        assert_eq!(q("SELECT sort_key(NULL, 12)").as_deref(), Some("12"));
+    }
+
     #[test]
     fn tech_meta_migration_adds_nullable_columns_idempotently() {
         let conn = legacy_connection();

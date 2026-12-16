@@ -16,6 +16,11 @@ export interface TrackEdit {
   compilation?: boolean;
   /** Key の手動上書き (Camelot)。文字列で設定、null で解除 (解析値へ戻す)。 */
   keyCamelotUser?: string | null;
+  /** 並べ替え用の読み (#156)。文字列で設定、"" で未設定に戻す。 */
+  sortName?: string;
+  sortArtist?: string;
+  sortAlbum?: string;
+  sortAlbumArtist?: string;
 }
 
 export interface GenreTagCount {

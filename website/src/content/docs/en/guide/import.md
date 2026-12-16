@@ -103,6 +103,10 @@ The write-back includes the following as well.
 - **Key** — written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY) in musical notation
   (`Am` / `F#m` / `C`), not Camelot, because that is what rekordbox / Serato / Traktor read.
   A [manually overridden](../dj-analysis/) key takes precedence; otherwise the analyzed key is used.
+- **Sort names** — the sort names for title / artist / album / album artist are written to ID3v2 TSOT / TSOP / TSOA / TSO2,
+  MP4 sonm / soar / soal / soaa, and Vorbis Comments TITLESORT / ARTISTSORT / ALBUMSORT / ALBUMARTISTSORT.
+  Saving a sort name as empty removes that tag too (sort names that exist only in the tags of tracks imported by an older version
+  are not removed when you edit other fields).
 
 :::note
 Key is not written to the iTunes-compatible XML (Apple's plist schema has no standard element for it).
@@ -148,7 +152,7 @@ You can hand it to DJ software that reads iTunes XML, such as rekordbox / Serato
 The exported XML includes the following.
 
 - `Major/Minor Version` / `Date` / `Application Version` / `Library Persistent ID` headers
-- A `Tracks` dictionary (Track ID keys, all fields)
+- A `Tracks` dictionary (Track ID keys, all fields; sort names as `Sort Name` / `Sort Artist` / `Sort Album` / `Sort Album Artist`)
 - A `Playlists` array (folder hierarchy via Persistent ID / Parent Persistent ID, with `Playlist Items` referencing trackId)
 - Strings escape `&` `<` `>` as numeric character references, and file paths are percent-encoded into `file://` URLs
 

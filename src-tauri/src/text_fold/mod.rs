@@ -73,7 +73,7 @@ fn han_map() -> &'static HashMap<char, char> {
 }
 
 /// カタカナ(U+30A1..=30F6) を対応するひらがなへ。それ以外はそのまま。
-fn kata_to_hira(c: char) -> char {
+pub(crate) fn kata_to_hira(c: char) -> char {
     let u = c as u32;
     if (0x30A1..=0x30F6).contains(&u) {
         char::from_u32(u - 0x60).unwrap_or(c)

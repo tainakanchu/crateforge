@@ -1761,3 +1761,58 @@ fn organized_move_undo_failure_puts_the_file_back() {
     assert!(src.exists());
     assert_eq!(location(&db), src.to_string_lossy());
 }
+
+/// 並べ替え用の読み (#156) の編集も記録・取り消しでき、取り消しで消えた読みはファイルのタグからも消える。
+/// 編集していない読み (DB は空でもタグにある) は書き戻しで触らない。
+#[test]
+fn sort_field_edit_is_recorded_and_undone() {
+    let db = db_with_tracks(1);
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("song.wav");
+    crate::library_match::replace::tests::write_wav(&f, 3);
+    // 以前の版で取り込んだ曲を模す: タグには Sort Album があるが DB には無い。
+    crate::organizer::write_tags(
+        &f,
+        &crate::organizer::TagWrite {
+            sort_album: Some("たぐのよみ"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.conn
+        .execute(
+            "UPDATE tracks SET location_path = ?1, sort_artist = 'old' WHERE track_id = 1",
+            [f.to_string_lossy()],
+        )
+        .unwrap();
+
+    let mut j = desktop();
+    let e = edit(|e| {
+        e.sort_name = Some("うみ".into());
+        e.sort_artist = Some(String::new());
+    });
+    let out = j.apply_track_edit(&db, 1, &e).unwrap().unwrap();
+    assert!(!out.file_write_failed);
+    let rec = j.commit(&db).unwrap();
+    assert!(rec.undoable);
+    let d = detail(&db, rec.id).unwrap().unwrap();
+    let fields: Vec<&str> = d.changes.iter().map(|c| c.field.as_str()).collect();
+    assert_eq!(fields, vec!["sortName", "sortArtist"]);
+    let t = track(&db, 1);
+    assert_eq!(t.sort_name.as_deref(), Some("うみ"));
+    assert_eq!(t.sort_artist, None);
+    let tags = crate::importer::read_file_tags(&f).unwrap();
+    assert_eq!(tags.sort.name.as_deref(), Some("うみ"));
+    assert_eq!(tags.sort.artist, None);
+    assert_eq!(tags.sort.album.as_deref(), Some("たぐのよみ"), "untouched");
+
+    let (_, reverted, skipped) = undo_ok(&db, rec.id);
+    assert_eq!((reverted, skipped), (2, 0));
+    let t = track(&db, 1);
+    assert_eq!(t.sort_name, None);
+    assert_eq!(t.sort_artist.as_deref(), Some("old"));
+    let tags = crate::importer::read_file_tags(&f).unwrap();
+    assert_eq!(tags.sort.name, None, "cleared by undo");
+    assert_eq!(tags.sort.artist.as_deref(), Some("old"));
+    assert_eq!(tags.sort.album.as_deref(), Some("たぐのよみ"), "untouched");
+}

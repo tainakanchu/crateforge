@@ -79,6 +79,41 @@ pub struct Track {
     /// 同期ワイヤ互換のため欠落時は None。
     #[serde(default)]
     pub grouping: Option<String>,
+    // --- 並べ替え用の読み (#156。iTunes の Sort Name / Sort Artist / Sort Album / Sort Album Artist、
+    // タグの TSOT・TSOP・TSOA・TSO2 / sonm・soar・soal・soaa / TITLESORT など)。
+    // 未設定なら None で、並べ替えは表示値を畳んだもので行う (`natural_sort::sort_key`)。
+    // 同期ワイヤ・旧サーバーの JSON に無くても読めるよう `default` を付ける。
+    /// 曲名の読み (Sort Name)。
+    #[serde(default)]
+    pub sort_name: Option<String>,
+    /// アーティストの読み (Sort Artist)。
+    #[serde(default)]
+    pub sort_artist: Option<String>,
+    /// アルバムの読み (Sort Album)。
+    #[serde(default)]
+    pub sort_album: Option<String>,
+    /// アルバムアーティストの読み (Sort Album Artist)。
+    #[serde(default)]
+    pub sort_album_artist: Option<String>,
+}
+
+/// 並べ替え用の読み 4 項目 (#156)。タグから読んだ値を DB に入れるときなどにまとめて運ぶ。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SortFields {
+    pub name: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+}
+
+impl SortFields {
+    /// どれも設定されていないか。
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.artist.is_none()
+            && self.album.is_none()
+            && self.album_artist.is_none()
+    }
 }
 
 impl Serialize for Track {
@@ -219,6 +254,12 @@ pub struct TrackEdit {
     /// (解析値へ戻す)、`None` で変更なし。DB のみ (XML の LWW 時計 date_modified は進めない)。
     #[serde(default, deserialize_with = "double_option")]
     pub key_camelot_user: Option<Option<String>>,
+    /// 並べ替え用の読み (#156)。`Some(v)` で設定 (空文字・空白のみは未設定 = NULL に戻す)、`None` で変更なし。
+    /// ファイルのタグ (TSOT 等) と iTunes XML の Sort 項目に書く。
+    pub sort_name: Option<String>,
+    pub sort_artist: Option<String>,
+    pub sort_album: Option<String>,
+    pub sort_album_artist: Option<String>,
 }
 
 /// `null` を「明示的にクリア」と扱うために、二重 Option を必要とする。

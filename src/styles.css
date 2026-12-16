@@ -4943,6 +4943,29 @@ select optgroup {
   cursor: pointer;
 }
 
+/* 並べ替え用の読み (#156)。折りたたみ */
+.te-sort {
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.te-sort-title {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mut);
+}
+.te-sort[open] > .te-sort-title {
+  margin-bottom: 4px;
+}
+.te-sort-note {
+  font-size: 12px;
+  color: var(--mut);
+}
+
 /* 詳細情報パネル */
 .te-info {
   margin-top: 2px;

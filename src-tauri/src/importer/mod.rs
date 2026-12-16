@@ -370,6 +370,9 @@ pub(crate) struct FileTags {
     pub total_time_ms: Option<i64>,
     pub bpm: Option<i64>,
     pub grouping: Option<String>,
+    /// 並べ替え用の読み (#156。ID3 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・
+    /// Vorbis TITLESORT/ARTISTSORT/ALBUMSORT/ALBUMARTISTSORT)。挿入後に埋める。
+    pub sort: crate::models::SortFields,
     pub tech: tech::TechMeta,
 }
 
@@ -429,6 +432,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
     let bpm = tag.and_then(read_bpm);
     // グルーピング (ID3 GRP1/TIT1・MP4 ©grp・Vorbis GROUPING)。挿入後に埋める。
     let grouping = tag.and_then(read_grouping);
+    let sort = tag.map(read_sort_fields).unwrap_or_default();
 
     // Fall back to filename if no title tag.
     let fallback_title = path.file_stem().and_then(|s| s.to_str()).map(String::from);
@@ -451,6 +455,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
         total_time_ms,
         bpm,
         grouping,
+        sort,
         tech,
     })
 }
@@ -470,6 +475,7 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
         total_time_ms,
         bpm,
         grouping,
+        sort,
         tech,
     } = read_file_tags(path)?;
 
@@ -519,6 +525,9 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
     }
     if let Some(g) = grouping {
         let _ = db.set_track_grouping(track_id, &g);
+    }
+    if !sort.is_empty() {
+        let _ = db.set_track_sort_fields(track_id, &sort);
     }
     if let Err(e) = db.set_track_tech_meta(track_id, &tech) {
         crate::elog!("import: tech meta update failed for {} ({})", track_id, e);
@@ -935,6 +944,23 @@ fn read_grouping(tag: &Tag) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// 並べ替え用の読み (Sort 項目) を読む (#156)。lofty の ItemKey がタグ種別ごとの
+/// フレーム (ID3 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・Vorbis TITLESORT など) に対応づける。
+pub(crate) fn read_sort_fields(tag: &Tag) -> crate::models::SortFields {
+    let get = |key: ItemKey| {
+        tag.get_string(&key)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    crate::models::SortFields {
+        name: get(ItemKey::TrackTitleSortOrder),
+        artist: get(ItemKey::TrackArtistSortOrder),
+        album: get(ItemKey::AlbumTitleSortOrder),
+        album_artist: get(ItemKey::AlbumArtistSortOrder),
+    }
 }
 
 fn read_bpm(tag: &Tag) -> Option<i64> {
@@ -1462,6 +1488,95 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// 並べ替え用の読み (#156) のタグ名の対応: Vorbis TITLESORT など・MP4 sonm など。
+    #[test]
+    fn sort_fields_map_from_vorbis_and_mp4_tags() {
+        let mut vc = lofty::ogg::VorbisComments::default();
+        for (k, v) in [
+            ("TITLESORT", "うみ"),
+            ("ARTISTSORT", "よねづけんし"),
+            ("ALBUMSORT", "そら"),
+            ("ALBUMARTISTSORT", "  "),
+        ] {
+            vc.push(k.to_string(), v.to_string());
+        }
+        let tag: Tag = vc.into();
+        assert_eq!(
+            read_sort_fields(&tag),
+            crate::models::SortFields {
+                name: Some("うみ".into()),
+                artist: Some("よねづけんし".into()),
+                album: Some("そら".into()),
+                album_artist: None, // 空白のみは未設定
+            }
+        );
+
+        use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
+        let mut ilst = Ilst::default();
+        for (ident, v) in [
+            (*b"sonm", "a"),
+            (*b"soar", "b"),
+            (*b"soal", "c"),
+            (*b"soaa", "d"),
+        ] {
+            ilst.insert(Atom::new(
+                AtomIdent::Fourcc(ident),
+                AtomData::UTF8(v.to_string()),
+            ));
+        }
+        let tag: Tag = ilst.into();
+        assert_eq!(
+            read_sort_fields(&tag),
+            crate::models::SortFields {
+                name: Some("a".into()),
+                artist: Some("b".into()),
+                album: Some("c".into()),
+                album_artist: Some("d".into()),
+            }
+        );
+    }
+
+    /// 書き戻した読みは実ファイル (ID3v2 の TSOT など) に入り、取り込みで DB の列に入る。
+    /// 空文字で書くとタグから消える (#156)。
+    #[test]
+    fn sort_fields_written_to_file_are_imported() {
+        let tmp = TempDir::new().unwrap();
+        let f = tmp.path().join("song.wav");
+        crate::library_match::replace::tests::write_wav(&f, 3);
+        organizer::write_tags(
+            &f,
+            &organizer::TagWrite {
+                title: Some("海"),
+                sort_name: Some("うみ"),
+                sort_artist: Some("あーてぃすと"),
+                sort_album: Some("そら"),
+                sort_album_artist: Some("あるばむあーてぃすと"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let db = Database::open_memory().unwrap();
+        let id = import_file(&db, &f).unwrap();
+        let t = db.get_track_by_track_id(id).unwrap().unwrap();
+        assert_eq!(t.sort_name.as_deref(), Some("うみ"));
+        assert_eq!(t.sort_artist.as_deref(), Some("あーてぃすと"));
+        assert_eq!(t.sort_album.as_deref(), Some("そら"));
+        assert_eq!(t.sort_album_artist.as_deref(), Some("あるばむあーてぃすと"));
+
+        // 空文字はタグから除く。None は触らない。
+        organizer::write_tags(
+            &f,
+            &organizer::TagWrite {
+                sort_name: Some(""),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tags = read_file_tags(&f).unwrap();
+        assert_eq!(tags.sort.name, None);
+        assert_eq!(tags.sort.artist.as_deref(), Some("あーてぃすと"));
     }
 
     /// タグの無いファイル: アーティスト / アルバムはフォルダ名から推測せず空のまま、

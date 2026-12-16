@@ -667,11 +667,17 @@ fn location_key(t: &Track) -> String {
 fn compare_field(a: &Track, b: &Track, field: &str, an: Option<&AnalysisMap>) -> Ordering {
     match field {
         "trackId" => a.track_id.cmp(&b.track_id),
-        // 曲名・アーティスト・アルバムは一覧の ORDER BY (COLLATE NATSORT) と同じ自然順 (D10)。
-        "name" => natural(&a.name, &b.name),
-        "artist" => natural(&a.artist, &b.artist),
-        "album" => natural(&a.album, &b.album),
-        "albumArtist" => natural(&a.album_artist, &b.album_artist),
+        // 曲名・アーティスト・アルバムは一覧の ORDER BY (`sort_key(読み, 表示値) COLLATE NATSORT`)
+        // と同じ: 読み (#156) があればそれ、無ければ表示値を畳んで自然順 (D10)。
+        "name" => sorted(&a.sort_name, &a.name, &b.sort_name, &b.name),
+        "artist" => sorted(&a.sort_artist, &a.artist, &b.sort_artist, &b.artist),
+        "album" => sorted(&a.sort_album, &a.album, &b.sort_album, &b.album),
+        "albumArtist" => sorted(
+            &a.sort_album_artist,
+            &a.album_artist,
+            &b.sort_album_artist,
+            &b.album_artist,
+        ),
         "genre" => lower(&a.genre).cmp(&lower(&b.genre)),
         "grouping" => lower(&a.grouping).cmp(&lower(&b.grouping)),
         "composer" => lower(&a.composer).cmp(&lower(&b.composer)),
@@ -706,12 +712,22 @@ fn compare_field(a: &Track, b: &Track, field: &str, an: Option<&AnalysisMap>) ->
         "channels" => a.channels.cmp(&b.channels),
         "fileSize" => a.file_size_bytes.cmp(&b.file_size_bytes),
         "codec" => lower(&a.codec).cmp(&lower(&b.codec)),
-        _ => natural(&a.name, &b.name),
+        _ => sorted(&a.sort_name, &a.name, &b.sort_name, &b.name),
     }
 }
 
-fn natural(a: &Option<String>, b: &Option<String>) -> Ordering {
-    crate::natural_sort::natural_cmp(a.as_deref().unwrap_or(""), b.as_deref().unwrap_or(""))
+fn sorted(
+    a_sort: &Option<String>,
+    a: &Option<String>,
+    b_sort: &Option<String>,
+    b: &Option<String>,
+) -> Ordering {
+    crate::natural_sort::cmp_with_sort(
+        a_sort.as_deref(),
+        a.as_deref(),
+        b_sort.as_deref(),
+        b.as_deref(),
+    )
 }
 
 /// 2 曲を指定フィールドで比較する (昇順。同値は track_id で安定化)。
@@ -821,6 +837,10 @@ mod tests {
             codec: None,
             key_camelot_user: None,
             grouping: None,
+            sort_name: None,
+            sort_artist: None,
+            sort_album: None,
+            sort_album_artist: None,
         }
     }
 
@@ -1284,6 +1304,26 @@ mod tests {
         let mut v = make();
         sort_tracks(&mut v, "albumArtist", true, None);
         assert_eq!(ids(&v), vec![4, 5, 3, 2, 1]);
+    }
+
+    /// スマートプレイリストの並びも一覧と同じく読み (#156) を優先し、かなを畳んで比べる。
+    #[test]
+    fn sort_tracks_uses_sort_fields_and_kana_fold() {
+        let named = |id: i64, name: &str, sort_name: Option<&str>| {
+            let mut t = track(id, "A", None, None);
+            t.name = Some(name.to_string());
+            t.sort_name = sort_name.map(str::to_string);
+            t
+        };
+        let mut v = vec![
+            named(1, "さくら", None),
+            named(2, "海", Some("うみ")),
+            named(3, "アイ", None),
+            named(4, "ｶｾﾞ", None),
+        ];
+        sort_tracks(&mut v, "name", false, None);
+        let ids: Vec<i64> = v.iter().map(|t| t.track_id).collect();
+        assert_eq!(ids, vec![3, 2, 4, 1]);
     }
 
     fn analysis_bpm(id: i64, bpm: f64) -> TrackAnalysis {
