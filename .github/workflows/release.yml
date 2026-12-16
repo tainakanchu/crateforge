@@ -33,7 +33,7 @@ jobs:
       - name: Setup Rust
         # master ブランチの SHA に固定し、toolchain は入力で指定する (README 推奨形)。
         # @stable ブランチの commit は master の履歴外で GC され得るため SHA 固定に使わない。
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
@@ -165,7 +165,7 @@ jobs:
       - name: Setup Rust
         # master ブランチの SHA に固定し、toolchain は入力で指定する (README 推奨形)。
         # @stable ブランチの commit は master の履歴外で GC され得るため SHA 固定に使わない。
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
@@ -250,7 +250,7 @@ jobs:
 
       - name: Setup Rust
         # master ブランチの SHA に固定し、toolchain は入力で指定する (README 推奨形)。
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
@@ -341,7 +341,7 @@ jobs:
       - name: Setup Rust
         # master ブランチの SHA に固定し、toolchain は入力で指定する (README 推奨形)。
         # @stable ブランチの commit は master の履歴外で GC され得るため SHA 固定に使わない。
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
@@ -441,7 +441,7 @@ jobs:
           cat release_body.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # CHANGELOG の該当節を本文に、その下に自動生成の "What's Changed" を付与。
           body_path: release_body.md
