@@ -71,6 +71,7 @@ crate-api.sh GET /api/tracks q="key:compat:8A rating:>=3" limit=200
 
 ### `POST /api/tracks/lookup`
 ボディ `{ "persistentIds": [String,...] }` → `Track[]`（`Track.persistentId` で解決。入力順を保持、見つからないものはスキップ）。DB を変更しない読み取り API。
+`Track.keyCamelotUser`（Key の手動上書き）は常に入る（`null` = 上書きなし）。キー自体が無いのは v0.13.0 より前のサーバー。サーバー間同期はこの値をユーザー編集の項目として運び、`POST /api/analysis/lookup` の解析値には混ぜない。
 
 ### `GET /api/tracks/{trackId}/analysis`
 `TrackAnalysis | null`（未解析は `null`, 200）。

@@ -30,6 +30,11 @@ Of the analysis results, **Key / Energy** can be shown as columns in the track t
   Overridden keys are shown with a `*` in the track table.
 - When a track has an override, the **override** is used everywhere: display, search (`key:` / `key:compat:`), smart playlists,
   Similar, Set Lint and the file-tag (InitialKey) write-back.
+- **Server-to-server sync** ("サーバーから取り寄せ" (fetch from server)) carries the override as an **edited value**, like ratings and titles.
+  Fetching and re-syncing bring the main server's overrides to this PC, and overrides you set or clear here are sent with "母艦へ書き戻す" (write back to the main server).
+  If both sides set different values, the write-back confirmation lets you choose which one to keep as **Key（手動上書き）** (Key, manual override).
+  The override is never sent as an analyzed value, so the other side's analysis stays as it is.
+  Overrides are not synced with a main server older than v0.13.0 (overrides on this PC are left as they are).
 
 ### Key colours
 

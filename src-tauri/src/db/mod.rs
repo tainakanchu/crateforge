@@ -340,6 +340,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     migrate_tags(conn)?;
     migrate_tech_meta(conn)?;
     migrate_smart_rating_literals(conn)?;
+    migrate_sync_base_key_override(conn)?;
     // 再生キュー / 再生状態の永続化 (#159)。
     playback::migrate_playback_tables(conn)?;
     // 操作履歴 (#126)。
@@ -724,6 +725,68 @@ fn migrate_smart_rating_literals(conn: &Connection) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO app_state (key, value) VALUES (?1, '1')",
         [SMART_RATING_LITERALS_KEY],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// [`migrate_sync_base_key_override`] の実施済みフラグ (`app_state` のキー)。
+pub(crate) const SYNC_BASE_KEY_OVERRIDE_KEY: &str = "migration.sync_base_key_override_195";
+
+/// #195: 同期の三者マージの基準 (`sync_track.base_meta`) から `keyCamelotUser` を外す。
+///
+/// v0.13.0 (#172) 以降の base_meta は母艦の Track JSON をそのまま保存しているため母艦の Key 上書きを含むが、
+/// #195 より前は取り寄せでその値を手元へ書いていなかった。そのまま三者マージに Key 上書きを
+/// 加えると「基準 = 母艦の上書き・手元 = なし」が「手元で解除した」と読まれ、母艦の上書きを
+/// 消しに行ってしまう。手元に届いたことの無い値は基準にならないので、既存行の基準から外して
+/// 「上書きなし」から比べ直す (母艦だけの上書きは手元へ取り込まれ、両側で違う値なら衝突になる)。
+/// `app_state` のフラグで **1 回だけ** 行う (以後の base_meta はこの項目を正しく持つ)。
+/// JSON として読めない行は触らない。
+fn migrate_sync_base_key_override(conn: &Connection) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?1",
+            [SYNC_BASE_KEY_OVERRIDE_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let rows: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT persistent_id, base_meta FROM sync_track
+             WHERE base_meta LIKE '%\"keyCamelotUser\"%'",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (persistent_id, json) in rows {
+        let Ok(mut base) = serde_json::from_str::<serde_json::Value>(&json) else {
+            continue;
+        };
+        let Some(object) = base.as_object_mut() else {
+            continue;
+        };
+        if object.remove("keyCamelotUser").is_none() {
+            continue;
+        }
+        tx.execute(
+            "UPDATE sync_track SET base_meta = ?1 WHERE persistent_id = ?2",
+            rusqlite::params![
+                serde_json::to_string(&base)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?,
+                persistent_id
+            ],
+        )?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO app_state (key, value) VALUES (?1, '1')",
+        [SYNC_BASE_KEY_OVERRIDE_KEY],
     )?;
     tx.commit()?;
     Ok(())
@@ -1667,6 +1730,51 @@ mod tests {
             )
             .unwrap();
         assert_eq!(local_count, 1);
+    }
+
+    /// #195: 既存の同期の基準 (base_meta) から keyCamelotUser を 1 回だけ外す。ほかの項目・
+    /// 読めない行は触らず、実施後に保存された基準 (正しく Key 上書きを持つ) は次の起動でも残す。
+    #[test]
+    fn sync_base_key_override_migration_runs_once() {
+        let conn = legacy_connection();
+        migrate_sync_tables(&conn).unwrap();
+        let with_key = r#"{"name":"Song","rating":60,"keyCamelotUser":"8A"}"#;
+        let null_key = r#"{"name":"Null","keyCamelotUser":null}"#;
+        let without = r#"{"name":"Old","rating":20}"#;
+        let broken = r#"{"keyCamelotUser":"8A""#;
+        conn.execute(
+            "INSERT INTO sync_track (persistent_id, source_id, pulled_at, base_meta) VALUES
+                 ('P1', 1, 't', ?1), ('P2', 1, 't', ?2), ('P3', 1, 't', ?3),
+                 ('P4', 1, 't', ?4), ('P5', 1, 't', NULL)",
+            rusqlite::params![with_key, null_key, without, broken],
+        )
+        .unwrap();
+        let read = |pid: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT base_meta FROM sync_track WHERE persistent_id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        migrate(&conn).unwrap();
+
+        let p1: serde_json::Value = serde_json::from_str(&read("P1").unwrap()).unwrap();
+        assert_eq!(p1, serde_json::json!({ "name": "Song", "rating": 60 }));
+        let p2: serde_json::Value = serde_json::from_str(&read("P2").unwrap()).unwrap();
+        assert_eq!(p2, serde_json::json!({ "name": "Null" }));
+        assert_eq!(read("P3").as_deref(), Some(without));
+        assert_eq!(read("P4").as_deref(), Some(broken));
+        assert_eq!(read("P5"), None);
+
+        // 2 回目: 実施後に保存された基準は Key 上書きを持ったまま。
+        conn.execute(
+            "UPDATE sync_track SET base_meta = ?1 WHERE persistent_id = 'P1'",
+            [with_key],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        assert_eq!(read("P1").as_deref(), Some(with_key));
     }
 
     /// #199: 保存済みスマート条件の rating を 1 回だけ書き換える。ほかの行・読めない行は触らず、

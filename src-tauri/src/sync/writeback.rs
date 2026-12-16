@@ -15,7 +15,10 @@ use crate::db::Database;
 use crate::library::activity::Journal;
 use crate::models::{Playlist, Track};
 
-pub(crate) const WRITEBACK_FIELDS: [&str; 15] = [
+/// 三者マージで母艦と手元を突き合わせるユーザー編集項目 (Track の camelCase 名)。
+/// 解析値 (BPM / Key / Energy の解析結果) は含めない。解析値は `/api/analysis/lookup` と
+/// push の解析送信で別に運び、Key の手動上書き (`keyCamelotUser`) はここで運ぶ (#195)。
+pub(crate) const WRITEBACK_FIELDS: [&str; 16] = [
     "rating",
     "name",
     "artist",
@@ -31,7 +34,21 @@ pub(crate) const WRITEBACK_FIELDS: [&str; 15] = [
     "discNumber",
     "discCount",
     "compilation",
+    KEY_OVERRIDE_FIELD,
 ];
+
+/// Key の手動上書き (`tracks.key_camelot_user`)。`null` は「上書きなし (解析値を使う)」。
+/// v0.13.0 (#172) より前の母艦はキー自体を送らないので、そのときは三者マージから外す ([`merge_fields`])。
+pub(crate) const KEY_OVERRIDE_FIELD: &str = "keyCamelotUser";
+
+/// この母艦と三者マージする項目。母艦が `keyCamelotUser` を運ばない (旧版) ときはそれを除く
+/// ([`MasterClient::carries_key_override`])。欠落を「解除」と読んで手元の上書きを消さず、
+/// 届かない値を毎回送り直さないため。
+pub(crate) fn merge_fields(carries_key_override: bool) -> impl Iterator<Item = &'static str> {
+    WRITEBACK_FIELDS
+        .into_iter()
+        .filter(move |field| carries_key_override || *field != KEY_OVERRIDE_FIELD)
+}
 
 const STRING_FIELDS: [&str; 7] = [
     "name",
@@ -199,6 +216,8 @@ struct LocalInput {
 struct RemoteInput {
     tracks: HashMap<String, Track>,
     playlists: HashMap<String, (Playlist, Vec<String>)>,
+    /// 母艦が `keyCamelotUser` を運ぶか ([`MasterClient::carries_key_override`])。
+    carries_key_override: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,11 +237,11 @@ impl MasterClient {
                     .await,
             )
             .await?;
-            let mut page = response
-                .json::<Vec<Track>>()
+            let page = response
+                .json::<Vec<Value>>()
                 .await
                 .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
-            tracks.append(&mut page);
+            tracks.append(&mut self.decode_tracks(page)?);
         }
         Ok(tracks)
     }
@@ -403,7 +422,11 @@ async fn collect_remote(
             .collect();
         playlists.insert(pid, (playlist, membership));
     }
-    Ok(RemoteInput { tracks, playlists })
+    Ok(RemoteInput {
+        tracks,
+        playlists,
+        carries_key_override: client.carries_key_override(),
+    })
 }
 
 /// 1 フィールドを base/local/master の三者で分類する純粋関数。
@@ -437,7 +460,7 @@ pub fn classify_field(
 }
 
 fn field_values_equal(field: &str, left: &Value, right: &Value) -> bool {
-    if STRING_FIELDS.contains(&field) {
+    if STRING_FIELDS.contains(&field) || field == KEY_OVERRIDE_FIELD {
         let blank = |value: &Value| value.is_null() || value.as_str() == Some("");
         (blank(left) && blank(right)) || left == right
     } else {
@@ -540,7 +563,7 @@ fn compute_plan(local: &LocalInput, remote: &RemoteInput) -> Result<WritebackPla
         let master_json = track_json(master)?;
         let mut pushes = Vec::new();
         let mut pulls = Vec::new();
-        for field in WRITEBACK_FIELDS {
+        for field in merge_fields(remote.carries_key_override) {
             match classify_field(
                 field,
                 field_value(&base, field),
@@ -1461,6 +1484,7 @@ mod tests {
             &RemoteInput {
                 tracks: HashMap::from([("AAAABBBBCCCC0001".to_string(), master)]),
                 playlists: HashMap::new(),
+                carries_key_override: true,
             },
         )
         .unwrap();
@@ -1498,6 +1522,7 @@ mod tests {
                     LIST_PID.to_string(),
                     (master_playlist, strings(master.1)),
                 )]),
+                carries_key_override: true,
             },
         )
         .unwrap()
@@ -1533,6 +1558,7 @@ mod tests {
                     LIST_PID.to_string(),
                     (master_playlist, strings(&["AAAABBBBCCCC0001"])),
                 )]),
+                carries_key_override: true,
             },
         )
         .unwrap();
@@ -1648,6 +1674,7 @@ mod tests {
         let empty_remote = || RemoteInput {
             tracks: HashMap::new(),
             playlists: HashMap::new(),
+            carries_key_override: true,
         };
 
         let changed = compute_plan(
@@ -2373,6 +2400,528 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(master_tracks[0].album.as_deref(), Some("Master Album"));
+        server.abort();
+    }
+
+    // ===== Key の手動上書き (keyCamelotUser) の三者マージ (#195) =====
+
+    const KEY_PID: &str = "AAAABBBBCCCC0001";
+
+    fn keyed(key: Option<&str>) -> Track {
+        Track {
+            key_camelot_user: key.map(str::to_string),
+            ..track_fixture(KEY_PID, "Song")
+        }
+    }
+
+    /// base / 手元 / 母艦の Key 上書きだけを変えた 1 曲で plan を作る。
+    fn key_plan(
+        base: Option<&str>,
+        local: Option<&str>,
+        master: Option<&str>,
+        carries_key_override: bool,
+    ) -> WritebackPlan {
+        compute_plan(
+            &LocalInput {
+                tracks: vec![SyncedTrackSnapshot {
+                    persistent_id: KEY_PID.to_string(),
+                    base_meta: serde_json::to_string(&keyed(base)).unwrap(),
+                    local: keyed(local),
+                }],
+                playlists: Vec::new(),
+                selections: Vec::new(),
+            },
+            &RemoteInput {
+                tracks: HashMap::from([(KEY_PID.to_string(), keyed(master))]),
+                playlists: HashMap::new(),
+                carries_key_override,
+            },
+        )
+        .unwrap()
+    }
+
+    fn only_key_update(changes: &[TrackChange]) -> Option<&FieldUpdate> {
+        assert!(changes.len() <= 1);
+        let change = changes.first()?;
+        assert_eq!(change.fields.len(), 1, "{change:?}");
+        assert_eq!(change.fields[0].field, KEY_OVERRIDE_FIELD);
+        Some(&change.fields[0])
+    }
+
+    #[test]
+    fn key_override_local_only_change_is_pushed() {
+        let plan = key_plan(None, Some("8A"), None, true);
+        let push = only_key_update(&plan.track_changes).unwrap();
+        assert_eq!(push.value, value("8A"));
+        assert_eq!(push.previous, Value::Null);
+        assert!(plan.pulls.is_empty() && plan.conflicts.is_empty());
+
+        // 手元で別の値へ変えた。
+        let plan = key_plan(Some("8A"), Some("9B"), Some("8A"), true);
+        assert_eq!(
+            only_key_update(&plan.track_changes).unwrap().value,
+            value("9B")
+        );
+    }
+
+    #[test]
+    fn key_override_master_only_change_is_pulled() {
+        let plan = key_plan(None, None, Some("8A"), true);
+        let pull = only_key_update(&plan.pulls).unwrap();
+        assert_eq!(pull.value, value("8A"));
+        assert_eq!(pull.previous, Value::Null);
+        assert!(plan.track_changes.is_empty() && plan.conflicts.is_empty());
+    }
+
+    #[test]
+    fn key_override_same_change_on_both_sides_is_quiet() {
+        let plan = key_plan(None, Some("8A"), Some("8A"), true);
+        assert!(plan.track_changes.is_empty());
+        assert!(plan.pulls.is_empty());
+        assert!(plan.conflicts.is_empty());
+        // 両側で解除した。
+        let plan = key_plan(Some("8A"), None, None, true);
+        assert!(plan.track_changes.is_empty() && plan.pulls.is_empty());
+        assert!(plan.conflicts.is_empty());
+    }
+
+    #[test]
+    fn key_override_conflict_goes_to_resolution() {
+        let plan = key_plan(Some("8A"), Some("9A"), Some("10A"), true);
+        assert!(plan.track_changes.is_empty() && plan.pulls.is_empty());
+        assert_eq!(plan.conflicts.len(), 1);
+        let conflict = &plan.conflicts[0];
+        assert_eq!(conflict.field, KEY_OVERRIDE_FIELD);
+        assert_eq!(conflict.local, value("9A"));
+        assert_eq!(conflict.master, value("10A"));
+        // Key 上書きは date_modified を進めないので新旧は判定しない (rating と同じ)。
+        assert!(conflict.local_newer);
+        assert!(!conflict.newer_known);
+
+        // 片側は解除・片側は別の値も衝突。解決すれば null (解除) も送れる / 取り込める。
+        let mut plan = key_plan(Some("8A"), None, Some("10A"), true);
+        assert_eq!(plan.conflicts.len(), 1);
+        resolve_conflicts(
+            &mut plan,
+            &[ConflictResolution {
+                persistent_id: KEY_PID.to_string(),
+                field: KEY_OVERRIDE_FIELD.to_string(),
+                choose: ResolutionChoice::Local,
+            }],
+        )
+        .unwrap();
+        let push = only_key_update(&plan.track_changes).unwrap();
+        assert_eq!(push.value, Value::Null);
+        assert_eq!(push.previous, value("10A"));
+    }
+
+    /// 解除 (null へ戻す) も「変更」として伝わる。欠落と違い null は値として比べる。
+    #[test]
+    fn key_override_clear_propagates_both_ways() {
+        let plan = key_plan(Some("8A"), None, Some("8A"), true);
+        let push = only_key_update(&plan.track_changes).unwrap();
+        assert_eq!(push.value, Value::Null);
+        assert_eq!(push.previous, value("8A"));
+
+        let plan = key_plan(Some("8A"), Some("8A"), None, true);
+        let pull = only_key_update(&plan.pulls).unwrap();
+        assert_eq!(pull.value, Value::Null);
+        assert_eq!(pull.previous, value("8A"));
+    }
+
+    /// 旧版の母艦 (keyCamelotUser を送らない) では、欠落を「解除」と読まず項目ごと比べない。
+    #[test]
+    fn key_override_is_left_alone_for_masters_without_the_field() {
+        for (base, local) in [
+            (None, Some("8A")),
+            (Some("8A"), Some("8A")),
+            (Some("8A"), None),
+        ] {
+            let plan = key_plan(base, local, None, false);
+            assert!(plan.track_changes.is_empty(), "{base:?} {local:?}");
+            assert!(plan.pulls.is_empty(), "{base:?} {local:?}");
+            assert!(plan.conflicts.is_empty(), "{base:?} {local:?}");
+        }
+        // 他の項目は従来どおり。
+        let mut local = keyed(Some("8A"));
+        local.rating = Some(100);
+        let plan = compute_plan(
+            &LocalInput {
+                tracks: vec![SyncedTrackSnapshot {
+                    persistent_id: KEY_PID.to_string(),
+                    base_meta: serde_json::to_string(&keyed(None)).unwrap(),
+                    local,
+                }],
+                playlists: Vec::new(),
+                selections: Vec::new(),
+            },
+            &RemoteInput {
+                tracks: HashMap::from([(KEY_PID.to_string(), keyed(None))]),
+                playlists: HashMap::new(),
+                carries_key_override: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.track_changes.len(), 1);
+        assert_eq!(
+            plan.track_changes[0]
+                .fields
+                .iter()
+                .map(|field| field.field.as_str())
+                .collect::<Vec<_>>(),
+            vec!["rating"]
+        );
+    }
+
+    /// 移行で keyCamelotUser を外した base_meta (欠落) は「上書きなし」として比べる。
+    #[test]
+    fn key_override_missing_from_base_meta_means_no_override() {
+        let mut base = serde_json::to_value(keyed(None)).unwrap();
+        base.as_object_mut().unwrap().remove(KEY_OVERRIDE_FIELD);
+        let base_meta = base.to_string();
+        let plan_with = |local: Option<&str>, master: Option<&str>| {
+            compute_plan(
+                &LocalInput {
+                    tracks: vec![SyncedTrackSnapshot {
+                        persistent_id: KEY_PID.to_string(),
+                        base_meta: base_meta.clone(),
+                        local: keyed(local),
+                    }],
+                    playlists: Vec::new(),
+                    selections: Vec::new(),
+                },
+                &RemoteInput {
+                    tracks: HashMap::from([(KEY_PID.to_string(), keyed(master))]),
+                    playlists: HashMap::new(),
+                    carries_key_override: true,
+                },
+            )
+            .unwrap()
+        };
+        // 母艦だけの上書きは取り込む (以前は手元へ届いていなかった値)。
+        let plan = plan_with(None, Some("8A"));
+        assert_eq!(only_key_update(&plan.pulls).unwrap().value, value("8A"));
+        assert!(plan.track_changes.is_empty());
+        // 両側で違う値なら衝突。
+        assert_eq!(plan_with(Some("9A"), Some("8A")).conflicts.len(), 1);
+        // 未設定どうしは差分なし。
+        let plan = plan_with(None, None);
+        assert!(plan.track_changes.is_empty() && plan.pulls.is_empty());
+        assert!(!has_local_changes(&base_meta, &keyed(None)).unwrap());
+        assert!(has_local_changes(&base_meta, &keyed(Some("8A"))).unwrap());
+    }
+
+    #[test]
+    fn key_override_blank_string_equals_no_override() {
+        assert!(field_values_equal(
+            KEY_OVERRIDE_FIELD,
+            &value(""),
+            &Value::Null
+        ));
+        assert!(!field_values_equal(
+            KEY_OVERRIDE_FIELD,
+            &value("8A"),
+            &Value::Null
+        ));
+    }
+
+    /// ワイヤ形式: 新しい Track JSON は keyCamelotUser を常に持ち (null 含む)、旧版の JSON
+    /// (キー無し) も読める。母艦がキーを送るかは decode_tracks が覚える。
+    #[test]
+    fn key_override_wire_format_and_old_peer_detection() {
+        let json = serde_json::to_value(keyed(None)).unwrap();
+        assert_eq!(json.get(KEY_OVERRIDE_FIELD), Some(&Value::Null));
+        let json = serde_json::to_value(keyed(Some("8A"))).unwrap();
+        assert_eq!(json[KEY_OVERRIDE_FIELD], value("8A"));
+        let mut old = json.clone();
+        old.as_object_mut().unwrap().remove(KEY_OVERRIDE_FIELD);
+        // 旧ピアが知らないキー (例: 将来の項目) があっても読める。
+        old.as_object_mut()
+            .unwrap()
+            .insert("someFutureField".to_string(), value(1));
+
+        let client = MasterClient::unauthenticated("http://127.0.0.1:1").unwrap();
+        assert!(!client.carries_key_override(), "未観測は運ばない扱い");
+        let tracks = client.decode_tracks(vec![json.clone()]).unwrap();
+        assert_eq!(tracks[0].key_camelot_user.as_deref(), Some("8A"));
+        assert!(client.carries_key_override());
+        let null_key = serde_json::to_value(keyed(None)).unwrap();
+        client.decode_tracks(vec![null_key]).unwrap();
+        assert!(
+            client.carries_key_override(),
+            "null は「上書きなし」で、欠落ではない"
+        );
+
+        let old_client = MasterClient::unauthenticated("http://127.0.0.1:1").unwrap();
+        let tracks = old_client.decode_tracks(vec![old.clone()]).unwrap();
+        assert_eq!(tracks[0].key_camelot_user, None);
+        assert!(!old_client.carries_key_override());
+        // 一度欠落を見たら、後でキー付きを見ても戻さない。clone (同じ母艦) とも共有する。
+        let shared = old_client.clone();
+        shared.decode_tracks(vec![json]).unwrap();
+        assert!(!old_client.carries_key_override());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn router_writeback_carries_key_override_both_ways() {
+        let master_dir = tempfile::tempdir().unwrap();
+        let media_dir = master_dir.path().join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let master = Database::open(master_dir.path()).unwrap();
+        for (track_id, pid, key) in [
+            (1, "AAAABBBBCCCC0001", Some("8A")),
+            (2, "AAAABBBBCCCC0002", None),
+        ] {
+            let path = media_dir.join(format!("{track_id}.mp3"));
+            std::fs::write(&path, format!("ID3-key-{track_id}")).unwrap();
+            master
+                .conn
+                .execute(
+                    "INSERT INTO tracks
+                        (track_id, persistent_id, name, rating, date_modified, key_camelot_user,
+                         location_raw, location_path, track_type, file_exists)
+                     VALUES (?1, ?2, ?2, 60, '2026-07-20T00:00:00Z', ?3, ?4, ?5, 'File', 1)",
+                    params![
+                        track_id,
+                        pid,
+                        key,
+                        url::Url::from_file_path(&path).unwrap().to_string(),
+                        path.to_string_lossy(),
+                    ],
+                )
+                .unwrap();
+        }
+        master
+            .conn
+            .execute_batch(
+                "INSERT INTO playlists
+                    (playlist_id, persistent_id, name, is_folder, is_smart, is_user_created)
+                 VALUES (10, '111122223333BBBB', 'Keys', 0, 0, 1);
+                 INSERT INTO playlist_tracks (playlist_id, track_id, sort_index)
+                 VALUES (10, 1, 0), (10, 2, 1);",
+            )
+            .unwrap();
+        master.set_state("server_id", "KEYMASTER0000001").unwrap();
+        drop(master);
+
+        let app = api::router(ApiState {
+            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            library_coalescer: Default::default(),
+            analyzer: None,
+            now_playing: None,
+            desktop: None,
+            tokens: ValidTokens::default(),
+            pairings: PairingRegistry::default(),
+            cast_tickets: Default::default(),
+            held_changes: Default::default(),
+            shutdown: Default::default(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let slave_dir = tempfile::tempdir().unwrap();
+        let slave = Database::open(slave_dir.path()).unwrap();
+        let source = slave
+            .upsert_sync_source(
+                "KEYMASTER0000001",
+                Some("Key Master"),
+                &format!("http://{address}"),
+                "sync-token",
+            )
+            .unwrap();
+        let provisioned = super::super::provision(
+            slave,
+            source.clone(),
+            vec!["111122223333BBBB".to_string()],
+            slave_dir.path().join("library"),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(
+            provisioned.failures.is_empty(),
+            "{:?}",
+            provisioned.failures
+        );
+
+        let pids = [
+            "AAAABBBBCCCC0001".to_string(),
+            "AAAABBBBCCCC0002".to_string(),
+        ];
+        let slave_keys = || {
+            Database::open(slave_dir.path())
+                .unwrap()
+                .get_tracks_by_persistent_ids(&pids)
+                .unwrap()
+                .into_iter()
+                .map(|track| track.key_camelot_user)
+                .collect::<Vec<_>>()
+        };
+        let client = MasterClient::from_source(&source).unwrap();
+        let master_keys = || {
+            let client = client.clone();
+            let pids = pids.to_vec();
+            async move {
+                client
+                    .writeback_tracks(&pids)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|track| track.key_camelot_user)
+                    .collect::<Vec<_>>()
+            }
+        };
+        // 取り寄せで母艦の上書きも手元へ入る (解析値としてではなく上書きとして)。
+        assert_eq!(slave_keys(), vec![Some("8A".to_string()), None]);
+        let slave = Database::open(slave_dir.path()).unwrap();
+        let local = slave.get_tracks_by_persistent_ids(&pids).unwrap();
+        assert!(slave.get_analysis(local[0].track_id).unwrap().is_none());
+
+        // 手元で 1 曲目を解除・2 曲目を上書き → 母艦へ送る (解除は null で届く)。
+        for (track_id, key) in [(local[0].track_id, None), (local[1].track_id, Some("3b"))] {
+            slave
+                .update_track(
+                    track_id,
+                    &crate::db::tracks::CheckedTrackEdit::new(&TrackEdit {
+                        key_camelot_user: Some(key.map(str::to_string)),
+                        ..TrackEdit::default()
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        drop(slave);
+        let planned = plan(
+            Database::open(slave_dir.path()).unwrap(),
+            source.clone(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(planned.conflicts.is_empty() && planned.pulls.is_empty());
+        assert_eq!(planned.track_changes.len(), 2);
+        let mut journal = Journal::new(crate::library::activity::Source::Sync, None);
+        let summary = apply_recorded(
+            Database::open(slave_dir.path()).unwrap(),
+            source.clone(),
+            planned.plan_id,
+            Vec::new(),
+            &mut journal,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.pushed, 2);
+        assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+        assert_eq!(master_keys().await, vec![None, Some("3B".to_string())]);
+        let recorded = journal
+            .commit(&Database::open(slave_dir.path()).unwrap())
+            .unwrap();
+        let row = Database::open(slave_dir.path())
+            .unwrap()
+            .get_activity(recorded.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.source, "sync");
+        assert!(row.payload.contains("keyCamelotUser"), "{}", row.payload);
+        // 送った後は差分なし (base_meta が母艦の応答で進む)。
+        let again = plan(
+            Database::open(slave_dir.path()).unwrap(),
+            source.clone(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(again.track_changes.is_empty() && again.pulls.is_empty());
+        assert!(again.conflicts.is_empty());
+
+        // 母艦で 1 曲目を上書き・2 曲目を解除 → 手元へ取り込む。
+        let master = Database::open(master_dir.path()).unwrap();
+        for (track_id, key) in [(1, Some("10B")), (2, None)] {
+            master
+                .update_track(
+                    track_id,
+                    &crate::db::tracks::CheckedTrackEdit::new(&TrackEdit {
+                        key_camelot_user: Some(key.map(str::to_string)),
+                        ..TrackEdit::default()
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        drop(master);
+        let planned = plan(
+            Database::open(slave_dir.path()).unwrap(),
+            source.clone(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(planned.track_changes.is_empty() && planned.conflicts.is_empty());
+        assert_eq!(planned.pulls.len(), 2);
+        let mut journal = Journal::new(crate::library::activity::Source::Sync, None);
+        let summary = apply_recorded(
+            Database::open(slave_dir.path()).unwrap(),
+            source.clone(),
+            planned.plan_id,
+            Vec::new(),
+            &mut journal,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.pulled, 2);
+        assert_eq!(slave_keys(), vec![Some("10B".to_string()), None]);
+        // 取り込んだ上書きは操作履歴 (出所 sync) に残り、通常の編集と同じく戻せる。
+        let recorded = journal
+            .commit(&Database::open(slave_dir.path()).unwrap())
+            .unwrap();
+        assert!(recorded.undoable);
+        use crate::library::activity::{undo, Source, UndoOutcome};
+        assert!(matches!(
+            undo(
+                &Database::open(slave_dir.path()).unwrap(),
+                recorded.id,
+                false,
+                Source::Desktop
+            )
+            .unwrap(),
+            UndoOutcome::Undone { reverted: 2, .. }
+        ));
+        assert_eq!(slave_keys(), vec![None, Some("3B".to_string())]);
+
+        // 両側で別の値 → 衝突。母艦を選べば手元へ取り込む。
+        let master = Database::open(master_dir.path()).unwrap();
+        master
+            .update_track(
+                2,
+                &crate::db::tracks::CheckedTrackEdit::new(&TrackEdit {
+                    key_camelot_user: Some(Some("4A".to_string())),
+                    ..TrackEdit::default()
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        drop(master);
+        let planned = plan(
+            Database::open(slave_dir.path()).unwrap(),
+            source.clone(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let conflict = planned
+            .conflicts
+            .iter()
+            .find(|conflict| conflict.persistent_id == "AAAABBBBCCCC0002")
+            .unwrap();
+        assert_eq!(conflict.field, KEY_OVERRIDE_FIELD);
+        assert_eq!(conflict.local, value("3B"));
+        assert_eq!(conflict.master, value("4A"));
+
         server.abort();
     }
 }
