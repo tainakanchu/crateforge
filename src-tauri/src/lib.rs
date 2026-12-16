@@ -394,11 +394,10 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 app.manage(svc);
             }
 
-            // トレイ常駐: ペアリング要求を標準出力・ログ (と、ウィンドウが無ければ OS 通知) に出す。
+            // ペアリング要求を標準出力・ログ (と、ウィンドウが無ければ OS 通知) に出す。通常起動でも
+            // 閉じてトレイに残っているあいだに要求が届くので、起動のしかたに関係なく始める。
             // 購読はサーバー起動より前に始める (起動直後の要求を取りこぼさないため)。
-            if tray {
-                desktop_mode::spawn_pairing_notifier(app.handle(), &ctx);
-            }
+            desktop_mode::spawn_pairing_notifier(app.handle(), &ctx);
 
             // 前回 enabled だった場合のみ内蔵 API サーバーを自動起動する (トレイ常駐では常に起動)。
             // bind 失敗 (ポート使用中など) は非致命: 警告だけ出して起動はブロックしない。

@@ -748,10 +748,15 @@ pub fn acquire_data_dir_lock(app_data_dir: &Path) -> std::io::Result<Option<std:
     }
 }
 
-/// トレイ常駐のペアリング要求の知らせ方: 標準出力とログには常に (ヘッドレスと同じ行) 出し、
+/// ペアリング要求の知らせ方 (デスクトップビルドの全起動): 標準出力とログには常に (ヘッドレスと同じ行) 出し、
 /// メインウィンドウが無いときは OS 通知も出す (ウィンドウがあればフロントの承認ダイアログが出る)。
 /// 通知を出せなければ、標準出力とログだけになる。
+/// 1 プロセスで 1 回だけ始める (通常起動のあとでサーバー役に切り替えても二重に知らせない)。
 pub fn spawn_pairing_notifier(app: &AppHandle, ctx: &crate::app_ctx::AppCtx) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let app = app.clone();
     crate::server_mode::spawn_pairing_logger(ctx.events.subscribe(), move |data| {
         if app.get_webview_window(MAIN_WINDOW).is_none() {
