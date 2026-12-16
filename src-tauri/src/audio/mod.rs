@@ -53,11 +53,11 @@ pub struct AudioPlayer {
     /// rodio 0.22 では `OutputStream` + `OutputStreamHandle` の 2 つではなく、
     /// `MixerDeviceSink` 1 つから `mixer()` を取り出して `Player` を都度生成する。
     _device: Option<MixerDeviceSink>,
-    /// ユーザーが選んだ出力デバイス名 (#170)。None = システム既定。
+    /// ユーザーが選んだ出力デバイス (#170、#203 で ID も持つ)。None = システム既定。
     /// 抜去で既定へフォールバックしてもこの値は保持する (戻ってきたら再選択できるよう)。
-    output_device: Option<String>,
-    /// いま実際に開いている出力デバイスの名前 (分からなければ None)。
-    active_device: Option<String>,
+    output_device: Option<output::DeviceKey>,
+    /// いま実際に開いている出力デバイス (分からなければ None)。
+    active_device: Option<output::DeviceKey>,
     /// 現在のストリームの「デバイス喪失」フラグ (cpal エラーコールバックが立てる)。
     device_lost: Arc<AtomicBool>,
     sink: Option<Player>,
@@ -122,7 +122,7 @@ impl AudioPlayer {
     pub fn new() -> Self {
         // デバイスが無ければ None で継続 (再生不可だがアプリは動く)。
         let (device, active_device, device_lost) = match output::open_default() {
-            Ok(o) => (Some(o.sink), o.name, o.lost),
+            Ok(o) => (Some(o.sink), o.key, o.lost),
             Err(_) => (None, None, Arc::new(AtomicBool::new(false))),
         };
         AudioPlayer {
@@ -507,20 +507,36 @@ impl AudioPlayer {
 
     // ===== Output device (#170) =====
 
-    /// ユーザーが選んだ出力デバイス名 (None = システム既定)。
-    pub fn output_device(&self) -> Option<&str> {
-        self.output_device.as_deref()
+    /// ユーザーが選んだ出力デバイス (None = システム既定)。
+    pub fn output_device(&self) -> Option<&output::DeviceKey> {
+        self.output_device.as_ref()
     }
 
-    /// いま実際に開いている出力デバイス名。
-    pub fn active_device(&self) -> Option<&str> {
-        self.active_device.as_deref()
+    /// いま実際に開いている出力デバイス。
+    pub fn active_device(&self) -> Option<&output::DeviceKey> {
+        self.active_device.as_ref()
+    }
+
+    /// 出力ストリームを持っているか (起動時にデバイスが 1 台も無ければ false)。
+    pub fn has_output(&self) -> bool {
+        self._device.is_some()
     }
 
     /// 出力デバイスの希望だけを記録する (起動時に保存済みデバイスが見つからず
     /// 既定で開いたまま、希望は保持しておく場合)。
-    pub fn set_output_preference(&mut self, requested: Option<String>) {
+    pub fn set_output_preference(&mut self, requested: Option<output::DeviceKey>) {
         self.output_device = requested;
+    }
+
+    /// 出力が死んだ (デバイス喪失) ときに位置クロックを止める (#203)。
+    /// 実際に鳴らせた位置 (rodio の `get_pos`) に合わせ、開き直すまで進めない。
+    /// 再生/一時停止の状態はそのまま (開き直したら `replace_output` が続きから鳴らす)。
+    pub fn hold_clock(&mut self) {
+        if let Some(ref sink) = self.sink {
+            if self.play_started_at.take().is_some() {
+                self.accumulated_position_ms = sink.get_pos().as_millis() as u64;
+            }
+        }
     }
 
     /// 現在のストリームでデバイス喪失が起きたか (読むとクリアされる)。
@@ -535,7 +551,15 @@ impl AudioPlayer {
     ///
     /// 曲の開き直しに失敗した場合 (ファイルが消えた等) でもデバイス切替自体は有効で、
     /// 曲は停止扱いになる。
-    pub fn replace_output(&mut self, opened: output::OpenedSink, requested: Option<String>) {
+    ///
+    /// 位置は壁時計ではなく旧ストリームで **実際に鳴らせた位置** (rodio の `get_pos`) から
+    /// 再開する。死んだストリームはデコーダを読み進めないので、差し替えを待つ間に
+    /// 壁時計だけ進んで先から再開してしまうことがない (#203)。
+    pub fn replace_output(
+        &mut self,
+        opened: output::OpenedSink,
+        requested: Option<output::DeviceKey>,
+    ) {
         // 再生中 / 一時停止中で、まだ鳴り終わっていない曲だけを引き継ぐ。
         // 鳴り終わった (empty) 曲は advance_worker の自動送りに任せる。
         let carry = match (&self.sink, self.current_track_id, self.current_path.clone()) {
@@ -545,7 +569,7 @@ impl AudioPlayer {
                 self.duration_ms,
                 self.current_gain_db,
                 self.current_preview,
-                self.get_state().position_ms,
+                sink.get_pos().as_millis() as u64,
                 !sink.is_paused(),
             )),
             _ => None,
@@ -557,7 +581,7 @@ impl AudioPlayer {
         }
         // 旧ストリームはここで drop される。
         self._device = Some(opened.sink);
-        self.active_device = opened.name;
+        self.active_device = opened.key;
         self.device_lost = opened.lost;
         self.output_device = requested;
 

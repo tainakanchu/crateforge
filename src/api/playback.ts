@@ -153,9 +153,15 @@ export async function onPreviewEnded(cb: () => void): Promise<UnlistenFn> {
 
 // ===== 出力デバイス (#170) =====
 
-export interface OutputDeviceInfo {
-  /// 表示名。選択・永続化のキーでもある (cpal の ID は環境によって安定しないため)。
+/// 出力デバイスの選択 / 一覧上の 1 台 (#203)。
+export interface OutputDeviceRef {
+  /// cpal の DeviceId の文字列。取れない環境や旧い保存値 (名前だけ) では null。
+  id: string | null;
+  /// 表示名。ID が無いときは名前で探す。
   name: string;
+}
+
+export interface OutputDeviceInfo extends OutputDeviceRef {
   /// OS の既定出力デバイスか。
   isDefault: boolean;
 }
@@ -163,9 +169,9 @@ export interface OutputDeviceInfo {
 export interface OutputDevicesState {
   devices: OutputDeviceInfo[];
   /// ユーザーの選択。null = システム既定 (OS の既定出力に追従)。
-  selected: string | null;
+  selected: OutputDeviceRef | null;
   /// 実際に鳴っているデバイス (不明なら null)。
-  active: string | null;
+  active: OutputDeviceRef | null;
 }
 
 export interface OutputDeviceNotice {
@@ -180,9 +186,9 @@ export async function listOutputDevices(): Promise<OutputDevicesState> {
 }
 
 /// 出力デバイスを切り替える (null = システム既定)。再生中の曲・位置・一時停止状態は維持される。
-/// 戻り値は実際に開いたデバイス名。
-export async function setOutputDevice(name: string | null): Promise<string | null> {
-  return invoke("set_output_device", { name });
+/// ID があれば ID で、無ければ名前で探す。戻り値は実際に開いたデバイス名。
+export async function setOutputDevice(device: OutputDeviceRef | null): Promise<string | null> {
+  return invoke("set_output_device", { device });
 }
 
 /// バックエンドに積まれた未読の出力デバイス通知を取り出す。

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDir, save } from "@tauri-apps/plugin-dialog";
 import { open as openShell } from "@tauri-apps/plugin-shell";
 import { getVersion } from "@tauri-apps/api/app";
@@ -25,6 +25,7 @@ import { KEY_NOTATIONS, KEY_NOTATION_LABELS, isKeyNotation } from "../lib/keyNot
 import { playRipChime } from "../lib/ripChime";
 import { formatSnapshotResult } from "../lib/librarySnapshot";
 import { CLOSE_TO_TRAY_INFO, closeToTrayView } from "../lib/closeToTray";
+import { outputDeviceOptions } from "../lib/outputDevices";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 
 const REPO_URL = "https://github.com/tainakanchu/crateforge";
@@ -642,12 +643,17 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
     refreshOutputDevices(true);
   }, [refreshOutputDevices]);
 
+  // 出力デバイスの選択肢 (同名デバイスも ID で区別する、#203)。
+  const outputOptions = useMemo(() => outputDeviceOptions(outputState), [outputState]);
+
   // 出力デバイスの切替。"" = システム既定。失敗したら現在の状態を取り直す。
   const handleChangeOutputDevice = useCallback(
     async (v: string) => {
+      const opt = outputOptions.options.find((o) => o.value === v);
+      if (!opt) return;
       setOutputBusy(true);
       try {
-        await playbackApi.setOutputDevice(v === "" ? null : v);
+        await playbackApi.setOutputDevice(opt.device);
       } catch (err) {
         pushToast("error", `出力デバイスを切り替えられませんでした: ${err}`);
       } finally {
@@ -655,7 +661,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
         setOutputBusy(false);
       }
     },
-    [pushToast, refreshOutputDevices],
+    [outputOptions, pushToast, refreshOutputDevices],
   );
 
   // CJK 字体ゆれ吸収レベルの変更。失敗時はアラートを表示して現在値に戻す。
@@ -1078,29 +1084,16 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                 >
                   <div className="settings-pathrow">
                     <select
-                      value={outputState?.selected ?? ""}
+                      value={outputOptions.value}
                       disabled={outputBusy || !outputState}
                       onChange={(e) => handleChangeOutputDevice(e.target.value)}
-                      title={outputState?.active ? `現在の出力: ${outputState.active}` : undefined}
+                      title={outputState?.active ? `現在の出力: ${outputState.active.name}` : undefined}
                     >
-                      <option value="">
-                        システム既定
-                        {(() => {
-                          const def = outputState?.devices.find((d) => d.isDefault);
-                          return def ? `（${def.name}）` : "";
-                        })()}
-                      </option>
-                      {outputState?.devices.map((d) => (
-                        <option key={d.name} value={d.name}>
-                          {d.name}
+                      {outputOptions.options.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
                         </option>
                       ))}
-                      {outputState?.selected &&
-                        !outputState.devices.some((d) => d.name === outputState.selected) && (
-                          <option value={outputState.selected}>
-                            {outputState.selected}（未接続）
-                          </option>
-                        )}
                     </select>
                     <button
                       className="toolbar-btn"
