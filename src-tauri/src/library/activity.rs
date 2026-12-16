@@ -105,11 +105,19 @@ pub struct TrackRef {
 
 impl TrackRef {
     pub(crate) fn of(track: &Track) -> Self {
-        Self::from_parts(track.track_id, track.persistent_id.as_deref(), track.name.as_deref())
+        Self::from_parts(
+            track.track_id,
+            track.persistent_id.as_deref(),
+            track.name.as_deref(),
+        )
     }
 
     fn of_row(row: &ActivityTrackRow) -> Self {
-        Self::from_parts(row.track_id, row.persistent_id.as_deref(), row.name.as_deref())
+        Self::from_parts(
+            row.track_id,
+            row.persistent_id.as_deref(),
+            row.name.as_deref(),
+        )
     }
 
     fn from_parts(id: i64, pid: Option<&str>, name: Option<&str>) -> Self {
@@ -436,7 +444,9 @@ impl Change {
                 before: Value::Null,
                 after: Value::Null,
             },
-            Change::TrackLocation { track, from, to, .. } => ChangeView {
+            Change::TrackLocation {
+                track, from, to, ..
+            } => ChangeView {
                 target: track.name.clone(),
                 field: "location".into(),
                 before: from.clone().map(Value::from).unwrap_or(Value::Null),
@@ -652,7 +662,11 @@ fn stars(v: &Value) -> String {
 }
 
 /// 一覧 (新しい順)。
-pub fn list(db: &Database, limit: i64, before_id: Option<i64>) -> rusqlite::Result<Vec<ActivitySummary>> {
+pub fn list(
+    db: &Database,
+    limit: i64,
+    before_id: Option<i64>,
+) -> rusqlite::Result<Vec<ActivitySummary>> {
     let limit = limit.clamp(1, 200);
     Ok(db
         .list_activity(limit, before_id)?
@@ -771,9 +785,12 @@ impl Journal {
             self.set_kind("track_edit", None);
             self.push_track_diff(before, &out.track);
             // 整理でファイルが動いた: 移動前後のパスと移動後のファイルの指紋を残す。
-            if let Some(to) = out.track.location_path.as_deref().filter(|to| {
-                Some(*to) != before.location_path.as_deref()
-            }) {
+            if let Some(to) = out
+                .track
+                .location_path
+                .as_deref()
+                .filter(|to| Some(*to) != before.location_path.as_deref())
+            {
                 let (size, mtime) = match file_fingerprint(std::path::Path::new(to)) {
                     Some((size, mtime)) => (Some(size), Some(mtime)),
                     None => (None, None),
@@ -803,7 +820,12 @@ impl Journal {
     }
 
     /// rating を付ける (単曲・複数とも。DB のみ)。
-    pub fn set_rating(&mut self, db: &Database, track_ids: &[i64], rating: i64) -> rusqlite::Result<()> {
+    pub fn set_rating(
+        &mut self,
+        db: &Database,
+        track_ids: &[i64],
+        rating: i64,
+    ) -> rusqlite::Result<()> {
         let rating = crate::rating::clamp_rating(rating);
         let ids = unique_ids(track_ids);
         if ids.len() > MAX_UNDO_ITEMS {
@@ -917,7 +939,8 @@ impl Journal {
         let had = if val.is_empty() {
             HashSet::new()
         } else {
-            db.track_ids_with_tag(track_ids, &ns, &val).unwrap_or_default()
+            db.track_ids_with_tag(track_ids, &ns, &val)
+                .unwrap_or_default()
         };
         let n = if add {
             db.add_tag_to_tracks(track_ids, tag)?
@@ -932,7 +955,9 @@ impl Journal {
                 format!("タグ「{name}」を削除")
             };
             self.set_kind("tags", Some(hint));
-            let has = db.track_ids_with_tag(track_ids, &ns, &val).unwrap_or_default();
+            let has = db
+                .track_ids_with_tag(track_ids, &ns, &val)
+                .unwrap_or_default();
             let changed: Vec<i64> = {
                 let mut seen = HashSet::new();
                 track_ids
@@ -954,12 +979,22 @@ impl Journal {
     }
 
     /// first-class Tag を付ける。実際に付いた曲だけ記録する。
-    pub fn add_tag(&mut self, db: &Database, track_ids: &[i64], tag: &str) -> rusqlite::Result<i64> {
+    pub fn add_tag(
+        &mut self,
+        db: &Database,
+        track_ids: &[i64],
+        tag: &str,
+    ) -> rusqlite::Result<i64> {
         self.edit_tag(db, track_ids, tag, true)
     }
 
     /// first-class Tag を外す。実際に外れた曲だけ記録する。
-    pub fn remove_tag(&mut self, db: &Database, track_ids: &[i64], tag: &str) -> rusqlite::Result<i64> {
+    pub fn remove_tag(
+        &mut self,
+        db: &Database,
+        track_ids: &[i64],
+        tag: &str,
+    ) -> rusqlite::Result<i64> {
         self.edit_tag(db, track_ids, tag, false)
     }
 
@@ -998,7 +1033,12 @@ impl Journal {
     }
 
     /// プレイリスト名を変える。
-    pub fn rename_playlist(&mut self, db: &Database, playlist_id: i64, name: &str) -> rusqlite::Result<()> {
+    pub fn rename_playlist(
+        &mut self,
+        db: &Database,
+        playlist_id: i64,
+        name: &str,
+    ) -> rusqlite::Result<()> {
         let before = db.get_playlist(playlist_id)?;
         db.rename_playlist(playlist_id, name)?;
         if let Some(p) = before {
@@ -1023,7 +1063,11 @@ impl Journal {
     /// 作成したプレイリスト (作成はアダプタが行う)。作成時のスマート条件も残す。
     pub fn created_playlist(&mut self, db: &Database, playlist: &Playlist) {
         let criteria = db.get_smart_criteria(playlist.playlist_id).ok().flatten();
-        let what = if playlist.is_folder { "フォルダ" } else { "プレイリスト" };
+        let what = if playlist.is_folder {
+            "フォルダ"
+        } else {
+            "プレイリスト"
+        };
         self.set_kind(
             "playlist_create",
             Some(format!("{what}「{}」を作成", playlist.name)),
@@ -1070,9 +1114,15 @@ impl Journal {
         if let Some(s) = snapshot {
             if s.is_folder {
                 let hint = if with_contents && descendants > 0 {
-                    format!("フォルダ「{}」を中身 ({descendants} 件) ごと削除", s.playlist.name)
+                    format!(
+                        "フォルダ「{}」を中身 ({descendants} 件) ごと削除",
+                        s.playlist.name
+                    )
                 } else {
-                    format!("フォルダ「{}」を削除（中身は残しています）", s.playlist.name)
+                    format!(
+                        "フォルダ「{}」を削除（中身は残しています）",
+                        s.playlist.name
+                    )
                 };
                 self.set_kind("playlist_folder_delete", Some(hint));
                 self.not_undoable = Some(REASON_FOLDER);
@@ -1138,7 +1188,12 @@ impl Journal {
 
     /// 曲の参照先を別のファイルへ付け替える ([`crate::importer::relocate_track`]。
     /// 「ファイルの場所を指定…」)。ファイルは動かさない。
-    pub fn relink_track(&mut self, db: &Database, track_id: i64, path: &str) -> Result<Track, String> {
+    pub fn relink_track(
+        &mut self,
+        db: &Database,
+        track_id: i64,
+        path: &str,
+    ) -> Result<Track, String> {
         let before = db.get_track_by_track_id(track_id).ok().flatten();
         let track = crate::importer::relocate_track(db, track_id, path)?;
         if let Some(before) = before {
@@ -1146,11 +1201,17 @@ impl Journal {
             if from.as_deref() != Some(path) {
                 self.set_kind(
                     "track_location",
-                    Some(format!("「{}」のファイルの場所を変更", TrackRef::of(&track).name)),
+                    Some(format!(
+                        "「{}」のファイルの場所を変更",
+                        TrackRef::of(&track).name
+                    )),
                 );
                 if from.is_none() {
                     self.not_undoable = Some(REASON_NO_LOCATION);
-                } else if !from.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()) {
+                } else if !from
+                    .as_deref()
+                    .is_some_and(|p| std::path::Path::new(p).is_file())
+                {
                     // 切れた参照の付け直し (主な使い方): 元のファイルが無いので戻す先が無い。
                     // 戻せる記録として残すと、Undo は必ず衝突し、Ctrl+Z がそこで止まってしまう。
                     self.not_undoable = Some(REASON_OLD_FILE_MISSING);
@@ -1219,15 +1280,22 @@ impl Journal {
 
     /// 母艦へ曲を送った (`sync::push_tracks`)。記録のみ。
     pub fn pushed_tracks(&mut self, db: &Database, persistent_ids: &[String]) {
-        let tracks = db.get_tracks_by_persistent_ids(persistent_ids).unwrap_or_default();
+        let tracks = db
+            .get_tracks_by_persistent_ids(persistent_ids)
+            .unwrap_or_default();
         self.record_events(tracks.iter(), "pushed");
-        self.set_kind("sync_push", Some(format!("母艦へ送信: {} 曲", tracks.len())));
+        self.set_kind(
+            "sync_push",
+            Some(format!("母艦へ送信: {} 曲", tracks.len())),
+        );
         self.not_undoable = Some(REASON_SENT);
     }
 
     /// 母艦へ解析結果を送った (`sync::push_analyses`)。記録のみ。
     pub fn pushed_analyses(&mut self, db: &Database, persistent_ids: &[String]) {
-        let tracks = db.get_tracks_by_persistent_ids(persistent_ids).unwrap_or_default();
+        let tracks = db
+            .get_tracks_by_persistent_ids(persistent_ids)
+            .unwrap_or_default();
         self.record_events(tracks.iter(), "analysisPushed");
         self.set_kind(
             "sync_push_analysis",
@@ -1241,7 +1309,11 @@ impl Journal {
         self.record_events(tracks.iter(), "evicted");
         self.set_kind(
             "sync_evict",
-            Some(format!("{} 曲 / {} を退避", tracks.len(), format_bytes(freed_bytes))),
+            Some(format!(
+                "{} 曲 / {} を退避",
+                tracks.len(),
+                format_bytes(freed_bytes)
+            )),
         );
         self.not_undoable = Some(REASON_FILES_DELETED);
     }
@@ -1260,7 +1332,14 @@ impl Journal {
     }
 
     /// writeback で母艦へ送ったプレイリスト操作。
-    pub fn master_playlist(&mut self, name: &str, pid: &str, op: &str, before: Value, after: Value) {
+    pub fn master_playlist(
+        &mut self,
+        name: &str,
+        pid: &str,
+        op: &str,
+        before: Value,
+        after: Value,
+    ) {
         self.changes.push(Change::MasterPlaylist {
             name: name.to_string(),
             pid: pid.to_string(),
@@ -1293,7 +1372,11 @@ impl Journal {
         }
         self.kind = Some("sync_writeback");
         self.hint = Some(hint);
-        if !self.changes.iter().any(|c| matches!(c, Change::TrackField { .. })) {
+        if !self
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::TrackField { .. }))
+        {
             self.not_undoable = Some(REASON_SENT);
         }
     }
@@ -1464,7 +1547,11 @@ fn static_kind(kind: &str) -> &'static str {
         "sync_push_analysis",
         "sync_evict",
     ];
-    KINDS.iter().copied().find(|k| *k == kind).unwrap_or("track_edit")
+    KINDS
+        .iter()
+        .copied()
+        .find(|k| *k == kind)
+        .unwrap_or("track_edit")
 }
 
 /// 書き込む直前の 1 件。
@@ -1542,12 +1629,25 @@ fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
     for c in new {
         let slot = into.iter_mut().find(|e| match (&**e, &c) {
             (
-                Change::TrackField { track: a, field: fa, .. },
-                Change::TrackField { track: b, field: fb, .. },
+                Change::TrackField {
+                    track: a,
+                    field: fa,
+                    ..
+                },
+                Change::TrackField {
+                    track: b,
+                    field: fb,
+                    ..
+                },
             ) => a.id == b.id && fa == fb,
-            (Change::TrackTag { track: a, tag: ta, .. }, Change::TrackTag { track: b, tag: tb, .. }) => {
-                a.id == b.id && ta == tb
-            }
+            (
+                Change::TrackTag {
+                    track: a, tag: ta, ..
+                },
+                Change::TrackTag {
+                    track: b, tag: tb, ..
+                },
+            ) => a.id == b.id && ta == tb,
             (
                 Change::PlaylistTracks { playlist: a, .. },
                 Change::PlaylistTracks { playlist: b, .. },
@@ -1558,15 +1658,28 @@ fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
             _ => false,
         });
         match (slot, c) {
-            (Some(Change::TrackField { track, after, .. }), Change::TrackField { track: t, after: a, .. }) => {
+            (
+                Some(Change::TrackField { track, after, .. }),
+                Change::TrackField {
+                    track: t, after: a, ..
+                },
+            ) => {
                 *track = t;
                 *after = a;
             }
-            (Some(Change::TrackTag { track, after, .. }), Change::TrackTag { track: t, after: a, .. }) => {
+            (
+                Some(Change::TrackTag { track, after, .. }),
+                Change::TrackTag {
+                    track: t, after: a, ..
+                },
+            ) => {
                 *track = t;
                 *after = a;
             }
-            (Some(Change::PlaylistTracks { after, .. }), Change::PlaylistTracks { after: a, .. }) => {
+            (
+                Some(Change::PlaylistTracks { after, .. }),
+                Change::PlaylistTracks { after: a, .. },
+            ) => {
                 *after = a;
             }
             (
@@ -1621,7 +1734,9 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn summarize(kind: &str, hint: Option<&str>, changes: &[Change], item_count: i64) -> String {
-    let first_track = changes.iter().find_map(|c| c.track_ref().map(|t| t.name.as_str()));
+    let first_track = changes
+        .iter()
+        .find_map(|c| c.track_ref().map(|t| t.name.as_str()));
     let subject = match (item_count, first_track) {
         (1, Some(name)) => format!("「{name}」"),
         _ => format!("{item_count} 曲"),
@@ -1647,8 +1762,10 @@ fn summarize(kind: &str, hint: Option<&str>, changes: &[Change], item_count: i64
                 format!("{subject}の評価を変更")
             }
         }
-        "track_location" | "track_delete" | "sync_writeback" | "sync_push" | "sync_push_analysis"
-        | "sync_evict" => hint.map(str::to_string).unwrap_or_else(|| format!("{item_count} 件を更新")),
+        "track_location" | "track_delete" | "sync_writeback" | "sync_push"
+        | "sync_push_analysis" | "sync_evict" => hint
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{item_count} 件を更新")),
         "genre_tags" | "tags" | "artwork" => match hint {
             Some(h) => format!("{subject}: {h}"),
             None => format!("{subject}を更新"),
@@ -1661,7 +1778,10 @@ fn summarize(kind: &str, hint: Option<&str>, changes: &[Change], item_count: i64
             }
         }
         _ => match hint {
-            Some(h) if changes.len() <= 1 || changes.iter().all(|c| !c.is_track()) && item_count <= 1 => {
+            Some(h)
+                if changes.len() <= 1
+                    || changes.iter().all(|c| !c.is_track()) && item_count <= 1 =>
+            {
                 h.to_string()
             }
             Some(h) => format!("{h} ほか"),
@@ -1894,7 +2014,13 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
         Change::PlaylistName {
             playlist, after, ..
         } => match resolve_playlist(db, playlist)? {
-            None => conflict(&playlist.name, "playlistName", after.clone().into(), Value::Null, "missing"),
+            None => conflict(
+                &playlist.name,
+                "playlistName",
+                after.clone().into(),
+                Value::Null,
+                "missing",
+            ),
             Some(p) if &p.name != after => conflict(
                 &playlist.name,
                 "playlistName",
@@ -1989,16 +2115,35 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
         Change::PlaylistDeleted { snapshot } => {
             let name = &snapshot.playlist.name;
             let Some(pid) = &snapshot.playlist.pid else {
-                return Ok(conflict(name, "playlistDeleted", Value::Null, Value::Null, "missing"));
+                return Ok(conflict(
+                    name,
+                    "playlistDeleted",
+                    Value::Null,
+                    Value::Null,
+                    "missing",
+                ));
             };
             if let Some(existing) = db.get_playlist_by_persistent_id(pid)? {
-                conflict(name, "playlistDeleted", Value::Null, existing.name.into(), "changed")
-            } else if let Some(parent) = snapshot
-                .parent_pid
-                .as_ref()
-                .filter(|parent| db.get_playlist_by_persistent_id(parent).ok().flatten().is_none())
-            {
-                conflict(name, "parent", parent.clone().into(), Value::Null, "missing")
+                conflict(
+                    name,
+                    "playlistDeleted",
+                    Value::Null,
+                    existing.name.into(),
+                    "changed",
+                )
+            } else if let Some(parent) = snapshot.parent_pid.as_ref().filter(|parent| {
+                db.get_playlist_by_persistent_id(parent)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            }) {
+                conflict(
+                    name,
+                    "parent",
+                    parent.clone().into(),
+                    Value::Null,
+                    "missing",
+                )
             } else if resolve_keys(db, &snapshot.tracks)?.is_err() {
                 conflict(
                     name,
@@ -2020,18 +2165,32 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                     .unwrap_or(Value::Null)
             };
             match resolve_playlist(db, playlist)? {
-                None => conflict(&playlist.name, "smartCriteria", rules(after), Value::Null, "missing"),
+                None => conflict(
+                    &playlist.name,
+                    "smartCriteria",
+                    rules(after),
+                    Value::Null,
+                    "missing",
+                ),
                 Some(p) => {
                     let current = db.get_smart_criteria(p.playlist_id)?;
                     if &current != after {
-                        conflict(&playlist.name, "smartCriteria", rules(after), rules(&current), "changed")
+                        conflict(
+                            &playlist.name,
+                            "smartCriteria",
+                            rules(after),
+                            rules(&current),
+                            "changed",
+                        )
                     } else {
                         None
                     }
                 }
             }
         }
-        Change::Artwork { track, .. } => conflict(&track.name, "artwork", Value::Null, Value::Null, "missing"),
+        Change::Artwork { track, .. } => {
+            conflict(&track.name, "artwork", Value::Null, Value::Null, "missing")
+        }
         Change::TrackLocation {
             track,
             from,
@@ -2056,22 +2215,40 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                     if *moved {
                         let to_path = std::path::Path::new(to);
                         match file_fingerprint(to_path) {
-                            None => conflict(&track.name, "location", expected, Value::Null, "missing"),
+                            None => {
+                                conflict(&track.name, "location", expected, Value::Null, "missing")
+                            }
                             // 記録時から変わっていても、最後に書いたのがアプリ自身 (後の編集のタグの
                             // 書き戻し・同じ記録のジャンル変更・取り消しの書き戻し) なら変更扱いにしない。
                             Some(fp)
                                 if (Some(fp.0), Some(fp.1)) != (*size, *mtime)
                                     && db.app_file_write(t.track_id, to)? != Some(fp) =>
                             {
-                                conflict(&track.name, "location", expected.clone(), expected, "modified")
+                                conflict(
+                                    &track.name,
+                                    "location",
+                                    expected.clone(),
+                                    expected,
+                                    "modified",
+                                )
                             }
                             Some(_) => match from_path {
-                                None => conflict(&track.name, "location", expected, Value::Null, "missing"),
+                                None => conflict(
+                                    &track.name,
+                                    "location",
+                                    expected,
+                                    Value::Null,
+                                    "missing",
+                                ),
                                 // 元の場所が使われている (別のファイルが置かれた)。大文字小文字だけの
                                 // 違いで同じファイルを指す (大文字小文字を区別しないファイルシステム) なら空いている。
-                                Some(p) if p.exists() && !same_file(p, to_path) => {
-                                    conflict(&track.name, "location", from_value.clone(), from_value, "occupied")
-                                }
+                                Some(p) if p.exists() && !same_file(p, to_path) => conflict(
+                                    &track.name,
+                                    "location",
+                                    from_value.clone(),
+                                    from_value,
+                                    "occupied",
+                                ),
                                 Some(_) => None,
                             },
                         }
@@ -2079,19 +2256,42 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                         // 参照先の付け替え: 元のファイルが今もあるときだけ戻す。
                         match from_path {
                             Some(p) if p.is_file() => None,
-                            _ => conflict(&track.name, "location", from_value, Value::Null, "missing"),
+                            _ => conflict(
+                                &track.name,
+                                "location",
+                                from_value,
+                                Value::Null,
+                                "missing",
+                            ),
                         }
                     }
                 }
             }
         }
-        Change::MasterTrackField { track, field, after, .. } => {
-            conflict(&track.name, &format!("master:{field}"), after.clone(), Value::Null, "sent")
+        Change::MasterTrackField {
+            track,
+            field,
+            after,
+            ..
+        } => conflict(
+            &track.name,
+            &format!("master:{field}"),
+            after.clone(),
+            Value::Null,
+            "sent",
+        ),
+        Change::MasterPlaylist {
+            name, op, after, ..
+        } => conflict(
+            name,
+            &format!("master:{op}"),
+            after.clone(),
+            Value::Null,
+            "sent",
+        ),
+        Change::TrackEvent { track, event } => {
+            conflict(&track.name, event, Value::Null, Value::Null, "missing")
         }
-        Change::MasterPlaylist { name, op, after, .. } => {
-            conflict(name, &format!("master:{op}"), after.clone(), Value::Null, "sent")
-        }
-        Change::TrackEvent { track, event } => conflict(&track.name, event, Value::Null, Value::Null, "missing"),
     })
 }
 
@@ -2137,17 +2337,28 @@ fn move_file_back(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
     std::fs::copy(from, to)?;
     if let Err(e) = std::fs::remove_file(from) {
         // コピーは済んでいる。元が消せなくても戻した側を正とする。
-        crate::elog!("activity: failed to remove {} after copy: {e}", from.display());
+        crate::elog!(
+            "activity: failed to remove {} after copy: {e}",
+            from.display()
+        );
     }
     Ok(())
 }
 
 /// `path` と同じフォルダの、使われていない一時的な名前。
 fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
     (0u32..)
-        .map(|i| dir.join(format!(".{name}.crateforge-undo-{}-{i}", std::process::id())))
+        .map(|i| {
+            dir.join(format!(
+                ".{name}.crateforge-undo-{}-{i}",
+                std::process::id()
+            ))
+        })
         .find(|p| !p.exists())
         .unwrap_or_else(|| dir.join(format!(".{name}.crateforge-undo")))
 }
@@ -2157,7 +2368,8 @@ fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
 fn undo_moved_files(moved: &[(String, String)]) {
     for (to, from) in moved.iter().rev() {
         if let Err(e) = move_file_back(std::path::Path::new(from), std::path::Path::new(to)) {
-            let msg = format!("activity undo: failed to restore {from} -> {to} after rollback: {e}");
+            let msg =
+                format!("activity undo: failed to restore {from} -> {to} after rollback: {e}");
             crate::elog!("{msg}");
             crate::logging::write_line("error", &msg);
         }
@@ -2376,7 +2588,11 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
     for w in writes {
         let failed = match *w {
             TagWriteBack::Genre(id) => {
-                let genre = db.get_track_by_track_id(id).ok().flatten().and_then(|t| t.genre);
+                let genre = db
+                    .get_track_by_track_id(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.genre);
                 crate::library::genre::write_genre_tag(db, id, genre.as_deref())
             }
             TagWriteBack::All(id) => match db.get_track_by_track_id(id).ok().flatten() {
@@ -2385,7 +2601,10 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
             },
         };
         if failed {
-            crate::logging::write_line("warn", &format!("activity undo: tag write-back failed ({w:?})"));
+            crate::logging::write_line(
+                "warn",
+                &format!("activity undo: tag write-back failed ({w:?})"),
+            );
         }
     }
 }
@@ -2398,7 +2617,12 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
 /// 1 つの書き込みトランザクション (BEGIN IMMEDIATE) で行う。途中で失敗したら何も変わらない。
 /// ファイルのタグはトランザクションにできないので、**確定した後で** 書き戻す
 /// (失敗しても DB は戻したまま。通常の編集のタグ書き戻しと同じ扱い)。
-pub fn undo(db: &Database, id: i64, partial: bool, source: Source) -> Result<UndoOutcome, UndoError> {
+pub fn undo(
+    db: &Database,
+    id: i64,
+    partial: bool,
+    source: Source,
+) -> Result<UndoOutcome, UndoError> {
     undo_at(db, id, partial, source, Utc::now())
 }
 
@@ -2416,7 +2640,9 @@ pub(crate) fn undo_at(
         "undone" => return Err(UndoError::AlreadyUndone),
         _ => {
             return Err(UndoError::NotUndoable(
-                row.undo_reason.clone().unwrap_or_else(|| "戻せない操作です".into()),
+                row.undo_reason
+                    .clone()
+                    .unwrap_or_else(|| "戻せない操作です".into()),
             ))
         }
     }
@@ -2461,7 +2687,8 @@ pub(crate) fn undo_at(
     for (c, conflict) in checked {
         match conflict {
             Some(conflict) => conflicts.push(conflict),
-            None if matches!(c, Change::TrackLocation { track, .. } if blocked.contains(&track.id)) => {}
+            None if matches!(c, Change::TrackLocation { track, .. } if blocked.contains(&track.id)) =>
+                {}
             None => ok.push(c),
         }
     }

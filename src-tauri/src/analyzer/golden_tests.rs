@@ -77,7 +77,8 @@ fn write_wav(path: &Path, rate: u32, channels: u16, fmt: Fmt, secs: f64, bpm: f6
     let mut w = BufWriter::with_capacity(1 << 20, std::fs::File::create(path).unwrap());
     let tag: u16 = if matches!(fmt, Fmt::F32) { 3 } else { 1 };
     w.write_all(b"RIFF").unwrap();
-    w.write_all(&((36 + data_len) as u32).to_le_bytes()).unwrap();
+    w.write_all(&((36 + data_len) as u32).to_le_bytes())
+        .unwrap();
     w.write_all(b"WAVEfmt ").unwrap();
     w.write_all(&16u32.to_le_bytes()).unwrap();
     w.write_all(&tag.to_le_bytes()).unwrap();
@@ -138,12 +139,26 @@ fn obits(v: Option<f64>) -> Option<u64> {
 
 /// 旧/新の特徴量が完全一致することを確かめる (浮動小数はビット比較)。
 fn assert_same_features(label: &str, old: &Features, new: &Features) {
-    assert_eq!(obits(old.bpm), obits(new.bpm), "{label}: bpm {:?} vs {:?}", old.bpm, new.bpm);
+    assert_eq!(
+        obits(old.bpm),
+        obits(new.bpm),
+        "{label}: bpm {:?} vs {:?}",
+        old.bpm,
+        new.bpm
+    );
     assert_eq!(old.key_camelot, new.key_camelot, "{label}: key_camelot");
     assert_eq!(old.key_name, new.key_name, "{label}: key_name");
     assert_eq!(obits(old.energy), obits(new.energy), "{label}: energy");
-    assert_eq!(obits(old.loudness_lufs), obits(new.loudness_lufs), "{label}: lufs");
-    assert_eq!(obits(old.replaygain_db), obits(new.replaygain_db), "{label}: replaygain");
+    assert_eq!(
+        obits(old.loudness_lufs),
+        obits(new.loudness_lufs),
+        "{label}: lufs"
+    );
+    assert_eq!(
+        obits(old.replaygain_db),
+        obits(new.replaygain_db),
+        "{label}: replaygain"
+    );
     assert_eq!(bits64(&old.vector), bits64(&new.vector), "{label}: vector");
     assert_eq!(bits32(&old.peaks), bits32(&new.peaks), "{label}: peaks");
 }
@@ -156,7 +171,10 @@ fn check_file(label: &str, path: &Path) -> Features {
     assert_eq!(old_rate, new_rate, "{label}: rate");
     assert_eq!(old_pcm.len(), new_pcm.len(), "{label}: decoded length");
     assert!(
-        old_pcm.iter().zip(&new_pcm).all(|(a, b)| a.to_bits() == b.to_bits()),
+        old_pcm
+            .iter()
+            .zip(&new_pcm)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
         "{label}: decoded PCM differs"
     );
     let old = legacy::extract(&old_pcm, old_rate);
@@ -185,11 +203,17 @@ fn golden_wav_matrix_matches_legacy() {
     ];
     for &(rate, ch, fmt, secs, bpm, root) in cases {
         let label = format!("{rate}Hz/{ch}ch/{fmt:?}/{secs}s");
-        let path = dir.path().join(format!("g_{rate}_{ch}_{:?}_{secs}.wav", fmt));
+        let path = dir
+            .path()
+            .join(format!("g_{rate}_{ch}_{:?}_{secs}.wav", fmt));
         write_wav(&path, rate, ch, fmt, secs, bpm, root);
         let f = check_file(&label, &path);
         if secs >= 5.0 {
-            assert!(f.bpm.is_some() && f.key_camelot.is_some(), "{label}: {:?}", f.bpm);
+            assert!(
+                f.bpm.is_some() && f.key_camelot.is_some(),
+                "{label}: {:?}",
+                f.bpm
+            );
         }
     }
 }
@@ -234,7 +258,10 @@ fn golden_committed_fixtures_match_legacy() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/analyzer/testdata");
     for name in ["tone.mp3", "tone.flac", "tone.m4a", "tone.ogg"] {
         let f = check_file(name, &dir.join(name));
-        assert!(f.key_camelot.is_some(), "{name}: スペクトル系まで通っていない");
+        assert!(
+            f.key_camelot.is_some(),
+            "{name}: スペクトル系まで通っていない"
+        );
     }
 }
 
@@ -245,7 +272,15 @@ fn golden_parallel_runner_matches_sequential() {
     let mut jobs = Vec::new();
     for i in 0..6 {
         let p = dir.path().join(format!("p{i}.wav"));
-        write_wav(&p, 44_100, 2, Fmt::I16, 8.0, 100.0 + i as f64 * 9.0, 180.0 + i as f64 * 20.0);
+        write_wav(
+            &p,
+            44_100,
+            2,
+            Fmt::I16,
+            8.0,
+            100.0 + i as f64 * 9.0,
+            180.0 + i as f64 * 20.0,
+        );
         jobs.push(parallel::Job {
             path: p.to_string_lossy().to_string(),
             track_id: i,
@@ -279,7 +314,10 @@ fn golden_long_mix_matches_legacy() {
     let p = dir.path().join("long.wav");
     write_wav(&p, 44_100, 2, Fmt::I16, minutes * 60.0, 126.0, 220.0);
     let f = check_file(&format!("long {minutes}min"), &p);
-    eprintln!("golden long {minutes}min: bpm={:?} key={:?}", f.bpm, f.key_camelot);
+    eprintln!(
+        "golden long {minutes}min: bpm={:?} key={:?}",
+        f.bpm, f.key_camelot
+    );
 }
 
 /// このプロセスの最大常駐メモリ (VmHWM, KiB)。Linux 以外は `None`。
@@ -350,7 +388,15 @@ fn bench_batch_throughput() {
     let mut jobs = Vec::new();
     for i in 0..n {
         let p = dir.path().join(format!("b{i}.wav"));
-        write_wav(&p, 44_100, 2, Fmt::I16, secs, 110.0 + i as f64, 200.0 + i as f64 * 7.0);
+        write_wav(
+            &p,
+            44_100,
+            2,
+            Fmt::I16,
+            secs,
+            110.0 + i as f64,
+            200.0 + i as f64 * 7.0,
+        );
         let p = match ffmpeg_encode(&p, "mp3") {
             Some(mp3) => {
                 let _ = std::fs::remove_file(&p);
@@ -365,7 +411,11 @@ fn bench_batch_throughput() {
             sample_rate_hz: Some(44_100),
         });
     }
-    let ext = Path::new(&jobs[0].path).extension().unwrap().to_string_lossy().to_string();
+    let ext = Path::new(&jobs[0].path)
+        .extension()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
 
     let t = Instant::now();
     for j in &jobs {

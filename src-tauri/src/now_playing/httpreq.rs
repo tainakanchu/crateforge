@@ -13,7 +13,10 @@ pub struct Request {
 
 impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn query_param(&self, key: &str) -> Option<String> {
@@ -36,15 +39,23 @@ pub fn read_head<R: BufRead>(r: &mut R) -> std::io::Result<Option<Request>> {
         let n = r.read_until(b'\n', &mut line)?;
         if n == 0 {
             if total > 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "incomplete/oversized header"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "incomplete/oversized header",
+                ));
             }
             return Ok(None);
         }
         total += n;
         if total > 32 * 1024 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "header too large",
+            ));
         }
-        let s = String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string();
+        let s = String::from_utf8_lossy(&line)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
         if s.is_empty() {
             if lines.is_empty() {
                 continue; // tolerate leading CRLF
@@ -62,9 +73,17 @@ pub fn read_head<R: BufRead>(r: &mut R) -> std::io::Result<Option<Request>> {
     };
     let headers = lines[1..]
         .iter()
-        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
         .collect();
-    Ok(Some(Request { method, path: url_decode_path(&path), query, headers }))
+    Ok(Some(Request {
+        method,
+        path: url_decode_path(&path),
+        query,
+        headers,
+    }))
 }
 
 fn hexval(b: u8) -> Option<u8> {
@@ -83,15 +102,13 @@ fn decode(s: &str, plus_space: bool) -> String {
     while i < b.len() {
         match b[i] {
             b'+' if plus_space => out.push(b' '),
-            b'%' if i + 2 < b.len() => {
-                match (hexval(b[i + 1]), hexval(b[i + 2])) {
-                    (Some(h), Some(l)) => {
-                        out.push(h * 16 + l);
-                        i += 2;
-                    }
-                    _ => out.push(b'%'),
+            b'%' if i + 2 < b.len() => match (hexval(b[i + 1]), hexval(b[i + 2])) {
+                (Some(h), Some(l)) => {
+                    out.push(h * 16 + l);
+                    i += 2;
                 }
-            }
+                _ => out.push(b'%'),
+            },
             c => out.push(c),
         }
         i += 1;

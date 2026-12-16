@@ -224,7 +224,8 @@ impl AudioPlayer {
         // catch_unwind で囲い、アプリごと abort させず「その曲だけ再生失敗」に留める。
         // (panic フック=logging は unwind 中に走るので crateforge.log には残り原因追跡できる。)
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let file = File::open(path).map_err(|e| format!("ファイルを開けませんでした: {}", e))?;
+            let file =
+                File::open(path).map_err(|e| format!("ファイルを開けませんでした: {}", e))?;
             // byte_len は seek / duration 算出に必要なので metadata から取得する
             // (取れなくてもデコード自体は可能。その場合は seek/duration の精度が落ちるだけ)。
             let byte_len = file.metadata().ok().map(|m| m.len());
@@ -274,7 +275,10 @@ impl AudioPlayer {
                     "error",
                     &format!("playback failed: decoder crashed ({})", file_path),
                 );
-                return Err(format!("再生できませんでした (デコーダーが異常終了しました): {}", file_path));
+                return Err(format!(
+                    "再生できませんでした (デコーダーが異常終了しました): {}",
+                    file_path
+                ));
             }
         };
 

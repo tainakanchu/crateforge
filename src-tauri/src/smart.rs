@@ -866,7 +866,12 @@ mod tests {
             then_by: Vec::new(),
         };
         let m = |rating: Option<i64>, op, v: &str| {
-            matches_lvl(&track(1, "A", None, rating), None, &crit(op, v), FoldLevel::Standard)
+            matches_lvl(
+                &track(1, "A", None, rating),
+                None,
+                &crit(op, v),
+                FoldLevel::Standard,
+            )
         };
         use SmartOp::*;
         // 3 星 (60)・3.5 星 (70)・4 星 (80) の曲に対する各条件。
@@ -1314,14 +1319,15 @@ mod tests {
         assert!(!matches_lvl(&tagged, Some(&a1), &c, FoldLevel::Standard));
         assert!(matches_lvl(&untagged, Some(&a2), &c, FoldLevel::Standard));
         let exists = crit(true, vec![rule("bpm", SmartOp::Exists, "")], vec![]);
-        assert!(matches_lvl(&untagged, Some(&a2), &exists, FoldLevel::Standard));
+        assert!(matches_lvl(
+            &untagged,
+            Some(&a2),
+            &exists,
+            FoldLevel::Standard
+        ));
 
         let an = AnalysisMap::from_rows(std::sync::Arc::new(vec![a1, a2]));
-        let mut v = vec![
-            tagged.clone(),
-            untagged.clone(),
-            track(3, "C", None, None),
-        ];
+        let mut v = vec![tagged.clone(), untagged.clone(), track(3, "C", None, None)];
         sort_tracks(&mut v, "bpm", false, Some(&an));
         // 未設定 (3) → 120 (1) → 130 (2: 解析値)。
         assert_eq!(
@@ -1597,7 +1603,9 @@ mod tests {
             &EvalContext {
                 level: FoldLevel::Standard,
                 membership: &membership,
-                now: DateTime::parse_from_rfc3339(now).unwrap().with_timezone(&Utc),
+                now: DateTime::parse_from_rfc3339(now)
+                    .unwrap()
+                    .with_timezone(&Utc),
             },
         )
     }
@@ -1607,13 +1615,33 @@ mod tests {
         assert_eq!(parse_relative_date("30d"), Some((30, RelativeUnit::Day)));
         assert_eq!(parse_relative_date(" 2W "), Some((2, RelativeUnit::Week)));
         assert_eq!(parse_relative_date("3m"), Some((3, RelativeUnit::Month)));
-        for bad in ["", "d", "0d", "-1d", "1.5d", "30", "30y", "3 m", "abc", "99999999999d"] {
+        for bad in [
+            "",
+            "d",
+            "0d",
+            "-1d",
+            "1.5d",
+            "30",
+            "30y",
+            "3 m",
+            "abc",
+            "99999999999d",
+        ] {
             assert_eq!(parse_relative_date(bad), None, "{bad}");
         }
         // 上限 (36500 日 / 5200 週 / 1200 か月) まで読み、超えたら読めない値。
-        assert_eq!(parse_relative_date("36500d"), Some((36_500, RelativeUnit::Day)));
-        assert_eq!(parse_relative_date("5200w"), Some((5_200, RelativeUnit::Week)));
-        assert_eq!(parse_relative_date("1200m"), Some((1_200, RelativeUnit::Month)));
+        assert_eq!(
+            parse_relative_date("36500d"),
+            Some((36_500, RelativeUnit::Day))
+        );
+        assert_eq!(
+            parse_relative_date("5200w"),
+            Some((5_200, RelativeUnit::Week))
+        );
+        assert_eq!(
+            parse_relative_date("1200m"),
+            Some((1_200, RelativeUnit::Month))
+        );
         for bad in ["36501d", "5201w", "1201m"] {
             assert_eq!(parse_relative_date(bad), None, "{bad}");
         }
@@ -1629,20 +1657,52 @@ mod tests {
         let at = |t: &mut Track, d: &str| t.date_added = Some(d.to_string());
 
         at(&mut t, "2026-03-01T12:00:00Z"); // ちょうど 30 日前
-        assert!(matches_at(&t, rule("dateAdded", SmartOp::InLast, "30d"), now));
-        assert!(!matches_at(&t, rule("dateAdded", SmartOp::NotInLast, "30d"), now));
+        assert!(matches_at(
+            &t,
+            rule("dateAdded", SmartOp::InLast, "30d"),
+            now
+        ));
+        assert!(!matches_at(
+            &t,
+            rule("dateAdded", SmartOp::NotInLast, "30d"),
+            now
+        ));
         at(&mut t, "2026-03-01T11:59:59Z"); // 30 日と 1 秒前
-        assert!(!matches_at(&t, rule("dateAdded", SmartOp::InLast, "30d"), now));
-        assert!(matches_at(&t, rule("dateAdded", SmartOp::NotInLast, "30d"), now));
+        assert!(!matches_at(
+            &t,
+            rule("dateAdded", SmartOp::InLast, "30d"),
+            now
+        ));
+        assert!(matches_at(
+            &t,
+            rule("dateAdded", SmartOp::NotInLast, "30d"),
+            now
+        ));
 
         at(&mut t, "2026-03-17T12:00:00Z"); // ちょうど 2 週間前
-        assert!(matches_at(&t, rule("dateAdded", SmartOp::InLast, "2w"), now));
-        assert!(!matches_at(&t, rule("dateAdded", SmartOp::InLast, "1w"), now));
-        assert!(matches_at(&t, rule("dateAdded", SmartOp::NotInLast, "1w"), now));
+        assert!(matches_at(
+            &t,
+            rule("dateAdded", SmartOp::InLast, "2w"),
+            now
+        ));
+        assert!(!matches_at(
+            &t,
+            rule("dateAdded", SmartOp::InLast, "1w"),
+            now
+        ));
+        assert!(matches_at(
+            &t,
+            rule("dateAdded", SmartOp::NotInLast, "1w"),
+            now
+        ));
 
         // 未来の日付も「以内」に入る (境界より後)。
         at(&mut t, "2026-04-10T00:00:00Z");
-        assert!(matches_at(&t, rule("dateAdded", SmartOp::InLast, "1d"), now));
+        assert!(matches_at(
+            &t,
+            rule("dateAdded", SmartOp::InLast, "1d"),
+            now
+        ));
     }
 
     /// か月の境界は `now` のタイムゾーンの暦で引く (3/31 の 1 か月前は 2/28、月末は丸める)。
@@ -1718,7 +1778,8 @@ mod tests {
         assert_eq!(gap, Some(utc("2026-03-08T07:30:00Z")));
 
         // どこまでずらしても見つからなければ None (relative_threshold は UTC の暦で引き直す)。
-        let never = resolve_local::<FixedOffset>(naive("2026-03-08T02:30:00"), |_| LocalResult::None);
+        let never =
+            resolve_local::<FixedOffset>(naive("2026-03-08T02:30:00"), |_| LocalResult::None);
         assert_eq!(never, None);
     }
 
@@ -1726,8 +1787,14 @@ mod tests {
     /// どのタイムゾーンでも Some で、前後 1 か月 ± 1 日に収まる)。
     #[test]
     fn month_threshold_is_some_around_dst() {
-        for now in ["2026-12-01T06:30:00Z", "2026-04-08T06:30:00Z", "2026-03-31T12:00:00Z"] {
-            let now = DateTime::parse_from_rfc3339(now).unwrap().with_timezone(&Utc);
+        for now in [
+            "2026-12-01T06:30:00Z",
+            "2026-04-08T06:30:00Z",
+            "2026-03-31T12:00:00Z",
+        ] {
+            let now = DateTime::parse_from_rfc3339(now)
+                .unwrap()
+                .with_timezone(&Utc);
             let th = relative_threshold(now.with_timezone(&Local), 1, RelativeUnit::Month)
                 .unwrap_or_else(|| panic!("None for {now}"));
             let days = (now - th).num_hours() as f64 / 24.0;
@@ -1741,18 +1808,42 @@ mod tests {
         let now = "2026-03-31T12:00:00Z";
         let mut t = track(1, "X", None, None);
         t.last_played = Some("2026-03-02T12:00:00Z".into());
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::InLast, "1m"), now));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "1m"),
+            now
+        ));
         t.last_played = Some("2026-02-25T12:00:00Z".into());
-        assert!(!matches_at(&t, rule("lastPlayed", SmartOp::InLast, "1m"), now));
+        assert!(!matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "1m"),
+            now
+        ));
         // 3 か月前 ≒ 2025-12-31。
         t.last_played = Some("2026-01-03T00:00:00Z".into());
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::InLast, "3m"), now));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "3m"),
+            now
+        ));
         t.last_played = Some("2025-12-28T00:00:00Z".into());
-        assert!(!matches_at(&t, rule("lastPlayed", SmartOp::InLast, "3m"), now));
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, "3m"), now));
+        assert!(!matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "3m"),
+            now
+        ));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::NotInLast, "3m"),
+            now
+        ));
         // dateModified も同じ。
         t.date_modified = Some("2026-01-15T00:00:00Z".into());
-        assert!(matches_at(&t, rule("dateModified", SmartOp::InLast, "3m"), now));
+        assert!(matches_at(
+            &t,
+            rule("dateModified", SmartOp::InLast, "3m"),
+            now
+        ));
     }
 
     /// 基準時刻は評価ごとの now (同じ曲でも、評価する日が変われば結果が変わる)。
@@ -1771,24 +1862,57 @@ mod tests {
     fn in_last_missing_and_invalid_values() {
         let now = "2026-03-31T12:00:00Z";
         let mut t = track(1, "X", None, None);
-        assert!(!matches_at(&t, rule("lastPlayed", SmartOp::InLast, "30d"), now));
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, "30d"), now));
+        assert!(!matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "30d"),
+            now
+        ));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::NotInLast, "30d"),
+            now
+        ));
         t.last_played = Some("not a date".into());
-        assert!(!matches_at(&t, rule("lastPlayed", SmartOp::InLast, "30d"), now));
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, "30d"), now));
+        assert!(!matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "30d"),
+            now
+        ));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::NotInLast, "30d"),
+            now
+        ));
 
         // 別の書式 (オフセット付き・日付だけ) も読める。
         t.last_played = Some("2026-03-30T09:00:00+09:00".into());
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::InLast, "2d"), now));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "2d"),
+            now
+        ));
         t.last_played = Some("2026-03-30".into());
-        assert!(matches_at(&t, rule("lastPlayed", SmartOp::InLast, "2d"), now));
+        assert!(matches_at(
+            &t,
+            rule("lastPlayed", SmartOp::InLast, "2d"),
+            now
+        ));
 
         for bad in ["", "30", "0d", "x"] {
             t.last_played = Some("2026-03-30T00:00:00Z".into());
-            assert!(!matches_at(&t, rule("lastPlayed", SmartOp::InLast, bad), now), "{bad}");
-            assert!(!matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, bad), now), "{bad}");
+            assert!(
+                !matches_at(&t, rule("lastPlayed", SmartOp::InLast, bad), now),
+                "{bad}"
+            );
+            assert!(
+                !matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, bad), now),
+                "{bad}"
+            );
             t.last_played = None;
-            assert!(!matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, bad), now), "{bad}");
+            assert!(
+                !matches_at(&t, rule("lastPlayed", SmartOp::NotInLast, bad), now),
+                "{bad}"
+            );
         }
     }
 
@@ -1798,9 +1922,22 @@ mod tests {
         let now = "2026-03-31T12:00:00Z";
         let mut t = track(1, "X", Some(120), None);
         t.comments = Some("2026-03-30T00:00:00Z".into());
-        for field in ["comments", "genre", "bpm", "playCount", "unknownField", "playlist"] {
-            assert!(!matches_at(&t, rule(field, SmartOp::InLast, "30d"), now), "{field}");
-            assert!(!matches_at(&t, rule(field, SmartOp::NotInLast, "30d"), now), "{field}");
+        for field in [
+            "comments",
+            "genre",
+            "bpm",
+            "playCount",
+            "unknownField",
+            "playlist",
+        ] {
+            assert!(
+                !matches_at(&t, rule(field, SmartOp::InLast, "30d"), now),
+                "{field}"
+            );
+            assert!(
+                !matches_at(&t, rule(field, SmartOp::NotInLast, "30d"), now),
+                "{field}"
+            );
         }
     }
 

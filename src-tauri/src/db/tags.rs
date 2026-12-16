@@ -156,7 +156,10 @@ mod tests {
             ("mood".into(), "dreamy".into())
         );
         assert_eq!(parse_tag_str("a:b:c"), ("a".into(), "b:c".into()));
-        assert_eq!(parse_tag_str("  mood:dreamy  "), ("mood".into(), "dreamy".into()));
+        assert_eq!(
+            parse_tag_str("  mood:dreamy  "),
+            ("mood".into(), "dreamy".into())
+        );
         assert_eq!(parse_tag_str(""), ("".into(), "".into()));
         assert_eq!(parse_tag_str("   "), ("".into(), "".into()));
     }
@@ -187,7 +190,9 @@ mod tests {
 
         let tags1 = db.get_track_tags(1).unwrap();
         assert_eq!(tags1.len(), 2);
-        assert!(tags1.iter().any(|t| t.namespace.is_empty() && t.value == "bridge"));
+        assert!(tags1
+            .iter()
+            .any(|t| t.namespace.is_empty() && t.value == "bridge"));
         assert!(tags1
             .iter()
             .any(|t| t.namespace == "mood" && t.value == "dreamy"));

@@ -237,12 +237,19 @@ pub(crate) fn split_genre_tags(genre: &str) -> Vec<&str> {
 /// - `wanted` が複数タグ (`"House Techno"`) なら全部を持つ曲だけ。タグを 1 つも含まなければ false。
 /// - 大文字小文字・全角半角などの揺れは、他の検索と同じ fold レベルで無視する
 ///   (Off でも ASCII の大文字小文字は無視する。SQLite の LIKE / NOCASE と同じ)。
-pub(crate) fn genre_has_tags(genre: &str, wanted: &str, level: crate::text_fold::FoldLevel) -> bool {
+pub(crate) fn genre_has_tags(
+    genre: &str,
+    wanted: &str,
+    level: crate::text_fold::FoldLevel,
+) -> bool {
     let normalize = |tag: &str| match level {
         crate::text_fold::FoldLevel::Off => tag.to_ascii_lowercase(),
         _ => crate::text_fold::fold(tag, level),
     };
-    let wanted: Vec<String> = split_genre_tags(wanted).into_iter().map(normalize).collect();
+    let wanted: Vec<String> = split_genre_tags(wanted)
+        .into_iter()
+        .map(normalize)
+        .collect();
     if wanted.is_empty() {
         return false;
     }
@@ -1439,8 +1446,7 @@ impl Database {
         self.cached_list_ids(&list, || {
             let order_by = build_order_by(sort_field, sort_order, "", LIBRARY_DEFAULT_ORDER);
             let (where_sql, bind) = self.search_where(query, genre_tags);
-            let sql =
-                format!("SELECT track_id FROM tracks WHERE {where_sql} ORDER BY {order_by}");
+            let sql = format!("SELECT track_id FROM tracks WHERE {where_sql} ORDER BY {order_by}");
             let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(bind.iter()), |r| r.get(0))?;
             rows.collect()
@@ -2456,7 +2462,9 @@ impl Database {
              WHERE location_path IS NOT NULL AND location_path != ''",
         )?;
         let paths = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?
             .filter_map(|r| r.ok())
             .collect();
         Ok(paths)
@@ -2507,9 +2515,7 @@ fn common_dir_prefix(paths: &[String]) -> Option<String> {
             }
         }
         // 同数のときも結果が一定になるよう、占有数→名前の順で最大を選ぶ。
-        let Some((&top, &top_n)) = counts
-            .iter()
-            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        let Some((&top, &top_n)) = counts.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
         else {
             break;
         };
@@ -2641,7 +2647,9 @@ impl CheckedTrackEdit {
 /// Key の手動上書きの入力を DB に入れる値へ正規化する (規則はここ 1 か所)。
 /// `None` / 空白のみ → `None` (上書き解除)、Camelot 表記 → 正規形 ("08a" → "8A")、
 /// それ以外はエラー。
-fn normalize_key_override(raw: Option<&str>) -> std::result::Result<Option<String>, InvalidTrackEdit> {
+fn normalize_key_override(
+    raw: Option<&str>,
+) -> std::result::Result<Option<String>, InvalidTrackEdit> {
     match raw.map(str::trim) {
         None | Some("") => Ok(None),
         Some(raw) => crate::analyzer::similarity::normalize_camelot(raw)
@@ -2862,27 +2870,41 @@ mod tests {
         let get = |id| db.get_track_by_track_id(id).unwrap().unwrap();
 
         // 既にあるタグの追加 / 無いタグの削除 / 何も指定しない → 変化なし (旧区切りも正規化しない)。
-        for (add, remove) in [(vec!["house"], vec![]), (vec![], vec!["Trance"]), (vec![], vec![])] {
+        for (add, remove) in [
+            (vec!["house"], vec![]),
+            (vec![], vec!["Trance"]),
+            (vec![], vec![]),
+        ] {
             assert_eq!(
                 db.edit_genre_tags(1, &add, &remove).unwrap(),
                 GenreTagEdit::Unchanged
             );
         }
         assert_eq!(get(1).genre.as_deref(), Some("House; Techno"));
-        assert_eq!(get(1).date_modified.as_deref(), Some("2020-01-01T00:00:00Z"));
+        assert_eq!(
+            get(1).date_modified.as_deref(),
+            Some("2020-01-01T00:00:00Z")
+        );
         assert_eq!(
             db.edit_genre_tags(2, &[], &["House"]).unwrap(),
             GenreTagEdit::Unchanged
         );
         assert_eq!(get(2).genre, None);
-        assert_eq!(db.edit_genre_tags(99, &["X"], &[]).unwrap(), GenreTagEdit::NotFound);
+        assert_eq!(
+            db.edit_genre_tags(99, &["X"], &[]).unwrap(),
+            GenreTagEdit::NotFound
+        );
 
         // 追加 2 つ + 削除 1 つを 1 回で。
         assert_eq!(
-            db.edit_genre_tags(1, &["Acid", "Dub"], &["techno"]).unwrap(),
+            db.edit_genre_tags(1, &["Acid", "Dub"], &["techno"])
+                .unwrap(),
             GenreTagEdit::Changed(Some("House Acid Dub".into()))
         );
-        assert_ne!(get(1).date_modified.as_deref(), Some("2020-01-01T00:00:00Z"));
+        assert_ne!(
+            get(1).date_modified.as_deref(),
+            Some("2020-01-01T00:00:00Z")
+        );
         // 最後の 1 つを外すと NULL。
         db.edit_genre_tags(2, &["House"], &[]).unwrap();
         assert_eq!(
@@ -3277,7 +3299,7 @@ mod tests {
         assert_eq!(bpm(1), Some(123)); // 解析 123.0
         assert_eq!(bpm(2), Some(140)); // タグ優先
         assert_eq!(bpm(3), None); // どちらも無し
-        // DB の値は変えない。
+                                  // DB の値は変えない。
         assert_eq!(db.get_track_by_track_id(1).unwrap().unwrap().bpm, None);
     }
 
@@ -3571,11 +3593,21 @@ mod tests {
                 )
                 .unwrap();
         }
-        let names = |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
-        assert_eq!(names(db.get_tracks(100, 0, Some("name"), Some("asc")).unwrap()), vec![3, 2, 1, 4]);
-        assert_eq!(names(db.get_tracks(100, 0, Some("name"), Some("desc")).unwrap()), vec![4, 1, 2, 3]);
+        let names =
+            |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
         assert_eq!(
-            names(db.search_tracks("bulk", 100, 0, Some("album"), Some("asc")).unwrap()),
+            names(db.get_tracks(100, 0, Some("name"), Some("asc")).unwrap()),
+            vec![3, 2, 1, 4]
+        );
+        assert_eq!(
+            names(db.get_tracks(100, 0, Some("name"), Some("desc")).unwrap()),
+            vec![4, 1, 2, 3]
+        );
+        assert_eq!(
+            names(
+                db.search_tracks("bulk", 100, 0, Some("album"), Some("asc"))
+                    .unwrap()
+            ),
             vec![3, 2, 1, 4]
         );
     }
@@ -3601,17 +3633,32 @@ mod tests {
                 )
                 .unwrap();
         }
-        let ids = |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
+        let ids =
+            |v: Vec<crate::models::Track>| v.into_iter().map(|t| t.track_id).collect::<Vec<_>>();
         let asc = vec![5, 4, 1, 2, 3];
         let desc = vec![4, 5, 3, 2, 1];
-        assert_eq!(ids(db.get_tracks(100, 0, Some("albumArtist"), Some("asc")).unwrap()), asc);
-        assert_eq!(ids(db.get_tracks(100, 0, Some("albumArtist"), Some("desc")).unwrap()), desc);
         assert_eq!(
-            ids(db.search_tracks("", 100, 0, Some("albumArtist"), Some("asc")).unwrap()),
+            ids(db
+                .get_tracks(100, 0, Some("albumArtist"), Some("asc"))
+                .unwrap()),
             asc
         );
         assert_eq!(
-            ids(db.search_tracks("", 100, 0, Some("albumArtist"), Some("desc")).unwrap()),
+            ids(db
+                .get_tracks(100, 0, Some("albumArtist"), Some("desc"))
+                .unwrap()),
+            desc
+        );
+        assert_eq!(
+            ids(db
+                .search_tracks("", 100, 0, Some("albumArtist"), Some("asc"))
+                .unwrap()),
+            asc
+        );
+        assert_eq!(
+            ids(db
+                .search_tracks("", 100, 0, Some("albumArtist"), Some("desc"))
+                .unwrap()),
             desc
         );
 
@@ -3635,7 +3682,13 @@ mod tests {
     #[test]
     fn album_context_tiebreak_puts_blank_album_last() {
         let db = Database::open_memory().unwrap();
-        for (id, album) in [(1, Some("")), (2, None), (3, Some("Zeta")), (4, Some(" ")), (5, Some("Alpha"))] {
+        for (id, album) in [
+            (1, Some("")),
+            (2, None),
+            (3, Some("Zeta")),
+            (4, Some(" ")),
+            (5, Some("Alpha")),
+        ] {
             db.conn
                 .execute(
                     "INSERT INTO tracks (track_id, name, artist, album, file_exists)
@@ -3660,7 +3713,9 @@ mod tests {
         assert!(sql.starts_with("(year IS NULL), year DESC"), "{sql}");
         let sql = super::build_order_by(Some("albumArtist"), Some("asc"), "", "x");
         assert!(
-            sql.starts_with("(NULLIF(TRIM(album_artist), '') IS NULL), album_artist COLLATE NATSORT ASC"),
+            sql.starts_with(
+                "(NULLIF(TRIM(album_artist), '') IS NULL), album_artist COLLATE NATSORT ASC"
+            ),
             "{sql}"
         );
     }
@@ -3984,9 +4039,20 @@ mod tests {
                 .unwrap();
         }
         let albums = db.get_albums_legacy().unwrap();
-        let by = |n: &str| albums.iter().find(|a| a.album == n).unwrap().album_artist.clone();
+        let by = |n: &str| {
+            albums
+                .iter()
+                .find(|a| a.album == n)
+                .unwrap()
+                .album_artist
+                .clone()
+        };
         assert_eq!(by("Comp").as_deref(), Some("Various Artists"));
-        assert!(matches!(by("Solo").as_deref(), Some("Aoi") | Some("aoi")), "{:?}", by("Solo"));
+        assert!(
+            matches!(by("Solo").as_deref(), Some("Aoi") | Some("aoi")),
+            "{:?}",
+            by("Solo")
+        );
         assert_eq!(by("Split").as_deref(), Some("Label"));
 
         // デスクトップの Albums ビュー (get_albums) はアルバムアーティストごとに束ねるので、
@@ -4013,7 +4079,7 @@ mod tests {
             (12, Some("alpha"), Some("alpha")),
             (13, Some(""), Some("Comp AA")), // artist 空 → grouping=artist では album_artist にフォールバック
             (14, None, None),                // 両方無し → "" (不明なアーティスト)
-            (15, Some(""), Some("")),         // 空文字同士も同じ "" グループ
+            (15, Some(""), Some("")),        // 空文字同士も同じ "" グループ
         ];
         for (tid, artist, aa) in rows {
             db.conn
@@ -4204,7 +4270,10 @@ mod tests {
         insert_artist_fixture(&db, 8, None, None, None, 0);
         let set_path = |id: i64, p: &str| {
             db.conn
-                .execute("UPDATE tracks SET location_path = ?2 WHERE track_id = ?1", params![id, p])
+                .execute(
+                    "UPDATE tracks SET location_path = ?2 WHERE track_id = ?1",
+                    params![id, p],
+                )
                 .unwrap();
         };
         set_path(6, r"C:\Music\Rips\01.mp3");
@@ -4239,7 +4308,11 @@ mod tests {
         assert_eq!(db.count_albums(AlbumScope::default()).unwrap(), 6);
 
         let ids = |k: &str| -> Vec<i64> {
-            db.get_album_tracks(k).unwrap().iter().map(|t| t.track_id).collect()
+            db.get_album_tracks(k)
+                .unwrap()
+                .iter()
+                .map(|t| t.track_id)
+                .collect()
         };
         assert_eq!(ids("unka:alpha"), vec![1, 2]);
         // 表示名そのままのキー (以前の get_artist_albums が返した形) でも引ける。
@@ -4260,7 +4333,10 @@ mod tests {
         let none = db.get_artist_albums("").unwrap();
         let mut none_keys: Vec<&str> = none.iter().map(|a| a.album_key.as_str()).collect();
         none_keys.sort();
-        assert_eq!(none_keys, vec!["unkd:", "unkd:c:/music/other", "unkd:c:/music/rips"]);
+        assert_eq!(
+            none_keys,
+            vec!["unkd:", "unkd:c:/music/other", "unkd:c:/music/rips"]
+        );
     }
 
     /// 検索 / プレイリストの範囲でも、不明なアルバムは同じキーで束ね、同じキーで引ける。
@@ -4325,7 +4401,11 @@ mod tests {
             assert_eq!(got, case["key"].as_str().unwrap(), "ALBUM_KEY_EXPR: {name}");
             if let Some(folder) = case["folderPath"].as_str() {
                 let path = t["locationPath"].as_str().unwrap();
-                assert_eq!(parent_dir_display(path).as_deref(), Some(folder), "folder: {name}");
+                assert_eq!(
+                    parent_dir_display(path).as_deref(),
+                    Some(folder),
+                    "folder: {name}"
+                );
             }
         }
     }
@@ -4393,7 +4473,10 @@ mod tests {
         let hit = db
             .get_artists_matching(None, None, 100, 0, Some("blue"))
             .unwrap();
-        let names: Vec<(&str, i64)> = hit.iter().map(|a| (a.name.as_str(), a.track_count)).collect();
+        let names: Vec<(&str, i64)> = hit
+            .iter()
+            .map(|a| (a.name.as_str(), a.track_count))
+            .collect();
         assert_eq!(names, vec![("Big", 1), ("Mid", 1)]);
 
         let by_field = db
@@ -4407,7 +4490,12 @@ mod tests {
             .unwrap()
             .is_empty());
         // 空クエリは全件 (get_artists と同じ)。
-        assert_eq!(db.get_artists_matching(None, None, 100, 0, Some("  ")).unwrap().len(), 3);
+        assert_eq!(
+            db.get_artists_matching(None, None, 100, 0, Some("  "))
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     /// ソート: trackCount / albumCount の降順と、同値時の name→artist_key タイブレーク。

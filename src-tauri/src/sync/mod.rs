@@ -1322,7 +1322,11 @@ mod tests {
         assert_eq!(tracks[0].play_count, Some(5));
         // D3: 親の API が実効 BPM を返すようになっても、取り寄せでは解析 BPM (128) を
         // タグ値として保存しない (タグ BPM が無い曲は無いまま)。
-        assert!(tracks.iter().all(|t| t.bpm.is_none()), "{:?}", tracks.iter().map(|t| t.bpm).collect::<Vec<_>>());
+        assert!(
+            tracks.iter().all(|t| t.bpm.is_none()),
+            "{:?}",
+            tracks.iter().map(|t| t.bpm).collect::<Vec<_>>()
+        );
         assert!(slave.get_analysis(tracks[0].track_id).unwrap().is_some());
         let playlist = slave
             .get_playlists()

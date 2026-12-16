@@ -117,9 +117,9 @@ pub fn apply_in_txn(db: &Database, rules_file: &RulesFile) -> Result<Outcome, St
                 root.persistent_id.clone().expect("filtered above")
             }
             None => {
-                let pl = db
-                    .create_playlist(namespace, None, true)
-                    .map_err(|e| format!("フォルダ「{}」を作成できませんでした: {}", namespace, e))?;
+                let pl = db.create_playlist(namespace, None, true).map_err(|e| {
+                    format!("フォルダ「{}」を作成できませんでした: {}", namespace, e)
+                })?;
                 up.created += 1;
                 pl.persistent_id
                     .ok_or_else(|| format!("フォルダ「{}」を作成できませんでした", namespace))?
@@ -309,7 +309,13 @@ impl Upserter<'_> {
                     {
                         claimed[i] = true;
                         self.delete_subtree(&existing[i])?;
-                        let kind = |folder: bool| if folder { "フォルダ" } else { "プレイリスト" };
+                        let kind = |folder: bool| {
+                            if folder {
+                                "フォルダ"
+                            } else {
+                                "プレイリスト"
+                            }
+                        };
                         self.warnings.push(format!(
                             "既存の{}「{}」を{}に置き換えました",
                             kind(existing[i].is_folder),

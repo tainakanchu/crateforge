@@ -371,7 +371,10 @@ mod tests {
         let mut p = PendingInner::default();
         assert!(p.push(vec![PathBuf::from("/a.mp3")], t0));
         // 続けて届いた分は同じまとまりに入り、ワーカーは増やさない。
-        assert!(!p.push(vec![PathBuf::from("/b.mp3")], t0 + Duration::from_millis(100)));
+        assert!(!p.push(
+            vec![PathBuf::from("/b.mp3")],
+            t0 + Duration::from_millis(100)
+        ));
         assert!(matches!(
             p.poll(t0 + Duration::from_millis(200)),
             FlushAction::Wait(_)
@@ -434,7 +437,10 @@ mod tests {
         assert!(p
             .take_for_frontend(t0 + Duration::from_millis(50))
             .is_empty());
-        assert!(!p.push(vec![PathBuf::from("/b.mp3")], t0 + Duration::from_millis(80)));
+        assert!(!p.push(
+            vec![PathBuf::from("/b.mp3")],
+            t0 + Duration::from_millis(80)
+        ));
         assert_eq!(
             p.poll(t0 + Duration::from_millis(80) + COALESCE_WINDOW),
             FlushAction::Emit(vec![PathBuf::from("/a.mp3"), PathBuf::from("/b.mp3")])

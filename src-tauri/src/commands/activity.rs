@@ -3,7 +3,9 @@
 use tauri::{AppHandle, Emitter};
 
 use crate::commands::library::open_db;
-use crate::library::activity::{self, ActivityDetail, ActivitySummary, Journal, Recorded, Source, UndoOutcome};
+use crate::library::activity::{
+    self, ActivityDetail, ActivitySummary, Journal, Recorded, Source, UndoOutcome,
+};
 
 /// GUI のコマンドで使う Journal (出所 = desktop)。
 pub(crate) fn journal(group: Option<String>) -> Journal {
@@ -62,7 +64,11 @@ pub fn get_activity(app: AppHandle, id: i64) -> Result<Option<ActivityDetail>, S
 
 /// 記録を取り消す。衝突があれば何もせず `status: "conflict"` を返す (`partial` で衝突しない分だけ戻す)。
 #[tauri::command(async)]
-pub fn undo_activity(app: AppHandle, id: i64, partial: Option<bool>) -> Result<UndoOutcome, String> {
+pub fn undo_activity(
+    app: AppHandle,
+    id: i64,
+    partial: Option<bool>,
+) -> Result<UndoOutcome, String> {
     let db = open_db(&app)?;
     let outcome = activity::undo(&db, id, partial.unwrap_or(false), Source::Desktop)
         .map_err(|e| e.to_string())?;

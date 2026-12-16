@@ -43,11 +43,7 @@ fn library_path_index(rows: Vec<(i64, String)>, style: PathStyle) -> HashMap<Str
 }
 
 /// 開いたファイルがライブラリの曲ならその track_id。
-fn library_track_for(
-    index: &HashMap<String, i64>,
-    path: &Path,
-    style: PathStyle,
-) -> Option<i64> {
+fn library_track_for(index: &HashMap<String, i64>, path: &Path, style: PathStyle) -> Option<i64> {
     open_with::candidate_keys(path, style)
         .iter()
         .find_map(|k| index.get(k).copied())
@@ -137,7 +133,10 @@ pub async fn play_opened_files(
                 }
             }
         }
-        let next = player.lock().map_err(|e| e.to_string())?.advance_next(false);
+        let next = player
+            .lock()
+            .map_err(|e| e.to_string())?
+            .advance_next(false);
         if next.is_none() {
             break;
         }
@@ -197,10 +196,7 @@ pub fn import_transient_track(app: AppHandle, track_id: i64) -> Result<Track, St
         .replace_track_id(track_id, new_id);
     transient.remove(track_id);
 
-    let _ = app.emit(
-        "library-changed",
-        serde_json::json!({ "playlistId": null }),
-    );
+    let _ = app.emit("library-changed", serde_json::json!({ "playlistId": null }));
     emit_queue_changed(&app);
     let current = app
         .state::<PlaybackCoordinator>()
@@ -253,10 +249,7 @@ mod tests {
 
     #[test]
     fn posix_library_match_is_case_sensitive() {
-        let index = library_path_index(
-            vec![(1, "/music/Song.mp3".to_string())],
-            PathStyle::Posix,
-        );
+        let index = library_path_index(vec![(1, "/music/Song.mp3".to_string())], PathStyle::Posix);
         assert_eq!(
             library_track_for(&index, Path::new("/music/Song.mp3"), PathStyle::Posix),
             Some(1)

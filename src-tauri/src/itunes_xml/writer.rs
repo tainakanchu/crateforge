@@ -489,7 +489,10 @@ mod tests {
         let smart = &content[content.find("<string>Smart</string>").unwrap()..];
         let items = &smart[..smart.find("</array>").unwrap()];
         // 静的な行 (2) ではなく、Base ∩ House = 1 だけ。
-        assert!(items.contains("<key>Track ID</key><integer>1</integer>"), "{items}");
+        assert!(
+            items.contains("<key>Track ID</key><integer>1</integer>"),
+            "{items}"
+        );
         assert!(!items.contains("<integer>2</integer>"), "{items}");
         assert!(content.contains("<key>Grouping</key><string>Idol</string>"));
     }
@@ -612,7 +615,10 @@ mod tests {
         let actual = normalize_volatile(std::str::from_utf8(&raw).unwrap());
         // 正規化で末尾改行の有無が変わらないこと (元が改行で終わる)。
         assert!(raw.ends_with(b"</plist>\n"));
-        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/src/itunes_xml/testdata/export_golden.xml");
+        let golden = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/itunes_xml/testdata/export_golden.xml"
+        );
         if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
             // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
             // Windows 形式に書き換わってしまうので拒否する。

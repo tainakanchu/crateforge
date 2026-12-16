@@ -42,11 +42,17 @@ pub fn build_spec_tree(namespace: &str, rules: &[PlaylistRule]) -> Result<Folder
     for (rule_index, rule) in rules.iter().enumerate() {
         let path = rule.name.as_str();
         if !seen.insert(path) {
-            return Err(format!("生成するプレイリストのパスが重複しています: 「{}」", path));
+            return Err(format!(
+                "生成するプレイリストのパスが重複しています: 「{}」",
+                path
+            ));
         }
         let segments: Vec<&str> = path.split('/').collect();
         if segments.iter().any(|s| s.trim().is_empty()) {
-            return Err(format!("生成するプレイリストのパスが不正です: 「{}」", path));
+            return Err(format!(
+                "生成するプレイリストのパスが不正です: 「{}」",
+                path
+            ));
         }
         let (name, folders) = segments.split_last().expect("split yields at least one");
         let mut current = &mut root;

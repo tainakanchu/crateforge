@@ -267,7 +267,11 @@ mod tests {
     fn concurrency_is_bounded_and_long_tracks_run_alone() {
         let jobs: Vec<Job> = (0..40)
             .map(|i| {
-                let d = if i % 9 == 4 { LONG_TRACK_MS + 1 } else { 60_000 };
+                let d = if i % 9 == 4 {
+                    LONG_TRACK_MS + 1
+                } else {
+                    60_000
+                };
                 job(i, Some(d))
             })
             .collect();
@@ -303,7 +307,10 @@ mod tests {
         );
         assert_eq!(count, jobs.len());
         assert!(max_running.load(Ordering::SeqCst) <= 3);
-        assert!(max_running.load(Ordering::SeqCst) >= 2, "should actually run in parallel");
+        assert!(
+            max_running.load(Ordering::SeqCst) >= 2,
+            "should actually run in parallel"
+        );
         assert_eq!(long_overlap.load(Ordering::SeqCst), 0);
     }
 
@@ -312,7 +319,12 @@ mod tests {
         run_with(&[], 4, |_| Ok::<(), String>(()), |_, _| panic!("no jobs"));
         let jobs: Vec<Job> = (0..5).map(|i| job(i, None)).collect();
         let mut order = Vec::new();
-        run_with(&jobs, 1, |j| Ok(j.track_id), |idx, r| order.push((idx, r.unwrap())));
+        run_with(
+            &jobs,
+            1,
+            |j| Ok(j.track_id),
+            |idx, r| order.push((idx, r.unwrap())),
+        );
         // 1 本なら投入順に返る。
         assert_eq!(order, vec![(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]);
     }

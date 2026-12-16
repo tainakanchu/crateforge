@@ -31,7 +31,9 @@ pub fn sanitize_name(name: &str) -> String {
     let trimmed = replaced.trim_matches(|c: char| c.is_whitespace() || c == '.');
     let mut out = truncate_utf8(trimmed, MAX_NAME_BYTES);
     // 切り詰めで末尾に空白・ドットが来ることがあるので再度落とす。
-    let t = out.trim_end_matches(|c: char| c.is_whitespace() || c == '.').len();
+    let t = out
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
+        .len();
     out.truncate(t);
     if out.is_empty() {
         return "_".to_string();

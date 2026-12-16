@@ -207,11 +207,13 @@ impl NowPlayingService {
         self.index_builds
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // 作っている途中に書き込みが入っていたら覚えない (次の曲で作り直す)。
-        *slot = db.library_version_settled(before).map(|version| CachedIndex {
-            version,
-            built_at,
-            index: index.clone(),
-        });
+        *slot = db
+            .library_version_settled(before)
+            .map(|version| CachedIndex {
+                version,
+                built_at,
+                index: index.clone(),
+            });
         Ok(index)
     }
 
@@ -299,33 +301,39 @@ impl NowPlayingService {
             candidates: Vec::new(),
         };
         match self.env.open_db() {
-            Ok(db) => {
-                match self.match_index(&db) {
-                    Ok(index) => {
-                        let r = matching::resolve(&index, &info.artist, &info.title);
-                        entry.candidates = r.candidates.iter().filter_map(|&id| brief(&db, id)).collect();
-                        let remembered = choices
-                            .get(&matching::choice_key(&info.artist, &info.title))
-                            .copied()
-                            .and_then(|id| brief(&db, id));
-                        if let Some(t) = remembered {
-                            entry.match_state = MatchState::Chosen;
-                            entry.track_id = Some(t.track_id);
-                            entry.track = Some(t);
-                        } else if let Some(first) = entry.candidates.first().cloned() {
-                            entry.match_state = if r.confident {
-                                MatchState::Matched
-                            } else {
-                                MatchState::Ambiguous
-                            };
-                            entry.track_id = Some(first.track_id);
-                            entry.track = Some(first);
-                        }
+            Ok(db) => match self.match_index(&db) {
+                Ok(index) => {
+                    let r = matching::resolve(&index, &info.artist, &info.title);
+                    entry.candidates = r
+                        .candidates
+                        .iter()
+                        .filter_map(|&id| brief(&db, id))
+                        .collect();
+                    let remembered = choices
+                        .get(&matching::choice_key(&info.artist, &info.title))
+                        .copied()
+                        .and_then(|id| brief(&db, id));
+                    if let Some(t) = remembered {
+                        entry.match_state = MatchState::Chosen;
+                        entry.track_id = Some(t.track_id);
+                        entry.track = Some(t);
+                    } else if let Some(first) = entry.candidates.first().cloned() {
+                        entry.match_state = if r.confident {
+                            MatchState::Matched
+                        } else {
+                            MatchState::Ambiguous
+                        };
+                        entry.track_id = Some(first.track_id);
+                        entry.track = Some(first);
                     }
-                    Err(e) => crate::logging::write_line("warn", &format!("now-playing: match failed: {e}")),
                 }
+                Err(e) => {
+                    crate::logging::write_line("warn", &format!("now-playing: match failed: {e}"))
+                }
+            },
+            Err(e) => {
+                crate::logging::write_line("warn", &format!("now-playing: open db failed: {e}"))
             }
-            Err(e) => crate::logging::write_line("warn", &format!("now-playing: open db failed: {e}")),
         }
         self.push(entry);
     }
@@ -365,7 +373,8 @@ impl NowPlayingService {
         cur.match_state = MatchState::Chosen;
         cur.track_id = Some(track_id);
         cur.track = Some(t);
-        let key = (cur.source != Source::Manual).then(|| matching::choice_key(&cur.artist, &cur.title));
+        let key =
+            (cur.source != Source::Manual).then(|| matching::choice_key(&cur.artist, &cur.title));
         if let Some(k) = key {
             inner.choices.insert(k, track_id);
         }
@@ -384,7 +393,11 @@ impl NowPlayingService {
     /// このセッションでかけた曲 (今の曲を含む)。
     #[cfg(test)]
     pub fn played(&self) -> HashSet<i64> {
-        self.lock().history.iter().filter_map(|h| h.track_id).collect()
+        self.lock()
+            .history
+            .iter()
+            .filter_map(|h| h.track_id)
+            .collect()
     }
 
     /// 今の曲の次にかけられそうな曲。今の曲が無い / ライブラリに無ければ空。
@@ -393,7 +406,11 @@ impl NowPlayingService {
             let inner = self.lock();
             (
                 inner.history.last().and_then(|c| c.track_id),
-                inner.history.iter().filter_map(|h| h.track_id).collect::<HashSet<i64>>(),
+                inner
+                    .history
+                    .iter()
+                    .filter_map(|h| h.track_id)
+                    .collect::<HashSet<i64>>(),
             )
         };
         let db = self.env.open_db()?;
@@ -587,8 +604,24 @@ mod tests {
         });
         let db = env.open_db().unwrap();
         // ogg のテストデータ (testdata/chained.ogg) の 2 曲と、提案用の曲。
-        seed(&db, 1, "テスト曲 One", "Karanabe", "[0.0, 0.0]", 120.0, "8A");
-        seed(&db, 2, "Second Song", "Other Artist", "[0.1, 0.0]", 121.0, "8A");
+        seed(
+            &db,
+            1,
+            "テスト曲 One",
+            "Karanabe",
+            "[0.0, 0.0]",
+            120.0,
+            "8A",
+        );
+        seed(
+            &db,
+            2,
+            "Second Song",
+            "Other Artist",
+            "[0.1, 0.0]",
+            121.0,
+            "8A",
+        );
         seed(&db, 3, "Near", "X", "[0.2, 0.0]", 122.0, "9A");
         seed(&db, 4, "Far", "Y", "[0.9, 0.9]", 140.0, "3B");
         seed(&db, 5, "Dup", "Z", "[0.5, 0.5]", 120.0, "8A");
@@ -611,17 +644,29 @@ mod tests {
     #[test]
     fn raw_match_history_and_exclusion() {
         let (svc, rx, _env) = service();
-        svc.on_raw(info("Karanabe", "テスト曲 One"), Source::Icecast, Some("ogg"));
+        svc.on_raw(
+            info("Karanabe", "テスト曲 One"),
+            Source::Icecast,
+            Some("ogg"),
+        );
         let s = rx.recv().unwrap();
         let cur = s.current.unwrap();
         assert_eq!(cur.match_state, MatchState::Matched);
         assert_eq!(cur.track_id, Some(1));
         // 同じ値の再送は無視。
-        svc.on_raw(info("Karanabe", "テスト曲 One"), Source::Icecast, Some("ogg"));
+        svc.on_raw(
+            info("Karanabe", "テスト曲 One"),
+            Source::Icecast,
+            Some("ogg"),
+        );
         assert!(rx.try_recv().is_err());
         let r = svc.suggestions(&SuggestOpts::default()).unwrap();
         assert_eq!(ids(&r), vec![2, 3, 5, 6, 4]);
-        svc.on_raw(info("Other Artist", "Second Song"), Source::Icecast, Some("ogg"));
+        svc.on_raw(
+            info("Other Artist", "Second Song"),
+            Source::Icecast,
+            Some("ogg"),
+        );
         let s = rx.recv().unwrap();
         assert_eq!(s.history.len(), 2);
         // もうかけた曲 (1) と今の曲 (2) は出ない。
@@ -659,7 +704,11 @@ mod tests {
         svc.on_raw(info("Nobody", "Unknown Song"), Source::Icecast, None);
         let cur = rx.recv().unwrap().current.unwrap();
         assert_eq!(cur.match_state, MatchState::NotFound);
-        assert!(svc.suggestions(&SuggestOpts::default()).unwrap().items.is_empty());
+        assert!(svc
+            .suggestions(&SuggestOpts::default())
+            .unwrap()
+            .items
+            .is_empty());
         let s = svc.set_manual(3).unwrap();
         rx.recv().unwrap();
         let cur = s.current.unwrap();
@@ -684,7 +733,11 @@ mod tests {
                 t.join().unwrap();
             }
             let s = svc.snapshot();
-            assert_eq!(s.icecast.running, s.icecast.enabled, "{:?}", s.icecast.error);
+            assert_eq!(
+                s.icecast.running, s.icecast.enabled,
+                "{:?}",
+                s.icecast.error
+            );
             assert!(s.icecast.error.is_none(), "{:?}", s.icecast.error);
             let s = svc.apply_icecast(true, 0);
             assert!(s.icecast.running, "{:?}", s.icecast.error);
@@ -713,7 +766,8 @@ mod tests {
         let s = svc.apply_icecast(true, 0);
         assert!(s.icecast.running);
         assert_eq!(svc.icecast_addr().unwrap(), addr);
-        c.set_read_timeout(Some(Duration::from_millis(600))).unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(600)))
+            .unwrap();
         let r = c.read(&mut one);
         assert!(
             matches!(&r, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
@@ -737,7 +791,11 @@ mod tests {
     #[test]
     fn long_fields_are_clamped_and_limit_is_bounded() {
         let (svc, rx, _env) = service();
-        svc.on_raw(info(&"a".repeat(100_000), &"t".repeat(100_000)), Source::Icecast, None);
+        svc.on_raw(
+            info(&"a".repeat(100_000), &"t".repeat(100_000)),
+            Source::Icecast,
+            None,
+        );
         let cur = rx.recv().unwrap().current.unwrap();
         assert_eq!(cur.artist.len(), ogg::MAX_FIELD_CHARS);
         assert_eq!(cur.title.len(), ogg::MAX_FIELD_CHARS);
@@ -760,7 +818,8 @@ mod tests {
         rx.recv().unwrap();
         let addr = svc.icecast_addr().unwrap();
         let data = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/now_playing/testdata/chained.ogg"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/now_playing/testdata/chained.ogg"),
         )
         .unwrap();
         let mut c = std::net::TcpStream::connect(addr).unwrap();
@@ -770,10 +829,24 @@ mod tests {
         c.read_exact(&mut resp).unwrap();
         assert_eq!(&resp, b"HTTP/1.0 200");
         c.write_all(&data).unwrap();
-        let a = rx.recv_timeout(Duration::from_secs(5)).unwrap().current.unwrap();
-        let b = rx.recv_timeout(Duration::from_secs(5)).unwrap().current.unwrap();
-        assert_eq!((a.source, a.via, a.track_id), (Source::Icecast, Some("ogg"), Some(1)));
-        assert_eq!((b.artist.as_str(), b.title.as_str(), b.track_id), ("Other Artist", "Second Song", Some(2)));
+        let a = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .current
+            .unwrap();
+        let b = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .current
+            .unwrap();
+        assert_eq!(
+            (a.source, a.via, a.track_id),
+            (Source::Icecast, Some("ogg"), Some(1))
+        );
+        assert_eq!(
+            (b.artist.as_str(), b.title.as_str(), b.track_id),
+            ("Other Artist", "Second Song", Some(2))
+        );
         drop(c);
         let s = svc.apply_icecast(false, 0);
         assert!(!s.icecast.running);
@@ -821,7 +894,10 @@ mod tests {
                 // その後の照合で確認済み (付け替え済み) なので、すぐ気づいて作り直す。
                 let other = rusqlite::Connection::open(env.dir.path().join("library.db")).unwrap();
                 other
-                    .execute("UPDATE tracks SET name = ?1, artist = ?2 WHERE track_id = 1001", [title, artist])
+                    .execute(
+                        "UPDATE tracks SET name = ?1, artist = ?2 WHERE track_id = 1001",
+                        [title, artist],
+                    )
                     .unwrap();
                 assert_eq!(builds(&svc), 1);
             }
@@ -868,7 +944,10 @@ mod tests {
         db.set_state(STATE_PORT, "8011").unwrap();
         assert_eq!(play("Y", "Far"), (MatchState::Matched, Some(4)));
         other
-            .execute("UPDATE tracks SET name = 'Renamed Near' WHERE track_id = 3", [])
+            .execute(
+                "UPDATE tracks SET name = 'Renamed Near' WHERE track_id = 3",
+                [],
+            )
             .unwrap();
         assert_eq!(play("X", "Renamed Near"), (MatchState::Matched, Some(3)));
         assert_eq!(builds(&svc), 2);
@@ -876,7 +955,10 @@ mod tests {
         // 関係しないコミットと別プロセスの書き込みが、確認のあいだに両方入る: その場では見落とす。
         db.set_state(STATE_PORT, "8012").unwrap();
         other
-            .execute("UPDATE tracks SET name = 'Renamed Far' WHERE track_id = 4", [])
+            .execute(
+                "UPDATE tracks SET name = 'Renamed Far' WHERE track_id = 4",
+                [],
+            )
             .unwrap();
         assert_eq!(play("Y", "Renamed Far").0, MatchState::NotFound);
         assert_eq!(builds(&svc), 2);
@@ -917,7 +999,10 @@ mod tests {
     fn match_index_rebuilt_after_library_change() {
         let (svc, rx, env) = service();
         svc.on_raw(info("New Artist", "New Song"), Source::Icecast, None);
-        assert_eq!(rx.recv().unwrap().current.unwrap().match_state, MatchState::NotFound);
+        assert_eq!(
+            rx.recv().unwrap().current.unwrap().match_state,
+            MatchState::NotFound
+        );
         svc.on_raw(info("X", "Near"), Source::Icecast, None);
         assert_eq!(rx.recv().unwrap().current.unwrap().track_id, Some(3));
         assert_eq!(builds(&svc), 1);
@@ -927,7 +1012,10 @@ mod tests {
         seed(&db, 7, "New Song", "New Artist", "[0.3, 0.0]", 123.0, "8A");
         svc.on_raw(info("New Artist", "New Song"), Source::Icecast, None);
         let cur = rx.recv().unwrap().current.unwrap();
-        assert_eq!((cur.match_state, cur.track_id), (MatchState::Matched, Some(7)));
+        assert_eq!(
+            (cur.match_state, cur.track_id),
+            (MatchState::Matched, Some(7))
+        );
         assert_eq!(builds(&svc), 2);
         svc.on_raw(info("X", "Near"), Source::Icecast, None);
         rx.recv().unwrap();
@@ -936,11 +1024,17 @@ mod tests {
         // 別プロセス (このアプリの書き込みの見張りを通らないコネクション) が曲名を変える。
         let other = rusqlite::Connection::open(env.dir.path().join("library.db")).unwrap();
         other
-            .execute("UPDATE tracks SET name = 'Renamed Song' WHERE track_id = 7", [])
+            .execute(
+                "UPDATE tracks SET name = 'Renamed Song' WHERE track_id = 7",
+                [],
+            )
             .unwrap();
         svc.on_raw(info("New Artist", "Renamed Song"), Source::Icecast, None);
         let cur = rx.recv().unwrap().current.unwrap();
-        assert_eq!((cur.match_state, cur.track_id), (MatchState::Matched, Some(7)));
+        assert_eq!(
+            (cur.match_state, cur.track_id),
+            (MatchState::Matched, Some(7))
+        );
         assert_eq!(builds(&svc), 3);
     }
 
@@ -956,7 +1050,10 @@ mod tests {
         let db = env.open_db().unwrap();
         let t = Instant::now();
         seed_library(&db, 1001, N, 297); // service() の 6 曲と重ならないよう 1001 番から。
-        println!("seed {N} tracks: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        println!(
+            "seed {N} tracks: {:.0} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
         let time = |label: &str, runs: usize, f: &mut dyn FnMut(usize)| {
             let mut v = Vec::with_capacity(runs);
             for i in 0..runs {
@@ -965,16 +1062,24 @@ mod tests {
                 v.push(t.elapsed().as_secs_f64() * 1000.0);
             }
             v.sort_by(|a, b| a.total_cmp(b));
-            println!("{label}: median {:.2} ms, min {:.2} ms ({runs} runs)", v[runs / 2], v[0]);
+            println!(
+                "{label}: median {:.2} ms, min {:.2} ms ({runs} runs)",
+                v[runs / 2],
+                v[0]
+            );
         };
         let title = |i: usize| format!("Track {} (Mix {})", (i as i64 * 7919) % N, i % 7);
 
         // 前: 曲が変わるたびに DB を開き、全曲を読んで索引を作る。
-        time("match/old (open + rows + MatchIndex::new + resolve)", 10, &mut |i| {
-            let db = env.open_db().unwrap();
-            let index = MatchIndex::new(db.library_match_rows().unwrap());
-            std::hint::black_box(matching::resolve(&index, "Artist 1", &title(i)));
-        });
+        time(
+            "match/old (open + rows + MatchIndex::new + resolve)",
+            10,
+            &mut |i| {
+                let db = env.open_db().unwrap();
+                let index = MatchIndex::new(db.library_match_rows().unwrap());
+                std::hint::black_box(matching::resolve(&index, "Artist 1", &title(i)));
+            },
+        );
         time("  of which open_db", 10, &mut |_| {
             std::hint::black_box(env.open_db().unwrap());
         });
@@ -999,11 +1104,18 @@ mod tests {
             same_genre: 0.3,
             ..Default::default()
         };
-        time("  get_all_analysis (both, unchanged by #297)", 5, &mut |_| {
-            std::hint::black_box(db.get_all_analysis().unwrap());
-        });
+        time(
+            "  get_all_analysis (both, unchanged by #297)",
+            5,
+            &mut |_| {
+                std::hint::black_box(db.get_all_analysis().unwrap());
+            },
+        );
         for limit in [8usize, 200] {
-            let o = SuggestOpts { limit, ..Default::default() };
+            let o = SuggestOpts {
+                limit,
+                ..Default::default()
+            };
             assert_eq!(
                 suggest::suggest(&db, 1042, &exclude, &w, &o).unwrap(),
                 suggest_old(&db, 1042, &exclude, &w, &o).unwrap()
@@ -1028,15 +1140,34 @@ mod tests {
         let port = svc.icecast_addr().unwrap().port();
         let status = std::process::Command::new("ffmpeg")
             .args([
-                "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-                "-c:a", "libvorbis", "-metadata", "artist=Other Artist", "-metadata", "title=Second Song",
-                "-content_type", "application/ogg", "-f", "ogg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:a",
+                "libvorbis",
+                "-metadata",
+                "artist=Other Artist",
+                "-metadata",
+                "title=Second Song",
+                "-content_type",
+                "application/ogg",
+                "-f",
+                "ogg",
             ])
             .arg(format!("icecast://source:hackme@127.0.0.1:{port}/live"))
             .status()
             .expect("ffmpeg");
         assert!(status.success());
-        let cur = rx.recv_timeout(Duration::from_secs(10)).unwrap().current.unwrap();
+        let cur = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .current
+            .unwrap();
         assert_eq!((cur.title.as_str(), cur.track_id), ("Second Song", Some(2)));
     }
 }

@@ -393,13 +393,22 @@ fn windowed_list_ties_are_ordered_deterministically() {
             )
             .unwrap();
     }
-    for (field, order) in [(None, None), (Some("bogus"), None), (Some("name"), Some("desc"))] {
-        let paged: Vec<i64> = all_pages(|limit, offset| db.get_tracks(limit, offset, field, order).unwrap())
-            .into_iter()
-            .map(|t| t.track_id)
-            .collect();
+    for (field, order) in [
+        (None, None),
+        (Some("bogus"), None),
+        (Some("name"), Some("desc")),
+    ] {
+        let paged: Vec<i64> =
+            all_pages(|limit, offset| db.get_tracks(limit, offset, field, order).unwrap())
+                .into_iter()
+                .map(|t| t.track_id)
+                .collect();
         assert_eq!(paged, (1..=23).collect::<Vec<i64>>(), "{field:?}");
-        assert_eq!(db.get_track_ids(None, field, order).unwrap(), paged, "{field:?}");
+        assert_eq!(
+            db.get_track_ids(None, field, order).unwrap(),
+            paged,
+            "{field:?}"
+        );
     }
     // 手動順で同じ sort_index なら、入れた順 (rowid)。
     let paged: Vec<i64> = all_pages(|limit, offset| {
@@ -411,7 +420,8 @@ fn windowed_list_ties_are_ordered_deterministically() {
     .collect();
     assert_eq!(paged, vec![9, 3, 17, 3, 21, 1, 12, 5, 9, 2]);
     assert_eq!(
-        db.get_playlist_track_ids_filtered(10, None, None, None).unwrap(),
+        db.get_playlist_track_ids_filtered(10, None, None, None)
+            .unwrap(),
         paged
     );
 }
@@ -436,14 +446,18 @@ fn windowed_list_id_cache_survives_reads_and_drops_on_write() {
     // 読み取り (件数・ページ・ID 列・スマートプレイリストの評価) ではキャッシュを捨てない。
     db.count_tracks(Some("house")).unwrap();
     db.get_tracks(PAGE, 0, Some("name"), Some("asc")).unwrap();
-    db.get_playlist_track_ids_filtered(30, None, None, None).unwrap();
+    db.get_playlist_track_ids_filtered(30, None, None, None)
+        .unwrap();
     probe();
     assert_eq!(computes.get(), 1, "読み取りだけならキャッシュを使い回す");
 
     // 一覧に関係しないテーブルへの書き込み (設定・再生キュー・再生履歴) でも捨てない。
     db.set_state("playback_position", "12345").unwrap();
     db.conn
-        .execute("INSERT INTO recent_tracks (track_id, played_at) VALUES (1, 'now')", [])
+        .execute(
+            "INSERT INTO recent_tracks (track_id, played_at) VALUES (1, 'now')",
+            [],
+        )
         .unwrap();
     probe();
     assert_eq!(computes.get(), 1, "一覧に関係しない書き込みでは捨てない");
@@ -500,7 +514,11 @@ fn windowed_list_id_cache_across_connections_uses_data_version() {
     };
     probe(&a);
     probe(&b);
-    assert_eq!(computes.get(), 1, "別のコネクション (別のコマンド) からも同じ列を使う");
+    assert_eq!(
+        computes.get(),
+        1,
+        "別のコネクション (別のコマンド) からも同じ列を使う"
+    );
 
     // 別のコネクションが一覧に関係しない書き込みをしても使い回す (再生位置の保存)。
     b.set_state("playback_position", "1").unwrap();
@@ -509,7 +527,10 @@ fn windowed_list_id_cache_across_connections_uses_data_version() {
 
     // 別のコネクションが曲を書き換えたら捨てる。
     b.conn
-        .execute("INSERT INTO tracks (track_id, name, file_exists) VALUES (1, 'x', 1)", [])
+        .execute(
+            "INSERT INTO tracks (track_id, name, file_exists) VALUES (1, 'x', 1)",
+            [],
+        )
         .unwrap();
     probe(&a);
     assert_eq!(computes.get(), 2);
@@ -582,7 +603,11 @@ fn set_rating_many_updates_all_in_one_transaction() {
     let db = db();
     let ids: Vec<i64> = (1..=14).collect();
     db.set_rating_many(&ids, 80).unwrap();
-    assert!(db.get_tracks_by_ids(&ids).unwrap().iter().all(|t| t.rating == Some(80)));
+    assert!(db
+        .get_tracks_by_ids(&ids)
+        .unwrap()
+        .iter()
+        .all(|t| t.rating == Some(80)));
     db.set_rating_many(&[1, 2, 999], 250).unwrap();
     let t = db.get_tracks_by_ids(&[1, 2, 3]).unwrap();
     assert_eq!(
@@ -633,27 +658,44 @@ fn windowed_list_bench_deep_offset_page() {
         }
         println!("{label}: {best:.1} ms ({n} rows)");
     };
-    for (field, offset) in [(Some("name"), 0), (Some("name"), 36_800), (Some("artist"), 36_800)] {
+    for (field, offset) in [
+        (Some("name"), 0),
+        (Some("name"), 36_800),
+        (Some("artist"), 36_800),
+    ] {
         let order = super::tracks::build_order_by(field, Some("asc"), "", "name");
         let old_sql = format!(
             "SELECT {} FROM tracks ORDER BY {order} LIMIT 200 OFFSET {offset}",
             super::tracks::TRACK_COLUMNS
         );
-        time(&format!("全列を並べ替え (v0.21.0)      sort={field:?} offset={offset}"), &|| {
-            let mut stmt = db.conn.prepare(&old_sql).unwrap();
-            let rows = stmt.query_map([], super::tracks::row_to_track).unwrap();
-            rows.count()
-        });
+        time(
+            &format!("全列を並べ替え (v0.21.0)      sort={field:?} offset={offset}"),
+            &|| {
+                let mut stmt = db.conn.prepare(&old_sql).unwrap();
+                let rows = stmt.query_map([], super::tracks::row_to_track).unwrap();
+                rows.count()
+            },
+        );
         // 書き込みの直後 (ID 列を並べ替え直す = 一覧を開いた最初の 1 回)。
-        time(&format!("ID 先行・最初の 1 回 (並べ替え) sort={field:?} offset={offset}"), &|| {
-            db.drop_list_cache();
-            db.get_tracks(200, offset, field, Some("asc")).unwrap().len()
-        });
+        time(
+            &format!("ID 先行・最初の 1 回 (並べ替え) sort={field:?} offset={offset}"),
+            &|| {
+                db.drop_list_cache();
+                db.get_tracks(200, offset, field, Some("asc"))
+                    .unwrap()
+                    .len()
+            },
+        );
         // 2 ページ目以降 (覚えた ID 列から切り出して行を引くだけ)。
         db.settle_list_cache();
         db.get_tracks(200, 0, field, Some("asc")).unwrap();
-        time(&format!("ID 先行・2 ページ目以降       sort={field:?} offset={offset}"), &|| {
-            db.get_tracks(200, offset, field, Some("asc")).unwrap().len()
-        });
+        time(
+            &format!("ID 先行・2 ページ目以降       sort={field:?} offset={offset}"),
+            &|| {
+                db.get_tracks(200, offset, field, Some("asc"))
+                    .unwrap()
+                    .len()
+            },
+        );
     }
 }

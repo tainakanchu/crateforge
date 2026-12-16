@@ -93,6 +93,9 @@ mod tests {
         // C: (bit2) と E: (bit4)
         assert_eq!(drive_letters_from_mask(0b10100), vec!["C:", "E:"]);
         // 26 ビットより上は無視する
-        assert_eq!(drive_letters_from_mask(1 << 25 | 1 << 26 | 1 << 31), vec!["Z:"]);
+        assert_eq!(
+            drive_letters_from_mask(1 << 25 | 1 << 26 | 1 << 31),
+            vec!["Z:"]
+        );
     }
 }

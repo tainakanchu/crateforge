@@ -103,7 +103,8 @@ const COLUMNS: &str = "id, created_at, updated_at, source, kind, summary, item_c
      undo_state, undo_reason, payload, undone_at, undo_activity_id, undo_of";
 
 /// 一覧用 ([`COLUMNS`] と同じ並びで、payload だけ読まない)。
-const LIST_COLUMNS: &str = "id, created_at, updated_at, source, kind, summary, item_count, group_key, \
+const LIST_COLUMNS: &str =
+    "id, created_at, updated_at, source, kind, summary, item_count, group_key, \
      undo_state, undo_reason, '' AS payload, undone_at, undo_activity_id, undo_of";
 
 fn row_to_activity(r: &rusqlite::Row) -> Result<ActivityRow> {
@@ -217,7 +218,11 @@ impl Database {
 
     /// `source` の戻せる (available) 最新の行 (payload なし)。保持の上限で行数は数千までなので索引は張らない。
     /// `exclude` の id は除く。
-    pub fn latest_undoable_activity(&self, source: &str, exclude: &[i64]) -> Result<Option<ActivityRow>> {
+    pub fn latest_undoable_activity(
+        &self,
+        source: &str,
+        exclude: &[i64],
+    ) -> Result<Option<ActivityRow>> {
         let exclude = serde_json::to_string(exclude).unwrap_or_else(|_| "[]".into());
         self.conn
             .query_row(

@@ -5,7 +5,6 @@ use tauri::AppHandle;
 use crate::commands::library::open_db;
 use crate::fonts;
 
-
 /// CJK フォントの状態。
 #[derive(serde::Serialize)]
 pub struct CjkFontStatus {

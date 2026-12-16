@@ -475,8 +475,14 @@ mod tests {
         assert!(s.store("k".into(), ids(&[1]), before, Some(7), t.at(1)));
         // 再生位置の保存: commit hook が呼ばれ (コミット数 +1)、完了すると data_version が変わる。
         s.committed(false, t.at(5000));
-        assert!(s.lookup("k", Some(7), t.at(5000)).is_some(), "コミット完了前");
-        assert!(s.lookup("k", Some(8), t.at(5001)).is_some(), "コミット完了後");
+        assert!(
+            s.lookup("k", Some(7), t.at(5000)).is_some(),
+            "コミット完了前"
+        );
+        assert!(
+            s.lookup("k", Some(8), t.at(5001)).is_some(),
+            "コミット完了後"
+        );
         s.committed(false, t.at(10_000));
         assert!(s.lookup("k", Some(9), t.at(10_001)).is_some());
     }
@@ -521,7 +527,10 @@ mod tests {
         );
         // 一覧に関係しないコミットが間に入っても、確定前のエントリは data_version でしか認めない。
         s.committed(false, t.at(450));
-        assert!(s.lookup("k", Some(8), t.at(500)).is_none(), "コミットが完了したら捨てる");
+        assert!(
+            s.lookup("k", Some(8), t.at(500)).is_none(),
+            "コミットが完了したら捨てる"
+        );
     }
 
     #[test]
@@ -556,7 +565,10 @@ mod tests {
             let before = s.stamp(Some(1), t.at(i));
             assert!(s.store(format!("k{i}"), ids(&[i as i64]), before, Some(1), t.at(i)));
         }
-        assert!(s.lookup("k0", Some(1), t.at(100)).is_none(), "古いものから追い出す");
+        assert!(
+            s.lookup("k0", Some(1), t.at(100)).is_none(),
+            "古いものから追い出す"
+        );
         assert!(s.lookup("k14", Some(1), t.at(100)).is_some());
         assert!(s.lookup("k14", Some(1), t.at(61_000)).is_none(), "TTL");
         // invalidate は全部捨てる。
@@ -568,7 +580,13 @@ mod tests {
 
     #[test]
     fn relevant_tables() {
-        for table in ["tracks", "playlists", "playlist_tracks", "track_analysis", "track_tags"] {
+        for table in [
+            "tracks",
+            "playlists",
+            "playlist_tracks",
+            "track_analysis",
+            "track_tags",
+        ] {
             assert!(is_relevant_table(table), "{table}");
         }
         for table in ["app_state", "play_queue", "playback_state", "recent_tracks"] {

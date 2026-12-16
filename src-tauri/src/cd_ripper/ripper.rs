@@ -204,10 +204,22 @@ pub fn rip_cd(
             .and_then(|r| r.tracks.iter().find(|t| t.position == track_num));
         // 空文字 (MusicBrainz にクレジットが無い等) はタグ / DB に書かず None にする。
         let nonempty = |s: &str| !s.trim().is_empty();
-        let title = release_track.map(|t| t.title.as_str()).filter(|s| nonempty(s));
-        let track_artist = release_track.map(|t| t.artist.as_str()).filter(|s| nonempty(s));
-        let album_artist = req.release.as_ref().map(|r| r.artist.as_str()).filter(|s| nonempty(s));
-        let album = req.release.as_ref().map(|r| r.title.as_str()).filter(|s| nonempty(s));
+        let title = release_track
+            .map(|t| t.title.as_str())
+            .filter(|s| nonempty(s));
+        let track_artist = release_track
+            .map(|t| t.artist.as_str())
+            .filter(|s| nonempty(s));
+        let album_artist = req
+            .release
+            .as_ref()
+            .map(|r| r.artist.as_str())
+            .filter(|s| nonempty(s));
+        let album = req
+            .release
+            .as_ref()
+            .map(|r| r.title.as_str())
+            .filter(|s| nonempty(s));
         let date = req.release.as_ref().and_then(|r| r.date.as_deref());
         let track_count_meta = req.release.as_ref().map(|r| r.track_count as u32);
 
@@ -253,7 +265,8 @@ pub fn rip_cd(
                     Ok(p) => (p, Some(target)),
                     Err(e) => {
                         std::fs::remove_file(&out_path).ok();
-                        replace_errors.push(format!("Track {:02}: organize failed: {}", track_num, e));
+                        replace_errors
+                            .push(format!("Track {:02}: organize failed: {}", track_num, e));
                         continue;
                     }
                 }

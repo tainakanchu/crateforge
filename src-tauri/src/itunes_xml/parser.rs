@@ -610,7 +610,10 @@ mod tests {
                 dump_fields(&mut out, &p.fields);
             }
         }
-        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/src/itunes_xml/testdata/parse_golden.txt");
+        let golden = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/itunes_xml/testdata/parse_golden.txt"
+        );
         if std::env::var_os("CRATEFORGE_UPDATE_GOLDEN").is_some() {
             // 期待値は Linux の出力 (LF・`file:///` 形式の URL) で固定する。他の OS で作り直すと
             // Windows 形式に書き換わってしまうので拒否する。

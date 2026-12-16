@@ -674,7 +674,8 @@ pub fn relocate_track(db: &Database, track_id: i64, new_path: &str) -> Result<Tr
     if let Err(e) = refresh_tech_meta_from_file(db, track_id, path) {
         crate::elog!(
             "relocate: tech meta refresh failed for {} ({})",
-            new_path, e
+            new_path,
+            e
         );
     }
     db.get_track_by_track_id(track_id)
@@ -708,7 +709,8 @@ pub fn read_source_tags(path: &Path) -> Result<SourceTags, String> {
     let title = nonempty(tag.and_then(|t| t.title().map(|s| s.to_string())));
     let artist = nonempty(tag.and_then(|t| t.artist().map(|s| s.to_string())));
     let album = nonempty(tag.and_then(|t| t.album().map(|s| s.to_string())));
-    let album_artist = nonempty(tag.and_then(|t| t.get_string(&ItemKey::AlbumArtist).map(str::to_string)));
+    let album_artist =
+        nonempty(tag.and_then(|t| t.get_string(&ItemKey::AlbumArtist).map(str::to_string)));
     let track_number = tag.and_then(|t| t.track()).map(|n| n as i64);
 
     Ok(SourceTags {
@@ -1072,7 +1074,11 @@ mod tests {
         assert_eq!(collect_audio_files_capped(&roots, 5).unwrap().len(), 5);
         assert!(collect_audio_files_capped(&roots, 4).is_err());
         // 同じファイルを重ねて指定しても、重複を除いた件数で数える。
-        let dup = [root.to_path_buf(), root.join("d0/0.mp3"), root.join("d0/0.mp3")];
+        let dup = [
+            root.to_path_buf(),
+            root.join("d0/0.mp3"),
+            root.join("d0/0.mp3"),
+        ];
         assert_eq!(collect_audio_files_capped(&dup, 5).unwrap().len(), 5);
     }
 
@@ -1171,7 +1177,8 @@ mod tests {
             file_size_bytes: Some(file_size_bytes),
             codec: Some("FLAC".to_string()),
         };
-        db.set_track_tech_meta(changed_id, &stale(size + 1234)).unwrap();
+        db.set_track_tech_meta(changed_id, &stale(size + 1234))
+            .unwrap();
         db.set_track_tech_meta(same_id, &stale(size)).unwrap();
         db.set_track_tech_meta(gone_id, &stale(size)).unwrap();
         assert!(db.tracks_missing_tech_meta().unwrap().is_empty());
@@ -1215,11 +1222,13 @@ mod tests {
         crate::metadata::tech::write_test_wav(&wav);
         let db = Database::open_memory().unwrap();
         let id = add_track_at(&db, "Song", &wav);
-        assert_eq!(refresh_missing_tech_meta(&db, |_, _| {}).unwrap().updated, 1);
+        assert_eq!(
+            refresh_missing_tech_meta(&db, |_, _| {}).unwrap().updated,
+            1
+        );
         let before = fs::metadata(&wav).unwrap().len();
 
-        let out =
-            crate::library::genre::edit_genre_tags(&db, &[id], &["Techno"], &[]).unwrap();
+        let out = crate::library::genre::edit_genre_tags(&db, &[id], &["Techno"], &[]).unwrap();
         assert_eq!((out.updated, out.file_write_failed), (1, 0));
         let after = fs::metadata(&wav).unwrap().len();
         assert_ne!(before, after, "タグ書き込みでサイズが変わる前提");
@@ -1371,7 +1380,9 @@ mod tests {
         let old_str = old.to_string_lossy().to_string();
         // 確認後・書き込み前に別の場所へ付け替えられた想定。
         relocate_track(&db, id, &new.to_string_lossy()).unwrap();
-        let n = db.set_file_exists_bulk(&[(id, Some(old_str), false)]).unwrap();
+        let n = db
+            .set_file_exists_bulk(&[(id, Some(old_str), false)])
+            .unwrap();
         assert_eq!(n, 0);
         assert!(file_exists_of(&db, id));
     }
@@ -1469,7 +1480,10 @@ mod tests {
         assert_eq!(src.album, None);
         assert_eq!(src.album_artist, None);
 
-        assert_eq!(import_folders(&db, &[tmp.path().to_path_buf()], |_, _| {}).imported, 1);
+        assert_eq!(
+            import_folders(&db, &[tmp.path().to_path_buf()], |_, _| {}).imported,
+            1
+        );
         let tracks = db.get_tracks(10, 0, None, None).unwrap();
         assert_eq!(tracks.len(), 1);
         let t = &tracks[0];
@@ -1529,7 +1543,8 @@ mod tests {
         tagged_wav(&other, "Other Song", "Artist", "Album", 12);
         let lib = tmp.path().join("lib");
         let db = Database::open_memory().unwrap();
-        db.set_state("library_root", &lib.to_string_lossy()).unwrap();
+        db.set_state("library_root", &lib.to_string_lossy())
+            .unwrap();
 
         let s = import_folders(&db, &[src.clone()], |_, _| {});
         assert_eq!(s.imported, 1);
@@ -1587,15 +1602,27 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let lib = tmp.path().join("lib");
         let db = Database::open_memory().unwrap();
-        db.set_state("library_root", &lib.to_string_lossy()).unwrap();
+        db.set_state("library_root", &lib.to_string_lossy())
+            .unwrap();
 
         // 既存曲 (ファイルなし) を用意。
         let gone = lib.join("Artist/Album/01 Song.mp3");
         let gone_str = gone.to_string_lossy().to_string();
         let existing = db
             .add_imported_track(
-                Some("Song"), Some("Artist"), Some("Artist"), Some("Album"), None, None,
-                Some(1), None, None, None, Some(12_000), &gone_str, &path_to_file_url(&gone_str),
+                Some("Song"),
+                Some("Artist"),
+                Some("Artist"),
+                Some("Album"),
+                None,
+                None,
+                Some(1),
+                None,
+                None,
+                None,
+                Some(12_000),
+                &gone_str,
+                &path_to_file_url(&gone_str),
             )
             .unwrap();
         db.set_rating(existing, 100).unwrap();
@@ -1609,10 +1636,26 @@ mod tests {
         let before = db.get_all_tracks().unwrap().len();
 
         let items = vec![
-            ImportActionItem { path: a.to_string_lossy().into(), action: ItemAction::Replace, replace_track_id: Some(existing) },
-            ImportActionItem { path: b.to_string_lossy().into(), action: ItemAction::Import, replace_track_id: None },
-            ImportActionItem { path: c.to_string_lossy().into(), action: ItemAction::Skip, replace_track_id: None },
-            ImportActionItem { path: tmp.path().join("in/none.wav").to_string_lossy().into(), action: ItemAction::Import, replace_track_id: None },
+            ImportActionItem {
+                path: a.to_string_lossy().into(),
+                action: ItemAction::Replace,
+                replace_track_id: Some(existing),
+            },
+            ImportActionItem {
+                path: b.to_string_lossy().into(),
+                action: ItemAction::Import,
+                replace_track_id: None,
+            },
+            ImportActionItem {
+                path: c.to_string_lossy().into(),
+                action: ItemAction::Skip,
+                replace_track_id: None,
+            },
+            ImportActionItem {
+                path: tmp.path().join("in/none.wav").to_string_lossy().into(),
+                action: ItemAction::Import,
+                replace_track_id: None,
+            },
         ];
         let s = import_with_actions(&db, &items, |_, _| {});
         assert_eq!((s.imported, s.skipped, s.replaced, s.failed), (1, 1, 1, 1));
@@ -1648,7 +1691,11 @@ mod tests {
         };
         let s = import_with_actions(&db, &[item(&f), item(&g), item(&g)], |_, _| {});
         assert_eq!((s.imported, s.skipped, s.failed), (1, 2, 0));
-        assert_eq!(db.get_all_tracks().unwrap().len(), 2, "同じファイルは 1 行だけ");
+        assert_eq!(
+            db.get_all_tracks().unwrap().len(),
+            2,
+            "同じファイルは 1 行だけ"
+        );
         assert_eq!(s.results[0].action, ItemAction::Skip);
     }
 
@@ -1668,7 +1715,10 @@ mod tests {
 
         let db = Database::open_memory().unwrap();
         // 1 回目: リンク経由のパスで取り込む。
-        assert_eq!(import_folders(&db, &[link_root.join("A")], |_, _| {}).imported, 1);
+        assert_eq!(
+            import_folders(&db, &[link_root.join("A")], |_, _| {}).imported,
+            1
+        );
 
         // 2 回目: 実体のパスで計画する → 同じファイルとして扱い、一致 (自分自身) は出さない。
         let plan = plan_import(&db, &[real_root.clone()], |_, _| {}).unwrap();
@@ -1734,7 +1784,11 @@ mod tests {
         for p in [&link, &hard] {
             let it = by(p);
             assert!(it.already_imported_same_path, "{it:?}");
-            assert_eq!(it.registered_path.as_deref(), Some(real_str.as_str()), "{it:?}");
+            assert_eq!(
+                it.registered_path.as_deref(),
+                Some(real_str.as_str()),
+                "{it:?}"
+            );
             assert!(it.hits.is_empty(), "{it:?}");
         }
         let c = by(&copy);

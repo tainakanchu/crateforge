@@ -382,10 +382,7 @@ mod tests {
     }
 
     /// 最小限の iTunes Library XML を組み立てる。tracks = (Track ID, Persistent ID, Name, Genre, Rating, Grouping)。
-    fn library_xml(
-        tracks: &[XmlTrack],
-        playlists: &[XmlPlaylist],
-    ) -> String {
+    fn library_xml(tracks: &[XmlTrack], playlists: &[XmlPlaylist]) -> String {
         let mut x = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n<key>Tracks</key>\n<dict>\n",
         );
@@ -797,4 +794,3 @@ mod tests {
         );
     }
 }
-

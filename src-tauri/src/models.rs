@@ -354,7 +354,11 @@ impl TrackAnalysis {
 /// 解析進捗イベント (`analysis-progress`)。RipProgress と同じノリのタグ付き enum。
 /// フィールド (track_id) も camelCase にするため `rename_all_fields` を併用する。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum AnalysisProgress {
     Start {
         total: usize,
@@ -482,7 +486,11 @@ pub enum RipStage {
 // struct バリアントのフィールド (output_path 等) も camelCase にするには
 // `rename_all_fields` が別途必要 (無いと フロントが `outputPath` を読めず undefined になる)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum RipProgress {
     Start {
         total: usize,

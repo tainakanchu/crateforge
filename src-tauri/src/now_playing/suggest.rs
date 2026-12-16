@@ -393,7 +393,9 @@ pub fn suggest(
         items: Vec::new(),
         weights: weights.clone(),
     };
-    let (Some(base_brief), Some(base_an)) = (base.clone(), base_an.filter(|a| !a.vector.is_empty())) else {
+    let (Some(base_brief), Some(base_an)) =
+        (base.clone(), base_an.filter(|a| !a.vector.is_empty()))
+    else {
         let unanalyzed = base.is_some();
         return Ok(empty(base, unanalyzed));
     };
@@ -493,7 +495,11 @@ pub(crate) mod reference {
             s.same_artist = 1.0;
         }
         let bg = genre_set(base.genre.as_deref());
-        if !bg.is_empty() && genre_set(cand.genre.as_deref()).iter().any(|g| bg.contains(g)) {
+        if !bg.is_empty()
+            && genre_set(cand.genre.as_deref())
+                .iter()
+                .any(|g| bg.contains(g))
+        {
             s.same_genre = 1.0;
         }
         (s, rel)
@@ -550,7 +556,9 @@ pub(crate) mod reference {
             items: Vec::new(),
             weights: weights.clone(),
         };
-        let (Some(base_brief), Some(base_an)) = (base.clone(), base_an.filter(|a| !a.vector.is_empty())) else {
+        let (Some(base_brief), Some(base_an)) =
+            (base.clone(), base_an.filter(|a| !a.vector.is_empty()))
+        else {
             let unanalyzed = base.is_some();
             return Ok(empty(base, unanalyzed));
         };
@@ -612,7 +620,14 @@ pub(crate) mod reference {
     /// 解析の有無がばらつく (提案と照合の分岐を一通り通る)。1 トランザクションで入れる。
     pub(crate) fn seed_library(db: &Database, first: i64, n: i64, seed: u64) {
         const GENRES: [&str; 8] = [
-            "House", "Deep House", "Techno; Minimal", "house, tech", "Disco", "", "テクノ", "DEEP house",
+            "House",
+            "Deep House",
+            "Techno; Minimal",
+            "house, tech",
+            "Disco",
+            "",
+            "テクノ",
+            "DEEP house",
         ];
         const KEYS: [&str; 6] = ["8A", "8B", "9A", "3B", "12A", "1B"];
         let mut rng = Rng(seed | 1);
@@ -626,7 +641,8 @@ pub(crate) mod reference {
             };
             let genre = GENRES[rng.below(GENRES.len() as u64) as usize];
             let tag_bpm = (rng.below(4) == 0).then(|| 90 + rng.below(80) as i64);
-            let user_key = (rng.below(10) == 0).then(|| KEYS[rng.below(KEYS.len() as u64) as usize]);
+            let user_key =
+                (rng.below(10) == 0).then(|| KEYS[rng.below(KEYS.len() as u64) as usize]);
             db.conn
                 .execute(
                     "INSERT INTO tracks (track_id, persistent_id, name, artist, album, genre, bpm,
@@ -700,8 +716,16 @@ mod tests {
             (brief(3, Some(124.0), Some("8A"), Some(0.5)), 0.2),
             (brief(4, Some(124.0), Some("8A"), Some(0.5)), 0.3),
         ];
-        let out = rerank(&base, pool, &SuggestWeights::default(), &SuggestOpts::default());
-        assert_eq!(out.iter().map(|s| s.track.track_id).collect::<Vec<_>>(), vec![2, 3, 4]);
+        let out = rerank(
+            &base,
+            pool,
+            &SuggestWeights::default(),
+            &SuggestOpts::default(),
+        );
+        assert_eq!(
+            out.iter().map(|s| s.track.track_id).collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
     }
 
     #[test]
@@ -723,7 +747,12 @@ mod tests {
     #[test]
     fn sub_scores_and_relations() {
         let base = brief(1, Some(128.0), Some("8A"), Some(0.5));
-        let (s, r) = sub_scores(&base, &brief(2, Some(64.5), Some("8B"), Some(0.7)), 0.0, Some(EnergyDir::Up));
+        let (s, r) = sub_scores(
+            &base,
+            &brief(2, Some(64.5), Some("8B"), Some(0.7)),
+            0.0,
+            Some(EnergyDir::Up),
+        );
         assert_eq!(s.timbre, 1.0);
         assert!(r.bpm_half_double);
         assert_eq!(r.bpm_diff, Some(1.0));
@@ -752,7 +781,10 @@ mod tests {
             (brief(5, None, None, None), 0.4),
         ];
         let ids = |dir| {
-            let o = SuggestOpts { energy_dir: Some(dir), ..Default::default() };
+            let o = SuggestOpts {
+                energy_dir: Some(dir),
+                ..Default::default()
+            };
             rerank(&base, pool.clone(), &SuggestWeights::default(), &o)
                 .iter()
                 .map(|s| s.track.track_id)
@@ -801,18 +833,28 @@ mod tests {
         let r = suggest(&db, 1, &HashSet::new(), &w, &opts).unwrap();
         let ids: Vec<i64> = r.items.iter().map(|s| s.track.track_id).collect();
         // 既定の重みでは類似曲検索 (similar_hits) と同じ順。
-        let similar: Vec<i64> = crate::library::similar::similar_hits(&db, 1, &SimilarOpts::default(), 25)
-            .unwrap()
-            .iter()
-            .map(|h| h.track.track_id)
-            .collect();
+        let similar: Vec<i64> =
+            crate::library::similar::similar_hits(&db, 1, &SimilarOpts::default(), 25)
+                .unwrap()
+                .iter()
+                .map(|h| h.track.track_id)
+                .collect();
         assert_eq!(ids, similar);
         let ex: HashSet<i64> = [2].into_iter().collect();
         let r = suggest(&db, 1, &ex, &w, &opts).unwrap();
-        assert_eq!(r.items.iter().map(|s| s.track.track_id).collect::<Vec<_>>(), vec![4, 3]);
-        let o = SuggestOpts { key_compatible: true, ..Default::default() };
+        assert_eq!(
+            r.items.iter().map(|s| s.track.track_id).collect::<Vec<_>>(),
+            vec![4, 3]
+        );
+        let o = SuggestOpts {
+            key_compatible: true,
+            ..Default::default()
+        };
         let r = suggest(&db, 1, &HashSet::new(), &w, &o).unwrap();
-        assert_eq!(r.items.iter().map(|s| s.track.track_id).collect::<Vec<_>>(), vec![2, 4]);
+        assert_eq!(
+            r.items.iter().map(|s| s.track.track_id).collect::<Vec<_>>(),
+            vec![2, 4]
+        );
         // 未解析の基準曲は空 + フラグ。
         db.conn
             .execute("INSERT INTO tracks (track_id, persistent_id, name, file_exists) VALUES (9, 'X9', 'N', 1)", [])
@@ -845,14 +887,23 @@ mod tests {
         assert_eq!(ids(&db, &opts), vec![4, 2, 3]);
         // 再解析でベクトルが遠くなると順位が下がる。
         db.conn
-            .execute("UPDATE track_analysis SET vector = '[0.9, 0.9]' WHERE track_id = 4", [])
+            .execute(
+                "UPDATE track_analysis SET vector = '[0.9, 0.9]' WHERE track_id = 4",
+                [],
+            )
             .unwrap();
         assert_eq!(ids(&db, &opts), vec![2, 3, 4]);
         // Key 上書きが Key 互換の絞り込みに効く。
-        let keyed = SuggestOpts { key_compatible: true, ..Default::default() };
+        let keyed = SuggestOpts {
+            key_compatible: true,
+            ..Default::default()
+        };
         assert_eq!(ids(&db, &keyed), vec![2, 4]);
         db.conn
-            .execute("UPDATE tracks SET key_camelot_user = '8A' WHERE track_id = 3", [])
+            .execute(
+                "UPDATE tracks SET key_camelot_user = '8A' WHERE track_id = 3",
+                [],
+            )
             .unwrap();
         assert_eq!(ids(&db, &keyed), vec![2, 3, 4]);
         // 削除した曲は出ない。
@@ -868,7 +919,9 @@ mod tests {
         let db = Database::open_memory().unwrap();
         seed_library(&db, 1, 1500, 297);
         // ライブラリから消えた曲 (解析結果だけ残る) は、前と同じく出さない。
-        db.conn.execute("DELETE FROM tracks WHERE track_id IN (3, 5, 8)", []).unwrap();
+        db.conn
+            .execute("DELETE FROM tracks WHERE track_id IN (3, 5, 8)", [])
+            .unwrap();
         let weights = [
             SuggestWeights::default(),
             SuggestWeights {
@@ -882,15 +935,34 @@ mod tests {
         ];
         let opts = [
             SuggestOpts::default(),
-            SuggestOpts { limit: 200, ..Default::default() },
-            SuggestOpts { limit: 30, key_compatible: true, bpm_tol: Some(0.06), energy_dir: Some(EnergyDir::Up) },
-            SuggestOpts { limit: 50, energy_dir: Some(EnergyDir::Keep), ..Default::default() },
-            SuggestOpts { limit: 12, bpm_tol: Some(0.03), energy_dir: Some(EnergyDir::Down), ..Default::default() },
+            SuggestOpts {
+                limit: 200,
+                ..Default::default()
+            },
+            SuggestOpts {
+                limit: 30,
+                key_compatible: true,
+                bpm_tol: Some(0.06),
+                energy_dir: Some(EnergyDir::Up),
+            },
+            SuggestOpts {
+                limit: 50,
+                energy_dir: Some(EnergyDir::Keep),
+                ..Default::default()
+            },
+            SuggestOpts {
+                limit: 12,
+                bpm_tol: Some(0.03),
+                energy_dir: Some(EnergyDir::Down),
+                ..Default::default()
+            },
         ];
         let mut rng = Rng(42);
         let mut compared = 0;
         for base in [1i64, 2, 3, 7, 10, 99, 500, 1234, 1500, 9999] {
-            let exclude: HashSet<i64> = (0..rng.below(40)).map(|_| 1 + rng.below(1500) as i64).collect();
+            let exclude: HashSet<i64> = (0..rng.below(40))
+                .map(|_| 1 + rng.below(1500) as i64)
+                .collect();
             for w in &weights {
                 for o in &opts {
                     let new = suggest(&db, base, &exclude, w, o).unwrap();

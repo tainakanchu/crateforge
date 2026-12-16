@@ -629,7 +629,11 @@ impl Database {
     /// (同じ ID を 2 回渡せば 2 つ目の出現も外れる)。入っていない ID は無視する。
     /// 詰め直しは最後に 1 回だけ行い、既存の sort_index の飛びはそのまま保つ。
     /// 実際に削除した行数を返す。
-    pub fn remove_tracks_from_playlist(&self, playlist_id: i64, track_ids: &[i64]) -> Result<usize> {
+    pub fn remove_tracks_from_playlist(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+    ) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         // 削除した行の (元の) sort_index。詰め直しの量を数えるのに使う。
         let mut removed: Vec<i64> = Vec::new();
@@ -1139,9 +1143,15 @@ mod tests {
         assert_eq!(pl_ids(&db, Some("rating:4-5")), vec![1, 3]);
         assert_eq!(pl_ids(&db, Some("genre:house time")), vec![1]);
         // プレイリスト外の曲は絞り込みにヒットしても返らない。
-        assert_eq!(pl_ids(&db, Some("album:\"human after all\"")), Vec::<i64>::new());
+        assert_eq!(
+            pl_ids(&db, Some("album:\"human after all\"")),
+            Vec::<i64>::new()
+        );
         // 値は必ずバインドされる。
-        assert_eq!(pl_ids(&db, Some("artist:\"'; DROP TABLE tracks; --\"")), Vec::<i64>::new());
+        assert_eq!(
+            pl_ids(&db, Some("artist:\"'; DROP TABLE tracks; --\"")),
+            Vec::<i64>::new()
+        );
         assert_eq!(pl_ids(&db, None), vec![1, 2, 3]);
     }
 

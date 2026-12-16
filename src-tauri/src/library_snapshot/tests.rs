@@ -77,7 +77,11 @@ fn paths_of(snap: &SnapshotFiles) -> Vec<String> {
 
 fn artist_path(name: &str) -> String {
     let s = paths::sanitize_name(name);
-    format!("artists/{}/{}.json", paths::bucket_for(&s.to_lowercase()), s)
+    format!(
+        "artists/{}/{}.json",
+        paths::bucket_for(&s.to_lowercase()),
+        s
+    )
 }
 
 #[test]
@@ -228,7 +232,10 @@ fn smart_criteria_location_values_are_redacted() {
     assert_eq!(c["rules"][0]["field"], "location");
     assert_eq!(c["rules"][0]["value"], "<redacted>");
     assert_eq!(c["groups"][0]["rules"][0]["value"], "IDM"); // location 以外はそのまま
-    assert_eq!(c["groups"][0]["groups"][0]["rules"][0]["value"], "<redacted>");
+    assert_eq!(
+        c["groups"][0]["groups"][0]["rules"][0]["value"],
+        "<redacted>"
+    );
     // パースできない条件は出さない。
     let broken: serde_json::Value =
         serde_json::from_str(file(&snap, "playlists/Broken.json")).unwrap();
@@ -269,8 +276,17 @@ fn colliding_names_share_one_file() {
         serde_json::from_str(file(&snap, &artist_path("the band"))).unwrap();
     assert_eq!(band["artists"].as_array().unwrap().len(), 1);
     assert_eq!(band["artists"][0]["name"], "the band");
-    assert_eq!(band["artists"][0]["albums"][0]["tracks"].as_array().unwrap().len(), 3);
-    assert_eq!(band["artists"][0]["albums"][0]["tracks"][0]["artist"], "The Band");
+    assert_eq!(
+        band["artists"][0]["albums"][0]["tracks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        band["artists"][0]["albums"][0]["tracks"][0]["artist"],
+        "The Band"
+    );
 }
 
 #[test]
@@ -302,8 +318,13 @@ fn auto_run_is_throttled() {
     assert!(!manual.skipped);
     // 31 分前の成功なら自動でも走る。
     let past = chrono::Utc::now().timestamp() - 31 * 60;
-    db.set_state(LAST_ATTEMPT_STATE_KEY, &past.to_string()).unwrap();
-    assert!(!export(&db, dir.path(), SnapshotSync::None, true).unwrap().skipped);
+    db.set_state(LAST_ATTEMPT_STATE_KEY, &past.to_string())
+        .unwrap();
+    assert!(
+        !export(&db, dir.path(), SnapshotSync::None, true)
+            .unwrap()
+            .skipped
+    );
 }
 
 #[test]
@@ -334,9 +355,15 @@ fn deletions_are_mirrored_without_touching_other_files() {
     assert!(bob.exists());
 
     // Bob の曲が消えたら Bob のファイルとバケットのディレクトリも消える。
-    db.conn.execute("DELETE FROM tracks WHERE track_id = 4", []).unwrap();
-    db.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id = 21", []).unwrap();
-    db.conn.execute("DELETE FROM playlists WHERE playlist_id IN (20, 21)", []).unwrap();
+    db.conn
+        .execute("DELETE FROM tracks WHERE track_id = 4", [])
+        .unwrap();
+    db.conn
+        .execute("DELETE FROM playlist_tracks WHERE playlist_id = 21", [])
+        .unwrap();
+    db.conn
+        .execute("DELETE FROM playlists WHERE playlist_id IN (20, 21)", [])
+        .unwrap();
     let r = export(&db, root, SnapshotSync::None, false).unwrap();
     assert_eq!(r.files_deleted, 2); // Bob + 2026_01 Club
     assert!(!bob.exists());
@@ -349,7 +376,10 @@ fn deletions_are_mirrored_without_touching_other_files() {
         assert!(!bucket.exists());
     }
     assert!(!root.join("playlists/Gigs").exists());
-    assert_eq!(std::fs::read_to_string(root.join("NOTES.md")).unwrap(), "mine");
+    assert_eq!(
+        std::fs::read_to_string(root.join("NOTES.md")).unwrap(),
+        "mine"
+    );
     assert!(root.join(".git/HEAD").exists());
     assert!(root.join(".git/artists/x.json").exists());
     assert!(root.join("artists/keep.txt").exists());
@@ -368,7 +398,9 @@ fn case_only_rename_is_rewritten() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     export(&db, dir.path(), SnapshotSync::None, false).unwrap();
-    db.conn.execute("UPDATE tracks SET artist = 'ABC'", []).unwrap();
+    db.conn
+        .execute("UPDATE tracks SET artist = 'ABC'", [])
+        .unwrap();
     let r = export(&db, dir.path(), SnapshotSync::None, false).unwrap();
     assert_eq!(r.files_deleted, 0);
     let p = dir.path().join(artist_path("ABC"));
@@ -462,7 +494,9 @@ fn git_sync_commits_and_pushes() {
     assert!(!r2.pushed);
 
     // 変更があれば 2 つ目のコミット。
-    db.conn.execute("UPDATE tracks SET rating = 100 WHERE track_id = 4", []).unwrap();
+    db.conn
+        .execute("UPDATE tracks SET rating = 100 WHERE track_id = 4", [])
+        .unwrap();
     let r3 = export(&db, &work, SnapshotSync::Git, false).unwrap();
     assert!(r3.committed.is_some());
     assert!(r3.pushed);
@@ -490,11 +524,13 @@ fn git_sync_without_upstream_commits_only_snapshot_paths() {
     assert!(r.committed.is_some());
     assert!(!r.pushed);
     assert!(!r.visibility_unknown); // push していない
-    // 2 回目以降、root にほかのファイルがあってもコミットしない (ステージ済みのものも含む)。
+                                    // 2 回目以降、root にほかのファイルがあってもコミットしない (ステージ済みのものも含む)。
     std::fs::write(work.join("outside.txt"), "x").unwrap();
     std::fs::write(work.join("staged.txt"), "y").unwrap();
     sh_git(work, &["add", "staged.txt"]);
-    db.conn.execute("UPDATE tracks SET rating = 20 WHERE track_id = 4", []).unwrap();
+    db.conn
+        .execute("UPDATE tracks SET rating = 20 WHERE track_id = 4", [])
+        .unwrap();
     let r2 = export(&db, work, SnapshotSync::Git, false).unwrap();
     assert!(r2.committed.is_some());
     let files = sh_git(work, &["ls-tree", "-r", "--name-only", "HEAD"]);
@@ -533,7 +569,9 @@ fn git_sync_detached_head_does_nothing() {
     export(&db, work, SnapshotSync::Git, false).unwrap();
     let head = sh_git(work, &["rev-parse", "HEAD"]);
     sh_git(work, &["checkout", "-q", "--detach"]);
-    db.conn.execute("UPDATE tracks SET rating = 40 WHERE track_id = 4", []).unwrap();
+    db.conn
+        .execute("UPDATE tracks SET rating = 40 WHERE track_id = 4", [])
+        .unwrap();
     let r = export(&db, work, SnapshotSync::Git, false).unwrap();
     assert_eq!(r.committed, None);
     assert!(!r.pushed);
@@ -566,10 +604,15 @@ fn git_push_rejected_by_remote_changes_suggests_rebase() {
     sh_git(&other, &["config", "user.email", "other@example.com"]);
     std::fs::write(other.join("NOTE.txt"), "x").unwrap();
     sh_git(&other, &["add", "NOTE.txt"]);
-    sh_git(&other, &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "other"]);
+    sh_git(
+        &other,
+        &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "other"],
+    );
     sh_git(&other, &["push", "-q"]);
 
-    db.conn.execute("UPDATE tracks SET rating = 60 WHERE track_id = 4", []).unwrap();
+    db.conn
+        .execute("UPDATE tracks SET rating = 60 WHERE track_id = 4", [])
+        .unwrap();
     let err = export(&db, &work, SnapshotSync::Git, false).unwrap_err();
     assert!(err.contains("git pull --rebase"), "{err}");
 }
@@ -607,7 +650,10 @@ fn rejects_root_with_foreign_index_json() {
     // パースできない index.json も拒否。
     std::fs::write(root.join("index.json"), "not json").unwrap();
     assert!(export(&db, root, SnapshotSync::None, false).is_err());
-    assert_eq!(std::fs::read_to_string(root.join("index.json")).unwrap(), "not json");
+    assert_eq!(
+        std::fs::read_to_string(root.join("index.json")).unwrap(),
+        "not json"
+    );
 }
 
 #[test]
@@ -637,7 +683,12 @@ fn accepts_fresh_clone_like_root() {
     assert!(root.join("index.json").exists());
     assert!(root.join("LICENSE").exists());
     // 2 回目は自分の index.json があるので通る。
-    assert_eq!(export(&db, root, SnapshotSync::None, false).unwrap().files_written, 0);
+    assert_eq!(
+        export(&db, root, SnapshotSync::None, false)
+            .unwrap()
+            .files_written,
+        0
+    );
     // 空のフォルダ (存在しないフォルダも) は通る。
     let empty = tempfile::tempdir().unwrap();
     assert!(export(&db, empty.path(), SnapshotSync::None, false).is_ok());
@@ -655,7 +706,10 @@ fn rejects_first_run_root_with_other_files() {
     let err = export(&db, root, SnapshotSync::None, false).unwrap_err();
     assert!(err.contains("crateforge 以外のファイル"), "{err}");
     assert!(!root.join("index.json").exists());
-    assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "# mine\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        "# mine\n"
+    );
 }
 
 /// 書き出しが途中で止まり index.json が無い・壊れている状態でも、README のマーカーがあれば続きから書ける。
@@ -681,7 +735,9 @@ fn interrupted_write_is_recoverable_with_readme_marker() {
     std::fs::write(root.join("index.json"), "{ broken").unwrap();
     let r = export(&db, root, SnapshotSync::None, false).unwrap();
     assert_eq!(r.files_written, 1);
-    assert!(std::fs::read_to_string(root.join("index.json")).unwrap().contains("\"generator\": \"crateforge\""));
+    assert!(std::fs::read_to_string(root.join("index.json"))
+        .unwrap()
+        .contains("\"generator\": \"crateforge\""));
 
     // マーカーも index.json も無く artists に .json があるのは拒否 (従来どおり)。
     std::fs::remove_file(root.join("index.json")).unwrap();

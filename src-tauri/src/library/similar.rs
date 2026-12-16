@@ -38,8 +38,7 @@ pub fn similar_hits(
         Ok(tracks) => {
             // get_tracks_by_ids は入力順で、無い ID は飛ばす (重複 ID はその回数ぶん返す)。
             // 対応を取りやすいよう track_id で引けるようにしてから、順位の順に並べる。
-            let by_id: HashMap<i64, Track> =
-                tracks.into_iter().map(|t| (t.track_id, t)).collect();
+            let by_id: HashMap<i64, Track> = tracks.into_iter().map(|t| (t.track_id, t)).collect();
             Ok(ranked
                 .into_iter()
                 .filter_map(|(tid, distance)| {

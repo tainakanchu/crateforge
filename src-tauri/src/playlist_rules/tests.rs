@@ -429,7 +429,10 @@ fn forward_reference_is_rejected() {
     let db = db();
     let yaml = "namespace: Gen\nplaylists:\n  - name: A\n    match:\n      inPlaylist: {source: generated, name: B}\n  - name: B\n    match: {field: genre, equals: Rock}\n";
     let err = apply_rules(&db, yaml).unwrap_err();
-    assert!(err.contains("後ろで定義されたプレイリスト「B」を参照しています"), "{err}");
+    assert!(
+        err.contains("後ろで定義されたプレイリスト「B」を参照しています"),
+        "{err}"
+    );
     assert!(find(&db, "Gen").is_none(), "何も書かない");
 }
 

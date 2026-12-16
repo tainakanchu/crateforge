@@ -189,7 +189,8 @@ where
             if r.status == ItemStatus::Failed {
                 crate::elog!(
                     "convert-replace: track {track_id} failed: {:?} {:?}",
-                    r.reason, r.message
+                    r.reason,
+                    r.message
                 );
             }
             update(&id, |j| {
@@ -225,10 +226,26 @@ mod tests {
     fn job_reports_per_track_results_and_finishes() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(dir.path()).unwrap();
-        let p = dir.path().join("missing.flac").to_string_lossy().to_string();
+        let p = dir
+            .path()
+            .join("missing.flac")
+            .to_string_lossy()
+            .to_string();
         let id = db
             .add_imported_track(
-                Some("Gone"), None, None, None, None, None, None, None, None, None, None, &p, &p,
+                Some("Gone"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &p,
+                &p,
             )
             .unwrap();
         drop(db);

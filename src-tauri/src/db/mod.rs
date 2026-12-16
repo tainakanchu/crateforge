@@ -1,5 +1,7 @@
 pub mod activity;
 pub mod analysis;
+#[cfg(test)]
+mod analysis_cache_tests;
 pub mod backup;
 pub mod duplicates;
 pub mod generation;
@@ -12,8 +14,6 @@ pub mod stats;
 pub mod sync;
 pub mod tags;
 pub mod tracks;
-#[cfg(test)]
-mod analysis_cache_tests;
 #[cfg(test)]
 mod windowed_list_tests;
 
@@ -1455,7 +1455,10 @@ mod tests {
             "cg_tracks_delete",
             "cg_tracks_update_analysis_v2",
         ] {
-            assert!(triggers.contains(name), "trigger {name} missing: {triggers:?}");
+            assert!(
+                triggers.contains(name),
+                "trigger {name} missing: {triggers:?}"
+            );
         }
 
         let gen = |conn: &Connection| generation::current(conn, "analysis").unwrap().value;
@@ -1479,7 +1482,8 @@ mod tests {
         .unwrap();
         let g2 = gen(&conn);
         assert!(g2 > g1, "tracks / analysis insert");
-        conn.execute("DELETE FROM track_analysis WHERE track_id = 6", []).unwrap();
+        conn.execute("DELETE FROM track_analysis WHERE track_id = 6", [])
+            .unwrap();
         assert!(gen(&conn) > g2, "analysis delete");
     }
 

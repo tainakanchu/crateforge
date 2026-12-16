@@ -74,14 +74,12 @@ mod tests {
         assert_eq!(rows, vec!["ok".to_string()]);
 
         // データも引き継がれている。
-        let conn = Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
+        let conn =
+            Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let value: String = conn
-            .query_row(
-                "SELECT value FROM app_state WHERE key = 'foo'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT value FROM app_state WHERE key = 'foo'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(value, "bar");
     }
@@ -118,7 +116,11 @@ mod tests {
     fn check_integrity_at_detects_non_database_file() {
         let dir = tempfile::tempdir().unwrap();
         let bogus = dir.path().join("not-a-db.db");
-        std::fs::write(&bogus, b"this is not a sqlite file at all, just plain bytes").unwrap();
+        std::fs::write(
+            &bogus,
+            b"this is not a sqlite file at all, just plain bytes",
+        )
+        .unwrap();
         // ヘッダ不正なファイルは integrity_check 自体がエラーを返す (open は
         // 遅延評価なので、実際に読みに行く prepare/query の段階で失敗する)。
         assert!(check_integrity_at(&bogus).is_err());

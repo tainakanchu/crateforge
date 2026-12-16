@@ -173,7 +173,9 @@ impl Converter<'_> {
             ),
             Err(reason) => {
                 // 旧評価器と同じく、解決できない参照は「どの曲も含まない」扱い。
-                self.warn(format!("{reason}。この inPlaylist 条件はどの曲にも一致しません"));
+                self.warn(format!(
+                    "{reason}。この inPlaylist 条件はどの曲にも一致しません"
+                ));
                 Node::Const(negate)
             }
         }
@@ -210,9 +212,7 @@ impl Converter<'_> {
 
         if let Some(needle) = &c.contains {
             if field == "rating" {
-                self.warn(
-                    "rating の contains は 0–100 ではなく星の数 (0–5) で判定します".into(),
-                );
+                self.warn("rating の contains は 0–100 ではなく星の数 (0–5) で判定します".into());
             }
             let op = if negate {
                 SmartOp::NotContains
@@ -616,7 +616,13 @@ mod tests {
         assert!(w.is_empty());
         assert_eq!(c.rules, vec![r("rating", SmartOp::Is, "3.0")]);
         let mut t = track(1);
-        for (rating, want) in [(60, true), (70, false), (65, false), (59, false), (80, false)] {
+        for (rating, want) in [
+            (60, true),
+            (70, false),
+            (65, false),
+            (59, false),
+            (80, false),
+        ] {
             t.rating = Some(rating);
             assert_eq!(matches(&t, &c), want, "equals 60 vs {rating}");
         }
@@ -625,7 +631,12 @@ mod tests {
 
         // 否定: その値でない曲と、rating の無い曲。
         let (c, _) = convert_one("not:\n  field: rating\n  equals: 60");
-        for (rating, want) in [(Some(60), false), (Some(70), true), (Some(40), true), (None, true)] {
+        for (rating, want) in [
+            (Some(60), false),
+            (Some(70), true),
+            (Some(40), true),
+            (None, true),
+        ] {
             t.rating = rating;
             assert_eq!(matches(&t, &c), want, "not equals 60 vs {rating:?}");
         }
@@ -637,7 +648,12 @@ mod tests {
             assert_eq!(matches(&t, &c), want, "in [60, 100] vs {rating}");
         }
         let (c, _) = convert_one("not:\n  field: rating\n  in: [60, 100]");
-        for (rating, want) in [(Some(60), false), (Some(100), false), (Some(70), true), (None, true)] {
+        for (rating, want) in [
+            (Some(60), false),
+            (Some(100), false),
+            (Some(70), true),
+            (None, true),
+        ] {
             t.rating = rating;
             assert_eq!(matches(&t, &c), want, "not in [60, 100] vs {rating:?}");
         }
@@ -708,7 +724,10 @@ mod tests {
         assert!(c.match_all);
         assert_eq!(
             c.rules,
-            vec![r("rating", SmartOp::Gte, "3.0"), r("bpm", SmartOp::Gt, "100")]
+            vec![
+                r("rating", SmartOp::Gte, "3.0"),
+                r("bpm", SmartOp::Gt, "100")
+            ]
         );
         assert_eq!(c.groups.len(), 1);
         assert!(!c.groups[0].match_all);

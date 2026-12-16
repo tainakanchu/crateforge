@@ -223,7 +223,10 @@ mod tests {
             ..Default::default()
         };
         let err = apply_track_edit(&db, 1, &edit).unwrap_err();
-        assert!(matches!(err, EditError::Invalid(InvalidTrackEdit::Key(_))), "{err:?}");
+        assert!(
+            matches!(err, EditError::Invalid(InvalidTrackEdit::Key(_))),
+            "{err:?}"
+        );
         assert_eq!(err.to_string(), "invalid Camelot key: 13Z");
         let track = db.get_track_by_track_id(1).unwrap().unwrap();
         assert_eq!(track.name.as_deref(), Some("Old"));

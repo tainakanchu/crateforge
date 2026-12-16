@@ -235,10 +235,7 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(c.push(t0, plain(), W), PushAction::EmitNow(plain()));
         // 窓が明けた後の単発も遅らせない。
-        assert_eq!(
-            c.push(t0 + W, artwork(), W),
-            PushAction::EmitNow(artwork())
-        );
+        assert_eq!(c.push(t0 + W, artwork(), W), PushAction::EmitNow(artwork()));
     }
 
     #[test]
@@ -247,7 +244,10 @@ mod tests {
         let t0 = Instant::now();
         assert!(matches!(c.push(t0, plain(), W), PushAction::EmitNow(_)));
         let ms = Duration::from_millis;
-        assert_eq!(c.push(t0 + ms(10), plain(), W), PushAction::ArmTimer(t0 + W));
+        assert_eq!(
+            c.push(t0 + ms(10), plain(), W),
+            PushAction::ArmTimer(t0 + W)
+        );
         // 2 件目以降はまとめるだけ (タイマーを仕掛け直さない)。
         for i in 2..100 {
             assert_eq!(c.push(t0 + ms(10 + i), plain(), W), PushAction::Merged);

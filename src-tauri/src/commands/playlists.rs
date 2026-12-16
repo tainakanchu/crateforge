@@ -300,7 +300,12 @@ pub fn reorder_playlist_tracks(
     let mut journal = activity::journal(activity_group);
     let outcome = journal
         .playlist_tracks(&db, playlist_id, || {
-            playlist_edit::reorder_tracks_from(&db, playlist_id, &base_track_ids, &ordered_track_ids)
+            playlist_edit::reorder_tracks_from(
+                &db,
+                playlist_id,
+                &base_track_ids,
+                &ordered_track_ids,
+            )
         })
         .map_err(|e| e.to_string())?;
     activity::commit(&app, &db, journal);

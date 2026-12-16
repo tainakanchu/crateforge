@@ -455,19 +455,17 @@ impl Decoder {
             SECONDS_PER_WEEK => Some((n, RelativeUnit::Week)),
             SECONDS_PER_MONTH => Some((n, RelativeUnit::Month)),
             // ほかの秒数でも日の倍数なら日数で表す。
-            u if u > 0 && u % SECONDS_PER_DAY == 0 => {
-                n.checked_mul(u / SECONDS_PER_DAY).map(|d| (d, RelativeUnit::Day))
-            }
+            u if u > 0 && u % SECONDS_PER_DAY == 0 => n
+                .checked_mul(u / SECONDS_PER_DAY)
+                .map(|d| (d, RelativeUnit::Day)),
             _ => None,
         };
-        let Some((n, unit)) = converted
-            .and_then(|(n, unit)| {
-                u32::try_from(n)
-                    .ok()
-                    .filter(|n| *n > 0 && *n <= unit.max_count())
-                    .map(|n| (n, unit))
-            })
-        else {
+        let Some((n, unit)) = converted.and_then(|(n, unit)| {
+            u32::try_from(n)
+                .ok()
+                .filter(|n| *n > 0 && *n <= unit.max_count())
+                .map(|n| (n, unit))
+        }) else {
             return self.unsupported(format!(
                 "{name} の相対日付 (件数 {}・単位 {unit} 秒) は未対応のため除外しました",
                 count as i64
