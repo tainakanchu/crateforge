@@ -222,23 +222,10 @@ pub fn install_tray(app: &AppHandle) {
 /// メインウィンドウが無いときは OS 通知も出す (ウィンドウがあればフロントの承認ダイアログが出る)。
 /// 通知を出せなければ、標準出力とログだけになる。
 pub fn spawn_pairing_notifier(app: &AppHandle, ctx: &crate::app_ctx::AppCtx) {
-    let mut events = ctx.events.subscribe();
     let app = app.clone();
-    crate::rt::spawn(async move {
-        use tokio::sync::broadcast::error::RecvError;
-        loop {
-            match events.recv().await {
-                Ok(ev) if ev.event == "pairing-requested" => {
-                    let line = crate::server_mode::pairing_request_line(&ev.data);
-                    crate::logging::write_line("info", &line);
-                    crate::server_mode::say(&line);
-                    if app.get_webview_window(MAIN_WINDOW).is_none() {
-                        notify_pairing(&app, &ev.data);
-                    }
-                }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
+    crate::server_mode::spawn_pairing_logger(ctx.events.subscribe(), move |data| {
+        if app.get_webview_window(MAIN_WINDOW).is_none() {
+            notify_pairing(&app, data);
         }
     });
 }

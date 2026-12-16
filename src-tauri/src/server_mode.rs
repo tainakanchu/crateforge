@@ -165,6 +165,30 @@ pub fn pairing_request_line(data: &serde_json::Value) -> String {
     )
 }
 
+/// `pairing-requested` を購読して、標準出力とログに [`pairing_request_line`] の行を出し続ける
+/// (ヘッドレスとトレイ常駐で共通)。行を出したあとに `extra` を呼ぶ (トレイは OS 通知を足す)。
+/// 購読 (`events`) は、取りこぼしを避けたい時点で呼び出し側が先に作っておく。
+pub(crate) fn spawn_pairing_logger(
+    mut events: tokio::sync::broadcast::Receiver<crate::app_ctx::ServerEvent>,
+    extra: impl Fn(&serde_json::Value) + Send + 'static,
+) {
+    crate::rt::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match events.recv().await {
+                Ok(ev) if ev.event == "pairing-requested" => {
+                    let line = pairing_request_line(&ev.data);
+                    crate::logging::write_line("info", &line);
+                    say(&line);
+                    extra(&ev.data);
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 /// `server.lock` が取れなかった (同じデータでほかのサーバーかデスクトップが動いている) ときの文言。
 pub fn lock_busy_message(app_data_dir: &Path) -> String {
     format!(
@@ -256,7 +280,7 @@ pub fn run(args: ServerArgs) -> i32 {
     let analyzer = crate::analyzer::Analyzer::new(ctx.clone());
 
     // 7. の購読はサーバー起動より前に始める (起動直後のペアリング要求を取りこぼさないため)。
-    let mut events = ctx.events.subscribe();
+    let events = ctx.events.subscribe();
 
     // 5. API サーバー。
     let services = crate::api::ApiServices {
@@ -288,20 +312,7 @@ pub fn run(args: ServerArgs) -> i32 {
     }
 
     // 7. ペアリング要求を標準出力とログに出す (承認する画面が無いので、承認のしかたも添える)。
-    crate::rt::spawn(async move {
-        use tokio::sync::broadcast::error::RecvError;
-        loop {
-            match events.recv().await {
-                Ok(ev) if ev.event == "pairing-requested" => {
-                    let msg = pairing_request_line(&ev.data);
-                    crate::logging::write_line("info", &msg);
-                    say(&msg);
-                }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
-            }
-        }
-    });
+    spawn_pairing_logger(events, |_| {});
 
     // 8. Ctrl+C / SIGTERM でグレースフルに止める。`ServerControl::stop` は中で block_on するので、
     //    待ち合わせの block_on を抜けてから呼ぶ (入れ子の block_on は panic する)。
