@@ -9,6 +9,8 @@ pub(crate) mod list_cache;
 pub mod playback;
 pub mod playlists;
 pub mod schema;
+#[cfg(test)]
+mod search_smart_tests;
 pub mod smart_eval;
 pub mod stats;
 pub mod sync;

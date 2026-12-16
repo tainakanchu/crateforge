@@ -8,6 +8,9 @@ use super::Database;
 use crate::itunes_xml::parser::RawTrack;
 use crate::metadata::tech::TechMeta;
 use crate::models::{AlbumRow, ArtistRow, GenreTagCount, Track, TrackEdit};
+#[cfg(test)]
+use crate::search_query::{compatible_camelot_keys, tokenize_query};
+use crate::search_query::{parse_query, SearchTerm};
 
 /// [`row_to_track`] が読む `tracks` の列 (この順)。Track を返す SELECT はすべてこれを使い、
 /// 列の足し忘れ (row_to_track が `InvalidColumnIndex` で落ちる) を 1 か所で防ぐ。
@@ -474,18 +477,6 @@ fn row_to_album_row(r: &rusqlite::Row) -> rusqlite::Result<AlbumRow> {
     })
 }
 
-/// フィールド検索で使える「テキスト列」(部分一致) の別名 → 実カラム名。
-/// ここに無いキーは通常のフリーテキストとして扱う。列名はこの表の右辺 (固定文字列) しか
-/// SQL に埋めないため、インジェクションの余地は無い。
-/// `genre:` はここに入れない: 部分一致ではなくタグ単位の一致 ([`genre_has_tags`])。
-const TEXT_FIELDS: [(&str, &str); 5] = [
-    ("artist", "artist"),
-    ("album", "album"),
-    ("albumartist", "album_artist"),
-    ("album_artist", "album_artist"),
-    ("comment", "comments"),
-];
-
 /// `search_text` 相当の式を、任意のテーブル別名付きで組み立てる。
 /// `prefix` は "" (別名なし) か "t." のような別名 + ドット。
 /// prefix が空のときは定数 `SEARCH_TEXT_EXPR` と完全に一致する (テストで保証)。
@@ -497,33 +488,9 @@ fn search_text_expr(prefix: &str) -> String {
         .join("||char(10)||")
 }
 
-/// 検索クエリをトークンに分解する。空白区切りだが、二重引用符で囲まれた範囲は
-/// 空白を含めて 1 トークンにまとめる (`artist:"daft punk"` → `artist:daft punk`)。
-/// 引用符自体はトークンに残さない。閉じ引用符が無い場合は行末までを 1 トークンとみなす。
-fn tokenize_query(query: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quote = false;
-    for ch in query.chars() {
-        match ch {
-            '"' => in_quote = !in_quote,
-            c if c.is_whitespace() && !in_quote => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
 /// テキスト列 1 本に対する部分一致句。フリーテキスト検索と同じ fold レベルで畳むので、
 /// `artist:サクラ` と `artist:さくら` が同じ結果になる (Standard 時)。
-/// `col` は `TEXT_FIELDS` の右辺 (固定文字列) のみ。値は必ずバインドする。
+/// `col` は `search_query::TextColumn::column` の固定文字列のみ。値は必ずバインドする。
 fn text_like_clause(
     prefix: &str,
     col: &str,
@@ -567,196 +534,167 @@ fn text_eq_clause(
     }
 }
 
-/// "2015-2020" → (2015,2020)、"2018" → (2018,2018)。整数の単一値/範囲。
-fn parse_int_range(s: &str) -> Option<(i64, i64)> {
-    let s = s.trim();
-    if let Some((a, b)) = s.split_once('-') {
-        let lo: i64 = a.trim().parse().ok()?;
-        let hi: i64 = b.trim().parse().ok()?;
-        Some((lo.min(hi), lo.max(hi)))
-    } else {
-        let v: i64 = s.parse().ok()?;
-        Some((v, v))
-    }
-}
-
-/// `yes`/`no` 系の真偽値を解釈する。
-fn parse_bool(s: &str) -> Option<bool> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "yes" | "y" | "true" | "1" | "on" => Some(true),
-        "no" | "n" | "false" | "0" | "off" => Some(false),
-        _ => None,
-    }
-}
-
-/// Camelot キー `base` (例 "8A") とハーモニックに互換なキーを、Camelot ホイール
-/// 24 キーから列挙する。判定は analyzer::similarity::camelot_compatible をそのまま
-/// 使う (同番号 = 同キー/平行調、隣接番号 ±1 で同種、環状)。
-/// `base` が Camelot として解釈できなければ None。
-fn compatible_camelot_keys(base: &str) -> Option<Vec<String>> {
-    use crate::analyzer::similarity::{camelot_compatible, parse_camelot};
-    // Camelot / Open Key / Classic のいずれの表記でも受け付ける。
-    let base = crate::analyzer::similarity::normalize_key_to_camelot(base)?;
-    parse_camelot(&base)?;
-    let keys: Vec<String> = (1..=12u8)
-        .flat_map(|n| ["A", "B"].map(move |m| format!("{n}{m}")))
-        .filter(|k| camelot_compatible(&base, k))
-        .collect();
-    if keys.is_empty() {
-        None
-    } else {
-        Some(keys)
-    }
-}
-
-/// 検索トークンがフィールド指定 (`bpm:` `key:` `energy:` `artist:` `album:` `albumartist:`
-/// `genre:` `year:` `rating:` `comment:` `analyzed:` `missing:` `tag:`) なら (SQL 句, バインド値) を返す。
-/// `key:` は Camelot (8A) / Open Key (1m) / Classic (Am, F#m, Db) のどれでも指定でき、
-/// `key:compat:8A` の形でハーモニック互換キー一括指定もできる。
-/// 解釈できないキー/値なら None を返し、呼び出し側でフリーテキストとして扱う。
+/// 検索の 1 トークン (解釈済み) を SQL の句とバインド値にする。
 /// `prefix` は tracks テーブルの別名 + ドット ("tracks." / "t.")。
 /// SQL に埋め込むのは固定文字列だけで、ユーザー入力は必ずバインドする。
-fn parse_field_filter(
-    tok: &str,
+fn term_clause(
+    term: &SearchTerm,
     level: crate::text_fold::FoldLevel,
     prefix: &str,
-) -> Option<(String, Vec<rusqlite::types::Value>)> {
+) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
-    let (kind, val) = tok.split_once(':')?;
-    let kind = kind.to_ascii_lowercase();
-    if let Some((_, col)) = TEXT_FIELDS.iter().find(|(k, _)| *k == kind) {
-        let v = val.trim();
-        if v.is_empty() {
-            return None;
+    match term {
+        SearchTerm::Text(tok) => free_text_clause(tok, level, prefix),
+        SearchTerm::TextField { column, value } => {
+            let (clause, bind) = text_like_clause(prefix, column.column(), value, level);
+            (clause, vec![bind])
         }
-        let (clause, bind) = text_like_clause(prefix, col, v, level);
-        return Some((clause, vec![bind]));
-    }
-    match kind.as_str() {
-        // ジャンルはタグ単位の完全一致 (docs/genre/design.md §3)。タグを含まない値は
-        // フィールド指定として扱わない (ほかのテキスト項目の空の値と同じ)。
-        "genre" => {
-            if split_genre_tags(val).is_empty() {
-                return None;
-            }
+        // ジャンルはタグ単位の完全一致 (docs/genre/design.md §3)。
+        SearchTerm::Genre(val) => {
             let (clause, bind) = genre_tag_clause(prefix, val, level);
-            Some((clause, vec![bind]))
+            (clause, vec![bind])
         }
-        "bpm" => {
-            let (lo, hi) = parse_range(val, 2.0)?;
-            Some((
-                // 実効 BPM (タグ ?? 解析値)。
-                format!("({} BETWEEN ? AND ?)", effective_bpm_expr(prefix)),
-                vec![Value::Real(lo), Value::Real(hi)],
-            ))
+        SearchTerm::Bpm { lo, hi } => (
+            // 実効 BPM (タグ ?? 解析値)。
+            format!("({} BETWEEN ? AND ?)", effective_bpm_expr(prefix)),
+            vec![Value::Real(*lo), Value::Real(*hi)],
+        ),
+        SearchTerm::Key { value, .. } => (
+            format!("({} = ?)", effective_key_expr(prefix)),
+            vec![Value::Text(value.clone())],
+        ),
+        // `key:compat:8A` — 8A とハーモニックに繋がるキー全部を IN (...) で並べる。
+        SearchTerm::KeyCompat(keys) => {
+            let holes = vec!["?"; keys.len()].join(",");
+            (
+                format!("({} IN ({holes}))", effective_key_expr(prefix)),
+                keys.iter().cloned().map(Value::Text).collect(),
+            )
         }
-        "key" => {
-            let raw_key = val.trim();
-            if raw_key.is_empty() {
-                return None;
-            }
-            // 実効キー = 手動上書き (tracks.key_camelot_user) ?? 解析値 (#172)。
-            // 上書きは未解析の曲にも付けられるので、解析行が無くても拾えるよう相関サブクエリで引く。
-            let effective = format!(
-                "UPPER(COALESCE({prefix}key_camelot_user, \
-                 (SELECT key_camelot FROM track_analysis WHERE track_id = {prefix}track_id)))"
-            );
-            // `key:compat:8A` — 8A とハーモニックに繋がるキー全部 (同キー / 平行調 /
-            // ホイール ±1) を IN (...) で並べる。
-            if raw_key.len() >= 7 && raw_key[..7].eq_ignore_ascii_case("compat:") {
-                let keys = compatible_camelot_keys(&raw_key[7..])?;
-                let holes = vec!["?"; keys.len()].join(",");
-                return Some((
-                    format!("({effective} IN ({holes}))"),
-                    keys.into_iter().map(Value::Text).collect(),
-                ));
-            }
-            // Camelot / Open Key / Classic を Camelot に正規化。解釈できない値は
-            // 従来どおり大文字化した生値で比較する (何にも一致しない)。
-            let k = crate::analyzer::similarity::normalize_key_to_camelot(raw_key)
-                .unwrap_or_else(|| raw_key.to_uppercase());
-            Some((format!("({effective} = ?)"), vec![Value::Text(k)]))
-        }
-        "energy" => {
-            let (lo, hi) = parse_energy_range(val)?;
-            Some((
-                format!(
-                    "{prefix}track_id IN (SELECT track_id FROM track_analysis WHERE energy BETWEEN ? AND ?)"
-                ),
-                vec![Value::Real(lo), Value::Real(hi)],
-            ))
-        }
-        "year" => {
-            let (lo, hi) = parse_int_range(val)?;
-            Some((
-                format!("({prefix}year BETWEEN ? AND ?)"),
-                vec![Value::Integer(lo), Value::Integer(hi)],
-            ))
-        }
-        "rating" => {
-            let (lo, hi) = crate::rating::parse_star_range(val)?;
-            Some((
-                format!("(COALESCE({prefix}rating, 0) BETWEEN ? AND ?)"),
-                vec![Value::Integer(lo), Value::Integer(hi)],
-            ))
-        }
-        "analyzed" => {
-            let yes = parse_bool(val)?;
-            let op = if yes { "EXISTS" } else { "NOT EXISTS" };
-            Some((
+        SearchTerm::Energy { lo, hi } => (
+            format!(
+                "{prefix}track_id IN (SELECT track_id FROM track_analysis WHERE energy BETWEEN ? AND ?)"
+            ),
+            vec![Value::Real(*lo), Value::Real(*hi)],
+        ),
+        SearchTerm::Year { lo, hi } => (
+            format!("({prefix}year BETWEEN ? AND ?)"),
+            vec![Value::Integer(*lo), Value::Integer(*hi)],
+        ),
+        // 未評価 (NULL) は 0 星として比べる (`rating:0` で未評価を拾える)。
+        SearchTerm::Rating { lo, hi } => (
+            format!("(COALESCE({prefix}rating, 0) BETWEEN ? AND ?)"),
+            vec![Value::Integer(*lo), Value::Integer(*hi)],
+        ),
+        SearchTerm::Analyzed(yes) => {
+            let op = if *yes { "EXISTS" } else { "NOT EXISTS" };
+            (
                 format!(
                     "{op} (SELECT 1 FROM track_analysis a WHERE a.track_id = {prefix}track_id)"
                 ),
                 Vec::new(),
-            ))
+            )
         }
         // missing:yes → 実ファイルが見つからない (リンク切れ) 曲、missing:no → ある曲。
         // file_exists は取り込み時とリンク切れ再チェックで更新される。
-        "missing" => {
-            let yes = parse_bool(val)?;
-            let op = if yes { "=" } else { "<>" };
-            Some((
+        SearchTerm::Missing(yes) => {
+            let op = if *yes { "=" } else { "<>" };
+            (
                 format!("(COALESCE({prefix}file_exists, 1) {op} 0)"),
                 Vec::new(),
-            ))
+            )
         }
-        // tag:bridge → value 一致 (namespace 問わず)
-        // tag:mood:dreamy → namespace + value 一致 (最初の ':' 以降を再度 parse)
-        "tag" => {
-            let rest = val.trim();
-            if rest.is_empty() {
-                return None;
-            }
-            let (ns_part, val_part) = match rest.split_once(':') {
-                Some((ns, v)) => (Some(ns.trim()), v.trim()),
-                None => (None, rest),
-            };
-            if val_part.is_empty() {
-                return None;
-            }
+        // tag:bridge → value 一致 (namespace 問わず)、tag:mood:dreamy → namespace + value 一致。
+        SearchTerm::Tag { namespace, value } => {
             let mut conds = String::new();
             let mut binds = Vec::new();
-            if let Some(ns) = ns_part {
+            if let Some(ns) = namespace {
                 let (c, b) = text_eq_clause("g.namespace", ns, level);
                 conds.push_str(&format!(" AND {c}"));
                 binds.push(b);
             }
-            let (c, b) = text_eq_clause("g.value", val_part, level);
+            let (c, b) = text_eq_clause("g.value", value, level);
             conds.push_str(&format!(" AND {c}"));
             binds.push(b);
-            Some((
+            (
                 format!(
                     "EXISTS (SELECT 1 FROM track_tags tt JOIN tags g ON g.id = tt.tag_id \
                      WHERE tt.track_id = {prefix}track_id{conds})"
                 ),
                 binds,
-            ))
+            )
         }
-        _ => None,
     }
 }
 
+/// 実効キー = 手動上書き (tracks.key_camelot_user) ?? 解析値 (#172) を大文字にした式。
+/// 上書きは未解析の曲にも付けられるので、解析行が無くても拾えるよう相関サブクエリで引く。
+fn effective_key_expr(prefix: &str) -> String {
+    format!(
+        "UPPER(COALESCE({prefix}key_camelot_user, \
+         (SELECT key_camelot FROM track_analysis WHERE track_id = {prefix}track_id)))"
+    )
+}
+
+/// フリーテキスト 1 トークンの句 (6 列のどれかへの部分一致)。
+fn free_text_clause(
+    tok: &str,
+    level: crate::text_fold::FoldLevel,
+    prefix: &str,
+) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+    let mut bind = Vec::new();
+    let clause = match level {
+        // 高速パス (既定): 事前計算済みの `search_text` (Standard で fold 済みの
+        // 6 列連結) 1 列だけを LIKE で見る。クエリ時の fold() UDF 呼び出しと
+        // 6 列 OR が消え、数万曲でも 1 列スキャンで済む。トークンも Standard で畳む。
+        // search_text が NULL の行 (バックフィル前 / 直 SQL 挿入など) のみ、安全網として
+        // その場で search_text 相当の式を評価する。通常は COALESCE が短絡し fold は走らない。
+        crate::text_fold::FoldLevel::Standard => {
+            let pat = format!(
+                "%{}%",
+                crate::text_fold::fold(tok, crate::text_fold::FoldLevel::Standard)
+            );
+            bind.push(Value::Text(pat));
+            format!(
+                "(COALESCE({prefix}search_text, {expr}) LIKE ?)",
+                expr = search_text_expr(prefix)
+            )
+        }
+        // Off: 従来どおり `col LIKE ?` に生トークンの `%..%` をバインド。
+        crate::text_fold::FoldLevel::Off => {
+            let pat = format!("%{}%", tok);
+            let group = SEARCH_COLS
+                .iter()
+                .map(|c| {
+                    bind.push(Value::Text(pat.clone()));
+                    format!("{prefix}{c} LIKE ?")
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            format!("({})", group)
+        }
+        // Light: search_text は Standard 固定なので使えない。列側を `fold(col, 1)` で
+        // 畳み、パターンも Rust 側で Light に畳んでからバインドする従来パス。
+        crate::text_fold::FoldLevel::Light => {
+            let pat = format!("%{}%", crate::text_fold::fold(tok, level));
+            let n = level.as_i64();
+            let group = SEARCH_COLS
+                .iter()
+                .map(|c| {
+                    bind.push(Value::Text(pat.clone()));
+                    format!("fold({prefix}{c}, {n}) LIKE ?")
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            format!("({})", group)
+        }
+    };
+    (clause, bind)
+}
+
 /// 検索クエリを WHERE 句の断片 (AND 結合前) とバインド値に変換する。
+/// 構文の解釈は [`crate::search_query::parse_query`] (スマートプレイリストへの変換と共有、#127)。
 /// フィールド指定トークンはそれぞれの絞り込みに、それ以外はフリーテキストの
 /// 部分一致になる。ライブラリ検索とプレイリスト内検索で同じ構文を共有するため、
 /// テーブル別名 `prefix` を引数で受ける。
@@ -765,90 +703,14 @@ pub(super) fn build_search_clauses(
     level: crate::text_fold::FoldLevel,
     prefix: &str,
 ) -> (Vec<String>, Vec<rusqlite::types::Value>) {
-    use rusqlite::types::Value;
     let mut clauses: Vec<String> = Vec::new();
-    let mut bind: Vec<Value> = Vec::new();
-    for tok in tokenize_query(query) {
-        if let Some((clause, mut binds)) = parse_field_filter(&tok, level, prefix) {
-            clauses.push(clause);
-            bind.append(&mut binds);
-            continue;
-        }
-        match level {
-            // 高速パス (既定): 事前計算済みの `search_text` (Standard で fold 済みの
-            // 6 列連結) 1 列だけを LIKE で見る。クエリ時の fold() UDF 呼び出しと
-            // 6 列 OR が消え、数万曲でも 1 列スキャンで済む。トークンも Standard で畳む。
-            // search_text が NULL の行 (バックフィル前 / 直 SQL 挿入など) のみ、安全網として
-            // その場で search_text 相当の式を評価する。通常は COALESCE が短絡し fold は走らない。
-            crate::text_fold::FoldLevel::Standard => {
-                let pat = format!(
-                    "%{}%",
-                    crate::text_fold::fold(&tok, crate::text_fold::FoldLevel::Standard)
-                );
-                bind.push(Value::Text(pat));
-                clauses.push(format!(
-                    "(COALESCE({prefix}search_text, {expr}) LIKE ?)",
-                    expr = search_text_expr(prefix)
-                ));
-            }
-            // Off: 従来どおり `col LIKE ?` に生トークンの `%..%` をバインド。
-            crate::text_fold::FoldLevel::Off => {
-                let pat = format!("%{}%", tok);
-                let group = SEARCH_COLS
-                    .iter()
-                    .map(|c| {
-                        bind.push(Value::Text(pat.clone()));
-                        format!("{prefix}{c} LIKE ?")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" OR ");
-                clauses.push(format!("({})", group));
-            }
-            // Light: search_text は Standard 固定なので使えない。列側を `fold(col, 1)` で
-            // 畳み、パターンも Rust 側で Light に畳んでからバインドする従来パス。
-            crate::text_fold::FoldLevel::Light => {
-                let pat = format!("%{}%", crate::text_fold::fold(&tok, level));
-                let n = level.as_i64();
-                let group = SEARCH_COLS
-                    .iter()
-                    .map(|c| {
-                        bind.push(Value::Text(pat.clone()));
-                        format!("fold({prefix}{c}, {n}) LIKE ?")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" OR ");
-                clauses.push(format!("({})", group));
-            }
-        }
+    let mut bind: Vec<rusqlite::types::Value> = Vec::new();
+    for (_, term) in parse_query(query) {
+        let (clause, mut binds) = term_clause(&term, level, prefix);
+        clauses.push(clause);
+        bind.append(&mut binds);
     }
     (clauses, bind)
-}
-
-/// "120-128" → (120,128)、"128" → (128-pad, 128+pad)。
-fn parse_range(s: &str, pad: f64) -> Option<(f64, f64)> {
-    let s = s.trim();
-    if let Some((a, b)) = s.split_once('-') {
-        let lo: f64 = a.trim().parse().ok()?;
-        let hi: f64 = b.trim().parse().ok()?;
-        Some((lo.min(hi), lo.max(hi)))
-    } else {
-        let v: f64 = s.parse().ok()?;
-        Some((v - pad, v + pad))
-    }
-}
-
-/// energy はパーセント(>1)を 0..1 に正規化。範囲 or 単一値(±0.05)。
-fn parse_energy_range(s: &str) -> Option<(f64, f64)> {
-    let norm = |x: f64| if x > 1.0 { x / 100.0 } else { x };
-    let s = s.trim();
-    if let Some((a, b)) = s.split_once('-') {
-        let lo = norm(a.trim().parse().ok()?);
-        let hi = norm(b.trim().parse().ok()?);
-        Some((lo.min(hi), lo.max(hi)))
-    } else {
-        let v = norm(s.parse::<f64>().ok()?);
-        Some(((v - 0.05).max(0.0), (v + 0.05).min(1.0)))
-    }
 }
 
 /// 「値なしを末尾に置く」ソートキー (`ORDER BY` の先頭に置く真偽式)。
