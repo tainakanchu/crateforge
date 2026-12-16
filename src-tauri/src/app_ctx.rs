@@ -12,6 +12,7 @@
 
 use std::ops::Deref;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -131,7 +132,9 @@ pub struct AppCtxInner {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub resource_dir: Option<PathBuf>,
     pub events: EventSink,
-    pub mode: RunMode,
+    /// 起動モード ([`AppCtx::mode`] で読む)。通常のデスクトップ起動のプロセスへ `crateforge --server` が
+    /// 転送されたときだけ、`Desktop` から `Server` へ切り替わる (#324。[`AppCtx::set_mode`])。
+    server_mode: AtomicBool,
 }
 
 impl Deref for AppCtx {
@@ -246,9 +249,27 @@ impl AppCtx {
                 app_cache_dir,
                 resource_dir,
                 events,
-                mode,
+                server_mode: AtomicBool::new(mode == RunMode::Server),
             }),
         }
+    }
+
+    /// 起動モード (`GET /api/health` の `mode`。`Server` なら API サーバーは `server-port` を書く)。
+    pub fn mode(&self) -> RunMode {
+        if self.inner.server_mode.load(Ordering::SeqCst) {
+            RunMode::Server
+        } else {
+            RunMode::Desktop
+        }
+    }
+
+    /// 起動モードを切り替える。通常のデスクトップ起動のプロセスがサーバー役に切り替わるとき
+    /// (`crateforge --server` が転送されてきたとき、#324) にだけ使う。clone 済みの `AppCtx` にも効く。
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn set_mode(&self, mode: RunMode) {
+        self.inner
+            .server_mode
+            .store(mode == RunMode::Server, Ordering::SeqCst);
     }
 
     /// テスト用: `dir` を app_data_dir にし、ほかのディレクトリはその下に置く。
@@ -273,6 +294,16 @@ mod tests {
     fn run_mode_serializes_lowercase() {
         assert_eq!(serde_json::to_value(RunMode::Desktop).unwrap(), "desktop");
         assert_eq!(serde_json::to_value(RunMode::Server).unwrap(), "server");
+    }
+
+    #[test]
+    fn mode_can_switch_to_server_and_is_shared_by_clones() {
+        let dir = std::env::temp_dir();
+        let ctx = AppCtx::headless(dir.clone(), dir.clone(), dir, None, RunMode::Desktop);
+        let clone = ctx.clone();
+        assert_eq!(ctx.mode(), RunMode::Desktop);
+        ctx.set_mode(RunMode::Server);
+        assert_eq!(clone.mode(), RunMode::Server);
     }
 
     #[test]

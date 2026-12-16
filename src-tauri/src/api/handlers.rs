@@ -85,7 +85,7 @@ pub async fn health(State(state): State<ApiState>) -> Result<Json<Value>, ApiErr
         "serverId": server_id,
         "version": env!("CARGO_PKG_VERSION"),
         "trackCount": stats.track_count,
-        "mode": state.ctx.mode,
+        "mode": state.ctx.mode(),
         "pid": std::process::id(),
         "capabilities": {
             // `/api/remote/*` が使えるか (デスクトップのサービスがあるときだけ)。
