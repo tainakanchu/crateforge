@@ -18,6 +18,8 @@ import type { PlayApi, PlaylistApi, QueueApi, RatingApi } from "../lib/trackActi
 import { starsToRating } from "../lib/rating.ts";
 import { SMOOTH_MIN_TRACKS } from "../lib/setSmooth.ts";
 import { currentM3uTarget, m3uExportBlockedReason } from "../lib/m3u.ts";
+import { saveSearchTarget, type SaveSearchTarget } from "../lib/saveSearch.ts";
+import type { TrackListQuery } from "../lib/trackListQuery.ts";
 import type { DisplayMode, RailTab, ViewMode } from "../types/playback.ts";
 
 export type NotifyKind = "success" | "error" | "info";
@@ -27,6 +29,8 @@ export interface PlaylistLike {
   name: string;
   isFolder: boolean;
   isSmart: boolean;
+  /** スマート条件から参照するときの ID (検索の保存でプレイリスト内検索を表すのに使う)。 */
+  persistentId?: string | null;
 }
 
 /** 曲・再生の API (実体は lib/trackActionsApi.ts + api/playback / api/analysis)。 */
@@ -75,6 +79,8 @@ export interface CommandUi {
   openRipDialog: () => void;
   openRules: () => void;
   openSmartEditor: () => void;
+  /** 「検索をスマートプレイリストとして保存」の名前入力ダイアログを開く (#127)。 */
+  openSaveSearch: (target: SaveSearchTarget) => void;
   openAssist: () => void;
   /** 実処理がコンポーネント内にあるコマンド (commands/handlers.ts) を呼ぶ。 */
   invokeHandler: (id: CommandId) => boolean;
@@ -95,6 +101,8 @@ export interface CommandContext {
   /** 「前回入れたプレイリスト」(新しい順)。 */
   recentPlaylistIds: readonly number[];
   rightRailVisible: boolean;
+  /** 中央ペインが表示している一覧 (検索の保存に使う。#127)。 */
+  trackListQuery?: TrackListQuery;
   crateCount: number;
   currentTrackId: number | null;
   isPlaying: boolean;
@@ -321,6 +329,16 @@ export const COMMAND_SPECS: Partial<Record<CommandId, CommandSpec>> = {
   newPlaylist: viaHandler("newPlaylist"),
   newFolder: viaHandler("newFolder"),
   newSmartPlaylist: { run: (ctx) => ctx.ui.openSmartEditor() },
+  saveSearchAsSmart: {
+    enabled: (ctx) => {
+      const t = saveSearchTarget(ctx.trackListQuery, ctx.playlists);
+      return typeof t === "string" ? t : true;
+    },
+    run: (ctx) => {
+      const t = saveSearchTarget(ctx.trackListQuery, ctx.playlists);
+      if (typeof t !== "string") ctx.ui.openSaveSearch(t);
+    },
+  },
   openRules: { run: (ctx) => ctx.ui.openRules() },
   openAssist: { run: (ctx) => ctx.ui.openAssist() },
 
