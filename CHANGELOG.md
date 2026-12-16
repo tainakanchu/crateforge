@@ -10,6 +10,16 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ（サーバー常駐）
+- **ウィンドウが無いあいだも OS のメディアコントロールとメディアキーが効くようにした**: これまでは曲情報の更新とボタンの処理が画面（WebView）経由だったため、トレイ常駐でウィンドウを閉じている・開いていないあいだは、Windows のメディアオーバーレイ・macOS の「再生中」・Linux の MPRIS に曲が出ず、メディアキーも効かなかった。バックエンドが再生状態（キャスト中はキャストの状態）から直接更新し、ボタンもバックエンドの再生操作（Remote API と同じ）で処理するようにした。Windows の SMTC はメインウィンドウではなく非表示のウィンドウに結び付けるので、ウィンドウを閉じても作り直しても途切れない。あわせて、停止中に再生ボタンを押したときはキューの今の位置の曲から再生し（これまでは何も起きなかった）、シーク（MPRIS の位置指定・相対シーク、Windows の位置指定）にも応じ、MPRIS の Raise でウィンドウを開く。内部 IPC `update_smtc` とイベント `smtc-button` は廃止。 (#324, #88)
+
+### English
+
+#### Desktop (server mode)
+- **OS media controls and media keys now work without a window**: metadata updates and button handling used to go through the UI (WebView), so while the window was closed or never opened in tray mode, the Windows media overlay, macOS "Now Playing" and Linux MPRIS showed nothing and the media keys did nothing. The backend now updates them directly from the playback state (the cast state while casting) and handles the buttons with the backend playback controls (the same as the Remote API). On Windows, SMTC is bound to a hidden window instead of the main window, so it keeps working when the window is closed or recreated. Also, pressing play while stopped now plays from the current queue position (it used to do nothing), seeking is supported (MPRIS set-position / relative seek, Windows set-position), and MPRIS Raise opens the window. The internal IPC `update_smtc` and the `smtc-button` event are removed. (#324, #88)
+
 ## [v0.25.0] - 2026-12-09
 
 <!-- [installer-required] -->
