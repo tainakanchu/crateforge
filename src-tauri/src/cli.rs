@@ -672,49 +672,41 @@ impl AdminClient {
             Ok((status, json))
         })
     }
-
-    fn report(&self, e: AdminError) -> i32 {
-        match e {
-            AdminError::NoToken(path) => {
-                crate::elog!(
-                    "crateforge: admin token not found: {} (has the server been started with this data directory?)",
-                    path.display()
-                );
-                1
-            }
-            AdminError::Unreachable(msg) => {
-                crate::elog!("crateforge: cannot connect to the running server ({msg})");
-                EXIT_PAIR_UNREACHABLE
-            }
-            AdminError::Http(status, msg) => {
-                crate::elog!(
-                    "crateforge: the server rejected the request (HTTP {status}) {msg} (data={})",
-                    self.data_dir.display()
-                );
-                1
-            }
-            AdminError::Other(msg) => {
-                crate::elog!("crateforge: {msg}");
-                1
-            }
-        }
-    }
 }
 
-fn report_early(e: AdminError) -> i32 {
-    // AdminClient を作る前のエラー (data dir の解決失敗・シークレットが無い)。
-    let tmp = AdminClient {
-        bases: Vec::new(),
-        token: String::new(),
-        data_dir: PathBuf::new(),
-    };
-    tmp.report(e)
+/// `AdminError` を標準エラーに出して終了コードを返す。`AdminClient` を作る前のエラー
+/// (data dir の解決失敗・シークレットが無い) でも使えるよう、`data_dir` は引数で受ける。
+fn report(e: AdminError, data_dir: &Path) -> i32 {
+    match e {
+        AdminError::NoToken(path) => {
+            crate::elog!(
+                "crateforge: admin token not found: {} (has the server been started with this data directory?)",
+                path.display()
+            );
+            1
+        }
+        AdminError::Unreachable(msg) => {
+            crate::elog!("crateforge: cannot connect to the running server ({msg})");
+            EXIT_PAIR_UNREACHABLE
+        }
+        AdminError::Http(status, msg) => {
+            crate::elog!(
+                "crateforge: the server rejected the request (HTTP {status}) {msg} (data={})",
+                data_dir.display()
+            );
+            1
+        }
+        AdminError::Other(msg) => {
+            crate::elog!("crateforge: {msg}");
+            1
+        }
+    }
 }
 
 fn pair_list(args: &PairArgs) -> i32 {
     let client = match AdminClient::new(args) {
         Ok(c) => c,
-        Err(e) => return report_early(e),
+        Err(e) => return report(e, Path::new("")),
     };
     match client.send(reqwest::Method::GET, "/api/admin/pair/pending", None) {
         Ok((200, body)) => {
@@ -741,15 +733,18 @@ fn pair_list(args: &PairArgs) -> i32 {
             }
             0
         }
-        Ok((status, body)) => client.report(AdminError::Http(status, body.to_string())),
-        Err(e) => client.report(e),
+        Ok((status, body)) => report(
+            AdminError::Http(status, body.to_string()),
+            &client.data_dir,
+        ),
+        Err(e) => report(e, &client.data_dir),
     }
 }
 
 fn pair_approve(code: &str, role: DeviceRole, args: &PairArgs) -> i32 {
     let client = match AdminClient::new(args) {
         Ok(c) => c,
-        Err(e) => return report_early(e),
+        Err(e) => return report(e, Path::new("")),
     };
     let body = serde_json::json!({ "code": code, "role": role });
     match client.send(reqwest::Method::POST, "/api/admin/pair/approve", Some(body)) {
@@ -768,8 +763,11 @@ fn pair_approve(code: &str, role: DeviceRole, args: &PairArgs) -> i32 {
             );
             EXIT_PAIR_NOT_FOUND
         }
-        Ok((status, body)) => client.report(AdminError::Http(status, body.to_string())),
-        Err(e) => client.report(e),
+        Ok((status, body)) => report(
+            AdminError::Http(status, body.to_string()),
+            &client.data_dir,
+        ),
+        Err(e) => report(e, &client.data_dir),
     }
 }
 
@@ -1071,7 +1069,7 @@ mod tests {
         assert_eq!(client.bases.len(), 2);
         let (status, _) = match client.send(reqwest::Method::GET, "/api/admin/pair/pending", None) {
             Ok(r) => r,
-            Err(e) => panic!("send failed: exit {}", client.report(e)),
+            Err(e) => panic!("send failed: exit {}", report(e, &client.data_dir)),
         };
         assert_eq!(status, 200);
         assert!(
