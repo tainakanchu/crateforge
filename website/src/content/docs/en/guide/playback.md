@@ -43,9 +43,12 @@ Under **Settings → Playback → Output device** you can choose the audio outpu
 - **System default** follows the OS default output (when you change the default in the OS, Crateforge follows within a few seconds).
 - Switching while playing keeps **the current track, position, play / pause state, queue, volume and ReplayGain** as they are.
 - After plugging or unplugging a device, press **Refresh** to re-read the list.
-- The chosen device is **saved by name** and selected automatically on the next launch (before the queue is restored).
+- The chosen device is **saved by its device ID and name** and selected automatically on the next launch (before the queue is restored).
+  Devices with the same name are told apart (in the list, the second and later ones get a number such as "(2)").
   If it is not found, playback uses the **system default** and a toast tells you so (the choice is kept, so reconnecting the device and restarting brings it back).
 - If the chosen device is disconnected during playback, Crateforge switches to the system default automatically and notifies you.
+  If no device can be opened at all, it reopens one as soon as a device is connected (within a few seconds) and the track continues from where it stopped.
+- If there was no output device at all at startup, connecting one later opens it automatically within a few seconds (the chosen device if it is there, otherwise the system default).
 
 ### Playing files directly ("Open with")
 
