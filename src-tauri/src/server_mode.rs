@@ -224,35 +224,32 @@ pub fn run(args: ServerArgs) -> i32 {
 
     // 3. DB を開いて (初回はマイグレーション)、設定と有効トークンを読む。
     let tokens = crate::devices::ValidTokens::default();
-    let (cfg_port, cfg_lan, token) = {
-        let db = match crate::db::Database::open(&dirs.data) {
-            Ok(db) => db,
-            Err(e) => {
-                let msg = format!("cannot open the library database: {e}");
-                crate::logging::write_line("error", &msg);
-                crate::elog!("crateforge: {msg}");
-                return 1;
-            }
-        };
-        crate::devices::reload_valid_tokens(&db, &tokens);
-        match crate::commands::api::read_config_from_db(&db) {
-            // `api_server_enabled` は見ない: サーバー常駐なので設定が off でも起動する。
-            Ok((_enabled, port, lan, token)) => (port, lan, token),
-            Err(e) => {
-                crate::elog!("crateforge: cannot read settings: {e}");
-                return 1;
-            }
+    let db = match crate::db::Database::open(&dirs.data) {
+        Ok(db) => db,
+        Err(e) => {
+            let msg = format!("cannot open the library database: {e}");
+            crate::logging::write_line("error", &msg);
+            crate::elog!("crateforge: {msg}");
+            return 1;
+        }
+    };
+    crate::devices::reload_valid_tokens(&db, &tokens);
+    let (cfg_port, cfg_lan, token) = match crate::commands::api::read_config_from_db(&db) {
+        // `api_server_enabled` は見ない: サーバー常駐なので設定が off でも起動する。
+        Ok((_enabled, port, lan, token)) => (port, lan, token),
+        Err(e) => {
+            crate::elog!("crateforge: cannot read settings: {e}");
+            return 1;
         }
     };
     let (port, lan) = resolve_listen(args.port, args.lan, cfg_port, cfg_lan);
     // LAN 公開でトークンが未生成なら作る (デスクトップの自動起動と同じ手順)。
-    if let Err(e) = crate::db::Database::open(&dirs.data)
-        .map_err(|e| e.to_string())
-        .and_then(|db| crate::commands::api::ensure_lan_token(&db, lan, token.as_deref()))
-    {
+    if let Err(e) = crate::commands::api::ensure_lan_token(&db, lan, token.as_deref()) {
         crate::elog!("crateforge: cannot create the LAN token: {e}");
         return 1;
     }
+    // 以降は API サーバーが自分で DB を開くので、ここの接続は閉じる。
+    drop(db);
 
     // 4. 解析ワーカー。投入 (`POST /api/tracks/analyze`) されたときだけ動く。起動時に自動では
     //    解析しない (CPU の弱いサーバー機で常時 1 コアを使わないように。#88 の「常駐機では既定 OFF」)。
