@@ -150,6 +150,10 @@ fn build_track(id: i64, path: &str, t: crate::importer::FileTags) -> Track {
         codec: t.tech.codec,
         key_camelot_user: None,
         grouping: t.grouping,
+        sort_name: t.sort.name,
+        sort_artist: t.sort.artist,
+        sort_album: t.sort.album,
+        sort_album_artist: t.sort.album_artist,
     }
 }
 

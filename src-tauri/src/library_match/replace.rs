@@ -224,6 +224,11 @@ pub fn finalize_replacement(
         compilation: Some(track.compilation),
         bpm: track.bpm.map(|b| b as f64),
         key,
+        // 並べ替え用の読み (#156)。ライブラリに無ければ新ファイルのタグのまま。
+        sort_name: track.sort_name.as_deref().filter(|s| !s.is_empty()),
+        sort_artist: track.sort_artist.as_deref().filter(|s| !s.is_empty()),
+        sort_album: track.sort_album.as_deref().filter(|s| !s.is_empty()),
+        sort_album_artist: track.sort_album_artist.as_deref().filter(|s| !s.is_empty()),
     };
     if let Err(e) = organizer::write_tags(&new_path, &w) {
         cleanup(&new_path);

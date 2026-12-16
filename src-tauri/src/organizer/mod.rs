@@ -299,6 +299,12 @@ pub struct TagWrite<'a> {
     /// Camelot ("8A") は DJ ソフトが解釈しないので書かない。
     /// 空文字を渡すとキーごと除去する (クリア)。
     pub key: Option<String>,
+    /// 並べ替え用の読み (#156)。ID3v2 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・
+    /// Vorbis TITLESORT/ARTISTSORT/ALBUMSORT/ALBUMARTISTSORT へ書く。空文字はキーごと除去 (クリア)。
+    pub sort_name: Option<&'a str>,
+    pub sort_artist: Option<&'a str>,
+    pub sort_album: Option<&'a str>,
+    pub sort_album_artist: Option<&'a str>,
 }
 
 /// 実効キー (手動上書き Camelot ?? 解析結果の key_name) を `InitialKey` 表記へ変換する。
@@ -485,6 +491,21 @@ pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
             tag.remove_key(&ItemKey::InitialKey);
         } else {
             tag.insert_text(ItemKey::InitialKey, k.clone());
+        }
+    }
+
+    for (value, key) in [
+        (w.sort_name, ItemKey::TrackTitleSortOrder),
+        (w.sort_artist, ItemKey::TrackArtistSortOrder),
+        (w.sort_album, ItemKey::AlbumTitleSortOrder),
+        (w.sort_album_artist, ItemKey::AlbumArtistSortOrder),
+    ] {
+        match value {
+            None => {}
+            Some("") => tag.remove_key(&key),
+            Some(v) => {
+                tag.insert_text(key, v.to_string());
+            }
         }
     }
 

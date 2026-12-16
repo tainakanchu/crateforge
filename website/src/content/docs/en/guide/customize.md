@@ -62,6 +62,15 @@ Get Info / Edit and adding to the Crate take up to 1,000 tracks at a time.
   Only in that order can you drag rows to reorder tracks, and `Alt` + `↑` / `↓` moves them one step at a time
   (a multiple selection moves as a block). "プレイリスト順" (Playlist Order) appears in the Sort menu only in that situation.
 - You can also **drag and drop rows onto a playlist in the sidebar** to add them (dropping onto the Crate works the same way).
+- Sorting by title, artist, album or album artist (the list, Albums, Artists and smart playlists) uses the
+  **sort name** (iTunes' Sort Name / Sort Artist / Sort Album / Sort Album Artist) when one is set, and the displayed name otherwise.
+  Katakana and hiragana, full-width and half-width, and upper and lower case are treated alike, and kana names come out
+  close to gojūon (Japanese syllabary) order (letters and digits → kana → kanji). Numbers compare by value ("Track 2" before "Track 10").
+- **Kanji names have no known reading, so on their own they sort by character code.** To place one by its reading,
+  enter the reading (e.g. 「海」 → 「うみ」) under **"並べ替え用の読み（Sort）"** (sort names) in Get Info / Edit (`Ctrl + I`);
+  you can also set it for several selected tracks at once. Sort names are imported from the file tags (ID3 TSOT / TSOP / TSOA / TSO2, etc.)
+  and the iTunes XML Sort fields, and edits are written back to the tags. A leading "The" is not skipped
+  (to file "The Beatles" under B, enter `Beatles` as its sort name).
 
 ## CJK variant-normalizing search
 

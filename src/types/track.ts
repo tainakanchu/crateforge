@@ -51,6 +51,16 @@ export interface Track {
   keyCamelotUser?: string | null;
   /** グルーピング (iTunes の Grouping / タグの TIT1・GRP1・©grp)。 */
   grouping?: string | null;
+  // --- 並べ替え用の読み (#156。iTunes の Sort Name など / タグの TSOT・TSOP・TSOA・TSO2)。
+  // 未設定なら null。旧サーバーからは欠けるので optional。
+  /** 曲名の読み (Sort Name)。 */
+  sortName?: string | null;
+  /** アーティストの読み (Sort Artist)。 */
+  sortArtist?: string | null;
+  /** アルバムの読み (Sort Album)。 */
+  sortAlbum?: string | null;
+  /** アルバムアーティストの読み (Sort Album Artist)。 */
+  sortAlbumArtist?: string | null;
 }
 
 export interface AlbumRow {

@@ -44,7 +44,7 @@ const REASON_NO_LOCATION: &str = "元の場所が記録されていないため"
 const REASON_OLD_FILE_MISSING: &str = "元のファイルが見つからないため";
 
 /// 曲メタデータとして記録・Undo する項目 (TrackEdit / Track の camelCase 名)。
-const TRACK_FIELDS: [&str; 19] = [
+const TRACK_FIELDS: [&str; 23] = [
     "name",
     "artist",
     "albumArtist",
@@ -52,6 +52,10 @@ const TRACK_FIELDS: [&str; 19] = [
     "album",
     "genre",
     "comments",
+    "sortName",
+    "sortArtist",
+    "sortAlbum",
+    "sortAlbumArtist",
     "year",
     "bpm",
     "rating",
@@ -66,7 +70,7 @@ const TRACK_FIELDS: [&str; 19] = [
     "keyCamelotUser",
 ];
 /// TrackEdit で `Option<String>` (null は「変更なし」) の項目。Undo で null を "" にする。
-const STRING_FIELDS: [&str; 7] = [
+const STRING_FIELDS: [&str; 11] = [
     "name",
     "artist",
     "albumArtist",
@@ -74,6 +78,11 @@ const STRING_FIELDS: [&str; 7] = [
     "album",
     "genre",
     "comments",
+    // 並べ替え用の読み (#156)。"" は「未設定に戻す」(DB は NULL)。
+    "sortName",
+    "sortArtist",
+    "sortAlbum",
+    "sortAlbumArtist",
 ];
 
 /// 変更の出所。
@@ -2397,11 +2406,12 @@ enum TagWriteBack {
     /// genre だけ ([`crate::library::genre::write_genre_tag`]。記録時のジャンルタグ操作と同じ)。
     Genre(i64),
     /// 全項目 ([`crate::library::edit::write_back_tags`]。記録時の曲の編集と同じ)。
-    All(i64),
+    /// 戻した読み (#156) が空ならタグからも消す。
+    All(i64, crate::library::edit::SortTouched),
 }
 
 /// ファイルのタグに書く項目 (rating・disabled・再生回数はタグに書かない)。
-const TAG_FIELDS: [&str; 15] = [
+const TAG_FIELDS: [&str; 19] = [
     "name",
     "artist",
     "albumArtist",
@@ -2409,6 +2419,10 @@ const TAG_FIELDS: [&str; 15] = [
     "album",
     "genre",
     "comments",
+    "sortName",
+    "sortArtist",
+    "sortAlbum",
+    "sortAlbumArtist",
     "year",
     "bpm",
     "trackNumber",
@@ -2574,7 +2588,9 @@ fn revert(
         if fields.keys().all(|f| f == "genre") {
             writes.push(TagWriteBack::Genre(track_id));
         } else if fields.keys().any(|f| TAG_FIELDS.contains(&f.as_str())) {
-            writes.push(TagWriteBack::All(track_id));
+            let touched =
+                crate::library::edit::SortTouched::of_fields(fields.keys().map(String::as_str));
+            writes.push(TagWriteBack::All(track_id, touched));
         }
     }
     Ok(Reverted {
@@ -2595,8 +2611,8 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
                     .and_then(|t| t.genre);
                 crate::library::genre::write_genre_tag(db, id, genre.as_deref())
             }
-            TagWriteBack::All(id) => match db.get_track_by_track_id(id).ok().flatten() {
-                Some(t) => crate::library::edit::write_back_tags(db, &t),
+            TagWriteBack::All(id, touched) => match db.get_track_by_track_id(id).ok().flatten() {
+                Some(t) => crate::library::edit::write_back_tags(db, &t, touched),
                 None => false,
             },
         };

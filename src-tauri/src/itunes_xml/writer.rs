@@ -151,6 +151,17 @@ fn write_track<W: Write>(w: &mut W, t: &Track, indent: usize) -> io::Result<()> 
             push_kv_str(w, inner, "Grouping", s)?;
         }
     }
+    // 並べ替え用の読み (#156)。iTunes と同じキー名で、設定されているものだけ書く。
+    for (key, value) in [
+        ("Sort Name", &t.sort_name),
+        ("Sort Artist", &t.sort_artist),
+        ("Sort Album", &t.sort_album),
+        ("Sort Album Artist", &t.sort_album_artist),
+    ] {
+        if let Some(s) = value.as_deref().filter(|s| !s.trim().is_empty()) {
+            push_kv_str(w, inner, key, s)?;
+        }
+    }
     if let Some(n) = t.year {
         push_kv_int(w, inner, "Year", n)?;
     }
@@ -522,6 +533,67 @@ mod tests {
         }
         assert!(content.contains("<key>Artist</key><string>Some Artist</string>"));
         assert!(content.contains("<key>Album</key><string>Some Album</string>"));
+    }
+
+    /// 並べ替え用の読み (#156) は iTunes と同じ Sort Name / Sort Artist / Sort Album /
+    /// Sort Album Artist で書き出し、取り込みで同じ列に戻る。未設定・空白のみは書かない。
+    #[test]
+    fn sort_fields_round_trip_through_xml() {
+        let db = Database::open_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO tracks (track_id, persistent_id, name, artist, album_artist, album,
+                                     sort_name, sort_artist, sort_album, sort_album_artist, file_exists)
+                 VALUES
+                   (1, 'AAAA0000000000A1', '海', '米津玄師', '米津玄師', '空', 'うみ', 'よねづけんし',
+                    'そら', 'よねづけんし', 0),
+                   (2, 'AAAA0000000000A2', 'Plain', 'X', NULL, 'Y', NULL, '  ', NULL, NULL, 0);",
+            )
+            .unwrap();
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let out = tmp_dir.path().join("out.xml");
+        export_library(&db, &out.to_string_lossy()).unwrap();
+        let content = fs::read_to_string(&out).unwrap();
+        assert!(content.contains("<key>Sort Name</key><string>うみ</string>"));
+        assert!(content.contains("<key>Sort Album Artist</key><string>よねづけんし</string>"));
+        let start = content.find("<string>Plain</string>").unwrap();
+        let plain = &content[start..start + content[start..].find("</dict>").unwrap()];
+        assert!(!plain.contains("<key>Sort "), "{plain}");
+
+        let imported = Database::open_memory().unwrap();
+        crate::itunes_xml::parser::import_library(&out.to_string_lossy(), &imported).unwrap();
+        let t = imported
+            .get_tracks_by_persistent_ids(&["AAAA0000000000A1".to_string()])
+            .unwrap()
+            .remove(0);
+        assert_eq!(t.sort_name.as_deref(), Some("うみ"));
+        assert_eq!(t.sort_artist.as_deref(), Some("よねづけんし"));
+        assert_eq!(t.sort_album.as_deref(), Some("そら"));
+        assert_eq!(t.sort_album_artist.as_deref(), Some("よねづけんし"));
+        let plain = imported
+            .get_tracks_by_persistent_ids(&["AAAA0000000000A2".to_string()])
+            .unwrap()
+            .remove(0);
+        assert_eq!(plain.sort_artist, None);
+
+        // 既存の曲 (XML が新しくない再取り込み) でも、未設定の読みは XML の値で埋まる。
+        let existing = Database::open_memory().unwrap();
+        existing
+            .conn
+            .execute(
+                "INSERT INTO tracks (track_id, persistent_id, name, sort_album, date_modified, file_exists)
+                 VALUES (1, 'AAAA0000000000A1', '海', 'てがき', '2999-01-01T00:00:00Z', 0)",
+                [],
+            )
+            .unwrap();
+        crate::itunes_xml::parser::import_library(&out.to_string_lossy(), &existing).unwrap();
+        let t = existing
+            .get_tracks_by_persistent_ids(&["AAAA0000000000A1".to_string()])
+            .unwrap()
+            .remove(0);
+        assert_eq!(t.sort_name.as_deref(), Some("うみ"));
+        // 手元で設定済みの読みは残す。
+        assert_eq!(t.sort_album.as_deref(), Some("てがき"));
     }
 
     /// ゴールデン比較用のライブラリ: 全キーを持つ曲・エスケープの要る文字・日本語・

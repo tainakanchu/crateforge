@@ -33,7 +33,7 @@ GET/DELETE では `<path>` の後ろに `key=value` を並べると `curl -G --d
 - `yearFrom` / `yearTo` — 年代範囲（指定時、year 未設定の曲は除外）。
 - `analyzed` — `true`=解析済みのみ / `false`=未解析のみ。
 - `limit` / `offset` — ページング（既定: 上限なし＝全件）。
-- `sort` / `order` — 並び替え。`sort` に使えるのは `name` `artist` `albumArtist` `album` `genre` `year` `rating` `playCount` `bpm` `trackNumber` `totalTimeMs` `dateAdded` `lastPlayed` `bitrate` `sampleRate` `bitDepth` `channels` `fileSize` `codec`。`order=desc` 以外は昇順。未指定/不明な `sort` は曲名昇順。
+- `sort` / `order` — 並び替え。`sort` に使えるのは `name` `artist` `albumArtist` `album` `genre` `year` `rating` `playCount` `bpm` `trackNumber` `totalTimeMs` `dateAdded` `lastPlayed` `bitrate` `sampleRate` `bitDepth` `channels` `fileSize` `codec`。`order=desc` 以外は昇順。未指定/不明な `sort` は曲名昇順。`name` `artist` `albumArtist` `album` は読み（`sortName` など）があればそれで、無ければ表示値をかな・全角半角・大文字小文字を畳んで並べる（カタカナとひらがなは同じ扱いで、かなはほぼ五十音順。漢字は読みが無いと文字コード順）。
 
 **注意（件数の上限）**: `q` を指定し、**かつ上記の構造化フィルタ（`ratingMin`/`ratingMax`/`genre`/`album`/`artist`/`albumArtist`/`yearFrom`/`yearTo`/`analyzed`）を 1 つも付けない**場合は、DB 側で `limit`/`offset` を適用し**最大 1000 件で打ち切る**（`limit` を 1000 超にしても 1000）。それ以上欲しいときは `offset` でページングする。構造化フィルタを 1 つでも付けた場合や `q` 無しの場合はこの上限は無い。
 
@@ -60,7 +60,7 @@ crate-api.sh GET /api/tracks q="energy:0.6-0.9 bpm:120-126" limit=200
 crate-api.sh GET /api/tracks q=有你的世界 genre=House limit=200
 crate-api.sh GET /api/tracks q="key:compat:8A rating:>=3" limit=200
 ```
-返り値: `Track[]`。`Track` の主なフィールド: `trackId, persistentId, name, artist, albumArtist, composer, album, genre, year, rating(0-100), playCount, bpm, comments, totalTimeMs, dateAdded, lastPlayed, keyCamelotUser, locationPath, fileExists` ほか（`bitrateKbps` `sampleRateHz` `codec` などの技術メタデータも含む）。
+返り値: `Track[]`。`Track` の主なフィールド: `trackId, persistentId, name, artist, albumArtist, composer, album, genre, year, rating(0-100), playCount, bpm, comments, totalTimeMs, dateAdded, lastPlayed, keyCamelotUser, locationPath, fileExists` ほか（`bitrateKbps` `sampleRateHz` `codec` などの技術メタデータ、並べ替え用の読み `sortName` `sortArtist` `sortAlbum` `sortAlbumArtist`（未設定は `null`）も含む）。
 **曲の指定は常に `trackId`**（パス・ボディとも）。`Track.id` は **`trackId` の非推奨の別名**（値は trackId と同じ）で、以前のサーバーは内部の行 id を返していた（`trackId` とは別の値。API に渡すと無関係な曲を指す）。新しく書くクライアントは `id` を読まないこと。
 
 ### `GET /api/tracks/{trackId}`
@@ -216,8 +216,9 @@ crate-api.sh POST /api/tracks/genre-tags/add '{"trackIds":[12,7],"tag":"台語"}
 - 文字列: `name` / `artist` / `albumArtist` / `composer` / `album` / `genre` / `comments`（`""` で空にする）。
 - 数値: `year` / `bpm` / `trackNumber` / `trackCount` / `discNumber` / `discCount` / `playCount` / `skipCount`（`null` で値をクリア）。`rating`(0-100。**範囲外は `400`** でそのリクエストでは何も更新されない。一括 `PATCH /api/tracks` も同じ)。`rating` だけを変えた場合 `dateModified` は進まない。
 - 真偽: `compilation` / `disabled`。
+- 並べ替え用の読み: `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist`（iTunes の Sort Name など。前後の空白は落とし、`""` で未設定に戻す。`null` は据え置き）。
 - `keyCamelotUser` — Key の手動上書き（Camelot 表記, 例 `"8A"`）。`null` で解除（解析値に戻る）。Camelot として解釈できない値は `400`（そのリクエストでは何も更新されない。一括 `PATCH /api/tracks` も同じ）。
-- ファイルタグへ書き戻すのは、更新後の 曲名・artist・albumArtist・composer・album・genre・comments・year・トラック/ディスク番号と総数・compilation・BPM（曲の BPM、未設定なら解析 BPM）・Key（実効キーを `Am` 等の音楽表記で）。**`rating` / `disabled` / `playCount` / `skipCount` はファイルには書かれない**（DB のみ）。
+- ファイルタグへ書き戻すのは、更新後の 曲名・artist・albumArtist・composer・album・genre・comments・year・トラック/ディスク番号と総数・compilation・BPM（曲の BPM、未設定なら解析 BPM）・Key（実効キーを `Am` 等の音楽表記で）・並べ替え用の読み（ID3 TSOT/TSOP/TSOA/TSO2 など。そのリクエストで `""` にした読みはタグからも消す）。**`rating` / `disabled` / `playCount` / `skipCount` はファイルには書かれない**（DB のみ）。
 → `{ "track": Track, "fileWriteFailed": bool, "relocateFailed": bool }`（更新後の全フィールド。移動した場合 `locationPath` は新パス）。存在しない trackId は `404`。
 ```
 # genre をまるごと置換 + ★5 を付ける

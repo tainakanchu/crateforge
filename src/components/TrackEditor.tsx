@@ -97,6 +97,10 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
       composer: str((t) => t.composer),
       genre: str((t) => t.genre),
       comments: str((t) => t.comments),
+      sortName: str((t) => t.sortName),
+      sortArtist: str((t) => t.sortArtist),
+      sortAlbum: str((t) => t.sortAlbum),
+      sortAlbumArtist: str((t) => t.sortAlbumArtist),
       year: num((t) => t.year),
       bpm: num((t) => t.bpm),
       trackNumber: num((t) => t.trackNumber),
@@ -124,6 +128,10 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
     composer: initial.composer.value,
     genre: initial.genre.value,
     comments: initial.comments.value,
+    sortName: initial.sortName.value,
+    sortArtist: initial.sortArtist.value,
+    sortAlbum: initial.sortAlbum.value,
+    sortAlbumArtist: initial.sortAlbumArtist.value,
     year: initial.year.value,
     bpm: initial.bpm.value,
     trackNumber: initial.trackNumber.value,
@@ -256,7 +264,9 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
         !e.isComposing &&
         (e as KeyboardEvent & { keyCode: number }).keyCode !== 229 &&
         tag !== "TEXTAREA" &&
-        tag !== "SELECT"
+        tag !== "SELECT" &&
+        // 折りたたみの見出し (読みの欄) は Enter で開閉する。
+        tag !== "SUMMARY"
       ) {
         e.preventDefault();
         handleSaveRef.current();
@@ -279,6 +289,13 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
   );
 
   const ph = (mixed: boolean) => (mixed && !dirty.size ? "— 複数の値 —" : undefined);
+
+  // 読みの欄を最初から開くか (どれかに値がある・混在している)。開閉はその後ユーザーに任せる。
+  const [hasSortValue] = useState(() =>
+    (["sortName", "sortArtist", "sortAlbum", "sortAlbumArtist"] as const).some(
+      (k) => initial[k].value !== "" || initial[k].mixed,
+    ),
+  );
 
   // 単曲の曲名を空にして保存させない (一覧で "(unknown)" になり探せなくなる)。
   const nameEmpty = single && dirty.has("name") && form.name.trim() === "";
@@ -303,6 +320,11 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
       // add/remove の差分適用にして各曲の既存ジャンルを上書きしない（= 一括編集は「追加」挙動）。
       if (single && dirty.has("genre")) e.genre = form.genre;
       if (dirty.has("comments")) e.comments = form.comments;
+      // 並べ替え用の読み (#156)。空 = 未設定に戻す (表示値で並べる)。
+      if (dirty.has("sortName")) e.sortName = form.sortName;
+      if (dirty.has("sortArtist")) e.sortArtist = form.sortArtist;
+      if (dirty.has("sortAlbum")) e.sortAlbum = form.sortAlbum;
+      if (dirty.has("sortAlbumArtist")) e.sortAlbumArtist = form.sortAlbumArtist;
       if (dirty.has("year")) e.year = parseInt2(form.year);
       if (dirty.has("bpm")) e.bpm = parseInt2(form.bpm);
       if (dirty.has("trackNumber")) e.trackNumber = parseInt2(form.trackNumber);
@@ -758,6 +780,49 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
             />
           </Field>
 
+          {/* 並べ替え用の読み (#156)。値があるときは開いた状態で出す。 */}
+          <details className="te-sort" open={hasSortValue}>
+            <summary className="te-sort-title">並べ替え用の読み（Sort）</summary>
+            <div className="te-sort-note">
+              一覧はここに書いた読みで並びます。空なら曲名などをそのまま使い、かな・カタカナは五十音順に近く並びます。
+              漢字の曲名は読みを入れるとその位置に並びます。
+            </div>
+            <Field label="曲名の読み">
+              <input
+                className="rip-input"
+                value={form.sortName}
+                placeholder={ph(initial.sortName.mixed) ?? sortPlaceholder(form.name)}
+                onChange={(e) => update("sortName", e.target.value)}
+              />
+            </Field>
+            <Field label="アーティストの読み">
+              <input
+                className="rip-input"
+                value={form.sortArtist}
+                placeholder={ph(initial.sortArtist.mixed) ?? sortPlaceholder(form.artist)}
+                onChange={(e) => update("sortArtist", e.target.value)}
+              />
+            </Field>
+            <Field label="アルバムアーティストの読み">
+              <input
+                className="rip-input"
+                value={form.sortAlbumArtist}
+                placeholder={
+                  ph(initial.sortAlbumArtist.mixed) ?? sortPlaceholder(form.albumArtist)
+                }
+                onChange={(e) => update("sortAlbumArtist", e.target.value)}
+              />
+            </Field>
+            <Field label="アルバムの読み">
+              <input
+                className="rip-input"
+                value={form.sortAlbum}
+                placeholder={ph(initial.sortAlbum.mixed) ?? sortPlaceholder(form.album)}
+                onChange={(e) => update("sortAlbum", e.target.value)}
+              />
+            </Field>
+          </details>
+
           {single && tracks[0].locationPath && (
             <Field label="ファイルの場所">
               <div className="track-editor-readonly">{tracks[0].locationPath}</div>
@@ -805,6 +870,11 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
       </div>
     </div>
   );
+}
+
+/// 読みが空のときの説明 (並べ替えに使う元の値)。
+function sortPlaceholder(display: string): string {
+  return display.trim() ? `未設定（「${display.trim()}」で並べます）` : "未設定";
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

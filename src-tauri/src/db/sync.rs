@@ -1112,6 +1112,10 @@ mod tests {
             codec: None,
             key_camelot_user: None,
             grouping: None,
+            sort_name: None,
+            sort_artist: None,
+            sort_album: None,
+            sort_album_artist: None,
         }
     }
 

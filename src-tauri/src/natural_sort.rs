@@ -11,6 +11,7 @@
 //! 性能: 確保 (allocation) をせず 1 文字ずつ比べる。10 万曲の ORDER BY でも
 //! 比較回数は n log n ≒ 170 万回程度で、1 回あたり数十 ns に収まる (テスト参照)。
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 #[inline]
@@ -80,6 +81,58 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// 並べ替えに使う文字列 (#156)。読み (`sort_name` などの Sort 項目) があればそれ、
+/// 無ければ表示値。どちらも空 (NULL・空白のみ) なら `None`。
+///
+/// 選んだ値は [`fold_for_sort`] で畳む。比較は [`natural_cmp`] (SQLite の `NATSORT`) で行うので、
+/// 大文字小文字・数字の並びはそちらが扱う。
+pub fn sort_key<'a>(explicit: Option<&'a str>, display: Option<&'a str>) -> Option<Cow<'a, str>> {
+    let nonblank = |v: Option<&'a str>| v.map(str::trim).filter(|s| !s.is_empty());
+    nonblank(explicit)
+        .or_else(|| nonblank(display))
+        .map(fold_for_sort)
+}
+
+/// 並べ替え用に畳む: 全角・半角 (NFKC)・カタカナ→ひらがな・大文字小文字
+/// ([`crate::text_fold::fold`] の Light。検索の字体ゆれ設定とは無関係に常に同じ)。
+/// ひらがなは Unicode の並びがほぼ五十音順 (清音・濁音・小書きが隣り合う) なので、かなの曲名は
+/// かな順に近く並ぶ。漢字は読みが分からないので文字コード順のまま (読みは Sort 項目で与える)。
+/// 先頭の "The " などは取り除かない。ASCII だけの文字列は何も変わらないのでそのまま返す。
+pub fn fold_for_sort(s: &str) -> Cow<'_, str> {
+    use unicode_normalization::{is_nfkc_quick, IsNormalized, UnicodeNormalization};
+    if s.is_ascii() {
+        return Cow::Borrowed(s);
+    }
+    // NFKC 済みかを先に確かめる (全角英数・半角カナなどが無ければ正規化の確保を省く)。
+    // スマートプレイリストの並べ替えは比較のたびにこれを呼ぶので、よくある文字列を安く済ませる。
+    let normalized: Cow<'_, str> = if is_nfkc_quick(s.chars()) == IsNormalized::Yes {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.nfkc().collect())
+    };
+    Cow::Owned(
+        normalized
+            .to_lowercase()
+            .chars()
+            .map(crate::text_fold::kata_to_hira)
+            .collect(),
+    )
+}
+
+/// 読み (Sort 項目) を考慮した自然順の比較。空 (どちらも無い) は `""` として比べる
+/// (値なしを末尾に置くのは呼び出し側)。スマートプレイリストの並び (`smart::compare_field`) が使い、
+/// 一覧の `ORDER BY sort_key(...) COLLATE NATSORT` と同じ並びにする。
+pub fn cmp_with_sort(
+    a_explicit: Option<&str>,
+    a_display: Option<&str>,
+    b_explicit: Option<&str>,
+    b_display: Option<&str>,
+) -> Ordering {
+    let a = sort_key(a_explicit, a_display);
+    let b = sort_key(b_explicit, b_display);
+    natural_cmp(a.as_deref().unwrap_or(""), b.as_deref().unwrap_or(""))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,5 +196,90 @@ mod tests {
             .windows(2)
             .all(|w| natural_cmp(&w[0], &w[1]) != Ordering::Greater));
         assert!(elapsed.as_secs() < 10, "{elapsed:?}");
+    }
+
+    fn by_key(mut v: Vec<(Option<&'static str>, &'static str)>) -> Vec<&'static str> {
+        v.sort_by(|a, b| cmp_with_sort(a.0, Some(a.1), b.0, Some(b.1)));
+        v.into_iter().map(|(_, d)| d).collect()
+    }
+
+    /// 表示値の畳み込み: カタカナ・ひらがな・半角カナ・全角英数・大文字小文字を同じに扱う (#156)。
+    #[test]
+    fn sort_key_folds_kana_width_and_case() {
+        let k = |s: &str| sort_key(None, Some(s)).unwrap().into_owned();
+        assert_eq!(k("サクラ"), k("さくら"));
+        assert_eq!(k("ｻｸﾗ"), k("さくら"));
+        assert_eq!(natural_cmp(&k("ＡＢＣ"), &k("abc")), Ordering::Equal);
+        assert_eq!(natural_cmp(&k("Abc"), &k("aBC")), Ordering::Equal);
+        // 全角数字も自然順の数字になる。
+        assert_eq!(natural_cmp(&k("曲 ２"), &k("曲 10")), Ordering::Less);
+        // ASCII は確保しない。
+        assert!(matches!(
+            sort_key(None, Some("Song")),
+            Some(Cow::Borrowed("Song"))
+        ));
+        // 空白のみ・NULL は値なし。
+        assert_eq!(sort_key(None, Some("  ")), None);
+        assert_eq!(sort_key(Some(""), None), None);
+    }
+
+    /// 畳み方は検索の字体ゆれ吸収の Light (`text_fold::fold`) と同じ。
+    #[test]
+    fn fold_for_sort_matches_light_fold() {
+        use crate::text_fold::{fold, FoldLevel};
+        for s in [
+            "サクラ",
+            "ｻｸﾞﾗ",
+            "ＡＢＣ　ｄｅｆ",
+            "Ärger",
+            "ヴァイオリン",
+            "東京 Tokyo",
+            "ｶﾞｷﾞ",
+        ] {
+            assert_eq!(fold_for_sort(s), fold(s, FoldLevel::Light), "{s}");
+        }
+    }
+
+    /// 読み (Sort 項目) があれば表示値より優先する。空白のみの読みは無いのと同じ。
+    #[test]
+    fn explicit_sort_value_wins() {
+        assert_eq!(
+            sort_key(Some("あいう"), Some("漢字")).as_deref(),
+            Some("あいう")
+        );
+        assert_eq!(
+            sort_key(Some("アイウ"), Some("漢字")).as_deref(),
+            Some("あいう")
+        );
+        assert_eq!(sort_key(Some("  "), Some("Beta")).as_deref(), Some("Beta"));
+        assert_eq!(
+            sort_key(Some("Beatles"), Some("The Beatles")).as_deref(),
+            Some("Beatles")
+        );
+    }
+
+    /// かな順に近い並び: カタカナとひらがなが混ざっても五十音順に、漢字は読みを与えればその位置に。
+    #[test]
+    fn japanese_titles_sort_by_kana() {
+        assert_eq!(
+            by_key(vec![
+                (None, "さくら"),
+                (None, "アイ"),
+                (None, "かぜ"),
+                (None, "ガラス"),
+                (None, "Zebra"),
+                (None, "apple"),
+            ]),
+            vec!["apple", "Zebra", "アイ", "かぜ", "ガラス", "さくら"]
+        );
+        // 漢字は読みが無いと文字コード順 (かなより後ろ)。読みを付けるとその位置に入る。
+        assert_eq!(
+            by_key(vec![(None, "さくら"), (None, "海"), (None, "あめ")]),
+            vec!["あめ", "さくら", "海"]
+        );
+        assert_eq!(
+            by_key(vec![(None, "さくら"), (Some("うみ"), "海"), (None, "あめ")]),
+            vec!["あめ", "海", "さくら"]
+        );
     }
 }
