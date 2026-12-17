@@ -1,8 +1,10 @@
 //! 書き出し先の候補から、USB ではない Google ドライブ (パソコン版) の仮想ドライブを外す。
 //!
-//! rbx-cli の `devices list` (上流 rbl-devices) は、Windows では C: 以外のドライブ文字を
-//! すべて候補に出す。Google ドライブ パソコン版 (DriveFS) の仮想ドライブは FAT32・固定
+//! rbx-cli 0.3.0 までの `devices list` (上流 rbl-devices) は、Windows では C: 以外のドライブ文字を
+//! すべて候補に出していた。Google ドライブ パソコン版 (DriveFS) の仮想ドライブは FAT32・固定
 //! ディスクを名乗るので、ファイルシステムや removable では見分けられない。
+//! rbx-cli 1.13.0 からは OS が外付けの USB / SD と認めたボリュームだけが出るので通常は
+//! ここで外すものは無いが、指定パスの古い rbx-cli にも備えて残す。
 //!
 //! 実機 (Google ドライブ パソコン版の `G:\`) の直下は、`マイドライブ`・`その他のパソコン`・
 //! `.shortcut-targets-by-id`・`$RECYCLE.BIN`・`.Encrypted` だった。`My Drive` / `マイドライブ`

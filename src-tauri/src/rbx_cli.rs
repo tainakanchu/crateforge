@@ -36,7 +36,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::usb_export::wire::{self, Envelope, ErrorLine, VersionInfo};
 
 /// crateforge が取得・想定する rbx-cli のバージョン。
-pub const RBX_CLI_VERSION: &str = "0.3.0";
+pub const RBX_CLI_VERSION: &str = "1.13.0";
 
 /// rbx-cli の GitHub Release のダウンロード元。
 const RELEASE_BASE: &str = "https://github.com/tainakanchu/rbx-cli/releases/download";
@@ -52,24 +52,24 @@ pub const OVERRIDE_STATE_KEY: &str = "rbx_cli_path";
 /// 該当アセットが無い場合に限り `SHA256SUMS` にフォールバックする (転送破損の検知が主)。
 pub const PINNED_SHA256: &[(&str, &str)] = &[
     (
-        "rbx-cli-0.3.0-aarch64-apple-darwin.tar.gz",
-        "9a4b0c77e33920dcbac5172752bca94fb547f30b12443f9f2104872b791afdd5",
+        "rbx-cli-1.13.0-aarch64-apple-darwin.tar.gz",
+        "171cd7d09d5a591d751f68e0a1ef588ed8fbe5d51623100c8ae1b9a5065e076d",
     ),
     (
-        "rbx-cli-0.3.0-x86_64-apple-darwin.tar.gz",
-        "58686ea0f93fba4e7ffb6ec7220fd91dcf58936118ac5d44feae090d5e425ca8",
+        "rbx-cli-1.13.0-x86_64-apple-darwin.tar.gz",
+        "b084a2b7fcbc9627bb466c5908b3b8bc598770cae2215b69160dc2fd07821e6e",
     ),
     (
-        "rbx-cli-0.3.0-aarch64-pc-windows-msvc.zip",
-        "39e473f7c52bc4277600f755332025301e591fa9b69a5250f57dc203a27da560",
+        "rbx-cli-1.13.0-aarch64-pc-windows-msvc.zip",
+        "2566837ffd0b1a51ce0be5aac5d443ad41e97ec9df7289b744b7103d37d99a18",
     ),
     (
-        "rbx-cli-0.3.0-x86_64-pc-windows-msvc.zip",
-        "19baf9168df0c77251e3ad5d4d4dacc334724b9d0d8bdcaf03dbb8b15ee6705d",
+        "rbx-cli-1.13.0-x86_64-pc-windows-msvc.zip",
+        "d9b77d01c60874ea4401d880f43c80d4ce91eeeac4b31a3cdc38a599b96b4016",
     ),
     (
-        "rbx-cli-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
-        "b102c9a9ad6100c7312f7a81c0deadc0ecc40cbd5de24028294982cd394e0c56",
+        "rbx-cli-1.13.0-x86_64-unknown-linux-gnu.tar.gz",
+        "b6493867c7abe9d1fd009b9caa4a00d3d47e4730d8c556436c87ec9e01c05455",
     ),
 ];
 
@@ -87,6 +87,8 @@ const RELEASE_TARGETS: &[&str] = &[
 /// 0.1.1 で追加されたもの (競合の理由・CDJ の変更の保持・stdin の終端での中止) と、
 /// 0.2.0 (プロトコル 2) で追加された `kept` / `failed` の曲の報告も必須にする。プロトコルの
 /// 一致も確認するので、指定パスの古い rbx-cli (0.1.x) は「更新してください」で弾かれる。
+/// 1.13.0 (プロトコル 2 のまま、追加のみ) で増えた必須の capability は無い。
+/// `usb.export.timingBreakdown` (`timings.exportStages` など) は読まないので要求しない。
 const REQUIRED_CAPABILITIES: &[&str] = &[
     "usb.export",
     "usb.export.dryRun",
