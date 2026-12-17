@@ -376,11 +376,19 @@ jobs:
       # そこで一時キーチェーンへの取り込みは自分で行い、Tauri には証明書の SHA-1 を
       # signingIdentity として渡す (Tauri はそれを `codesign -s` に渡すだけ)。
       # 自己署名証明書はシステムに信頼されていないので `security find-identity -v` (有効なものだけ)
-      # には出ないが、codesign は信頼されていない証明書でも署名できる (信頼は Gatekeeper / spctl の
-      # 判定で使われるだけ)。念のため一時キーチェーンの証明書をコード署名用に信頼させておく
-      # (`sudo security add-trusted-cert -d`。ランナーは sudo にパスワードが要らない。失敗しても続ける)。
+      # には出ないが、codesign は信頼されていない証明書でも SHA-1 指定なら署名できる (信頼は
+      # Gatekeeper / spctl の判定で使われるだけ)。
+      # 証明書を信頼させる操作はしない: 以前は `sudo security add-trusted-cert -d` で管理者ドメインに
+      # 信頼を足し、後の検証の前に `sudo security remove-trusted-cert -d` で外していたが、外す側が
+      # ヘッドレスのランナーで来ない認証を待って止まったとみられ、ジョブが 60 分のタイムアウトまで固まって
+      # macOS の成果物が出なかった。信頼は署名には要らず、CI 内の検証を通すためだけのものだったので、
+      # 足さずに最初から「信頼の無いユーザーの Mac」と同じ状態で署名・検証する (足さなければ外す
+      # 往復も要らない)。信頼無しで署名できることは、ビルドの前に小さなバイナリで確かめる。
+      # 外部コマンドは止まり得るので、ステップに timeout-minutes を付けたうえで、各コマンドを
+      # wd (perl の alarm による見張り。macOS には GNU timeout が無い) 経由で動かし、開始時刻を出す。
       # Secret が空なら ad-hoc (`-`) で署名する。
       - name: Prepare code signing
+        timeout-minutes: 10
         env:
           CERT_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
           CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -388,6 +396,16 @@ jobs:
           CERT_NAME: ${{ vars.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
+          # wd <秒> <コマンド...>: 秒数を過ぎたら SIGALRM で止める (終了コード 142)。
+          # 目印は stderr に出す (stdout を取り込むコマンドを汚さない)。引数はパスワードを含み得るので
+          # コマンド名と最初の引数だけ出す。
+          wd() {
+            local secs="$1" rc=0; shift
+            echo "[$(date -u +%H:%M:%S)] $1 ${2:-} (limit ${secs}s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" || rc=$?
+            if [ "$rc" -eq 142 ]; then echo "::error::$1 ${2:-} timed out after ${secs}s" >&2; fi
+            return "$rc"
+          }
           if [ -z "$CERT_P12_BASE64" ]; then
             echo "::notice::Secret APPLE_CERTIFICATE is not set; signing ad-hoc"
             echo "CF_SIGN_IDENTITY=-" >> "$GITHUB_ENV"
@@ -403,48 +421,49 @@ jobs:
           echo "::add-mask::$kc_pw"
           p12="$RUNNER_TEMP/crateforge-signing.p12"
           printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$p12"
-          security create-keychain -p "$kc_pw" "$kc"
-          security set-keychain-settings -lut 21600 "$kc"
-          security unlock-keychain -p "$kc_pw" "$kc"
+          wd 30 security create-keychain -p "$kc_pw" "$kc"
+          # 後片付けのステップがキーチェーンを消せるよう、作った時点で記録する。
+          echo "CF_SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          wd 30 security set-keychain-settings -lut 21600 "$kc"
+          wd 30 security unlock-keychain -p "$kc_pw" "$kc"
           # -f pkcs12 を明示する (OpenSSL 3 既定の PBES2/AES の p12 は自動判定に失敗するため)。
-          security import "$p12" -f pkcs12 -t agg -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          wd 60 security import "$p12" -f pkcs12 -t agg -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
           rm -f "$p12"
           # codesign がパスワード入力のダイアログ無しで秘密鍵を使えるようにする。
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc" > /dev/null
+          wd 60 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc" > /dev/null
           # codesign が見つけられるよう、ユーザーのキーチェーン検索リストに足す。
-          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          existing="$(wd 30 security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
           # shellcheck disable=SC2086
-          security list-keychains -d user -s "$kc" $existing
-          # 自己署名証明書をコード署名用に信頼させる (無くても署名はできる。失敗しても続ける)。
-          cert_pem="$RUNNER_TEMP/crateforge-signing.pem"
-          if security find-certificate -c "$CERT_NAME" -p "$kc" > "$cert_pem" && [ -s "$cert_pem" ]; then
-            if sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$cert_pem"; then
-              echo "CF_SIGN_TRUST_ADDED=1" >> "$GITHUB_ENV"
-            else
-              echo "::warning::could not mark the self-signed certificate as trusted; continuing"
-            fi
-          else
+          wd 30 security list-keychains -d user -s "$kc" $existing
+          if ! wd 30 security find-certificate -c "$CERT_NAME" "$kc" > /dev/null; then
             echo "::error::certificate \"$CERT_NAME\" was not found in the imported p12 (check variable APPLE_SIGNING_IDENTITY)"
             exit 1
           fi
-          # 後の「ユーザーと同じ状態での検証」で信頼を外すため、PEM は残しておく。
-          echo "CF_SIGN_CERT_PEM=$cert_pem" >> "$GITHUB_ENV"
-          echo "=== identities (all) ==="; security find-identity -p codesigning "$kc" || true
-          echo "=== identities (valid) ==="; security find-identity -v -p codesigning "$kc" || true
+          echo "=== identities (all) ==="; wd 30 security find-identity -p codesigning "$kc" || true
+          echo "=== identities (valid; the self-signed one is not listed here without trust) ==="
+          wd 30 security find-identity -v -p codesigning "$kc" || true
           # 名前ではなく SHA-1 で指定する (同名の証明書があっても曖昧にならない)。
           # find-identity の行は `  1) <SHA-1> "<name>" (...)`。信頼されていない証明書も -v 無しなら出る。
           # (awk を途中で exit させない: pipefail 下で security が SIGPIPE になってステップが落ちないように。)
-          sha1="$(security find-identity -p codesigning "$kc" \
+          sha1="$(wd 30 security find-identity -p codesigning "$kc" \
             | awk -v name="\"$CERT_NAME\"" 'index($0, name) && !found { print $2; found = 1 }')"
           if [ -z "$sha1" ]; then
             echo "::error::no code signing identity named \"$CERT_NAME\" in the imported p12 (is the certificate type 'Code Signing' and the private key included?)"
             exit 1
           fi
+          # 信頼の無い証明書で署名できることを、長いビルドの前に小さなバイナリで確かめる
+          # (タイムスタンプはネットワークを使うので付けない)。
+          probe="$RUNNER_TEMP/crateforge-sign-probe"
+          cp /usr/bin/true "$probe"
+          if ! wd 60 codesign --force --timestamp=none -s "$sha1" "$probe"; then
+            echo "::error::codesign could not sign with the untrusted self-signed identity $sha1"
+            exit 1
+          fi
+          wd 60 codesign -dv --verbose=2 "$probe" || true
+          rm -f "$probe"
           echo "CF_SIGN_IDENTITY=$sha1" >> "$GITHUB_ENV"
           echo "CF_SIGN_MODE=self-signed" >> "$GITHUB_ENV"
-          echo "CF_SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
           echo "Signing with self-signed certificate \"$CERT_NAME\" ($sha1)"
-
       # frameworks に dylib を渡すと tauri-build が rpath @executable_path/../Frameworks を
       # 付与し、bundler が Contents/Frameworks にコピーする。
       # signingIdentity: 上で決めた証明書の SHA-1 か ad-hoc の `-`。bundler は Frameworks の dylib
@@ -467,8 +486,19 @@ jobs:
 
       # 起動時クラッシュの再発防止: バイナリが Homebrew 配下の dylib を参照していないこと、
       # libdiscid が同梱されていることを検証し、満たさなければリリースさせない。
+      # codesign は見張り付きで動かす (wd は「Prepare code signing」の説明を参照)。自己署名は CI でも
+      # 信頼されていないので、信頼が無いことによる失敗 (CSSMERR_TP_* / not trusted) だけは警告に留める。
       - name: Verify bundled dylibs
+        timeout-minutes: 5
         run: |
+          set -euo pipefail
+          wd() {
+            local secs="$1" rc=0; shift
+            echo "[$(date -u +%H:%M:%S)] $1 ${2:-} (limit ${secs}s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" || rc=$?
+            if [ "$rc" -eq 142 ]; then echo "::error::$1 ${2:-} timed out after ${secs}s" >&2; fi
+            return "$rc"
+          }
           app="$(ls -d src-tauri/target/release/bundle/macos/*.app | head -n 1)"
           bin="$app/Contents/MacOS/crateforge"
           echo "=== otool -L ==="; otool -L "$bin"
@@ -480,24 +510,60 @@ jobs:
           fi
           otool -L "$bin" | grep -q "@rpath/libdiscid.0.dylib"
           test -f "$app/Contents/Frameworks/libdiscid.0.dylib"
-          codesign --verify --verbose "$app/Contents/Frameworks/libdiscid.0.dylib"
+          set +e
+          out="$(wd 60 codesign --verify --verbose "$app/Contents/Frameworks/libdiscid.0.dylib" 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$code" -ne 0 ]; then
+            if [ "$CF_SIGN_MODE" = "self-signed" ] && [ "$code" -ne 142 ] \
+              && printf '%s\n' "$out" | grep -qE 'CSSMERR_TP_|not trusted'; then
+              echo "::warning::libdiscid.0.dylib fails codesign --verify only because the self-signed certificate is not trusted"
+            else
+              echo "::error::libdiscid.0.dylib does not pass codesign --verify (exit code $code)"
+              exit 1
+            fi
+          fi
 
-      # 壊れた署名の .app をリリースさせない (CI で足した信頼がある状態での検証。信頼の無い
-      # ユーザーと同じ状態での検証は「Verify update zip without CI trust」で行う)。
+      # 壊れた署名の .app をリリースさせない。CI は証明書を信頼させていないので、ここはユーザーの Mac と
+      # 同じ「信頼無し」の状態での検証になる。自己署名で、失敗の理由が信頼が無いこと
+      # (CSSMERR_TP_* / not trusted) だけなら警告に留め、それ以外 (封印の破損など) と見張りの時間切れは止める。
       - name: Verify code signature
+        timeout-minutes: 5
         run: |
           set -euo pipefail
+          wd() {
+            local secs="$1" rc=0; shift
+            echo "[$(date -u +%H:%M:%S)] $1 ${2:-} (limit ${secs}s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" || rc=$?
+            if [ "$rc" -eq 142 ]; then echo "::error::$1 ${2:-} timed out after ${secs}s" >&2; fi
+            return "$rc"
+          }
           app="$(ls -d src-tauri/target/release/bundle/macos/*.app | head -n 1)"
-          codesign --verify --deep --strict --verbose=2 "$app"
+          set +e
+          out="$(wd 120 codesign --verify --deep --strict --verbose=2 "$app" 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          echo "codesign --verify exit code: $code (mode: $CF_SIGN_MODE)"
+          if [ "$code" -ne 0 ]; then
+            if [ "$CF_SIGN_MODE" = "self-signed" ] && [ "$code" -ne 142 ] \
+              && printf '%s\n' "$out" | grep -qE 'CSSMERR_TP_|not trusted'; then
+              echo "::warning::the self-signed .app fails codesign --verify only because the certificate is not trusted"
+            else
+              echo "::error::the .app does not pass codesign --verify (exit code $code)"
+              exit 1
+            fi
+          fi
           echo "=== codesign -dv ==="
-          info="$(codesign -dv --verbose=2 "$app" 2>&1)"
+          info="$(wd 60 codesign -dv --verbose=2 "$app" 2>&1)"
           printf '%s\n' "$info"
           if [ "$CF_SIGN_MODE" = "self-signed" ] && printf '%s\n' "$info" | grep -q "^Signature=adhoc"; then
             echo "::error::expected a self-signed signature but the app is signed ad-hoc"
             exit 1
           fi
           # 自己署名 / ad-hoc は公証していないので、Gatekeeper の判定は reject になる (参考表示)。
-          spctl --assess --type execute --verbose "$app" || true
+          wd 60 spctl --assess --type execute --verbose "$app" || true
 
       # アプリ内アップデート用: .app を ditto で zip にする (シンボリックリンク・実行ビット・
       # 署名を保ったまま固め、アプリ側も ditto で展開する)。名前の版は tauri.conf.json から取る。
@@ -510,41 +576,39 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
           ls -la "$zip"
 
-      # ユーザーの Mac と同じ状態での検証: ここまでで足した信頼と一時キーチェーンを外し、
-      # アプリ内アップデータと同じく ditto で .app.zip を展開して codesign --verify する
-      # (ditto の往復で署名が壊れないことの確認も兼ねる)。アプリは codesign の結果で適用を止めない
-      # (出所の確認は Release の SHA-256 で行う) が、自己署名が信頼無しでどう判定されるかを知るため。
-      # ad-hoc なら失敗はリリースさせない。自己署名なら警告に留める。
+      # ユーザーの Mac と同じ状態での検証: 一時キーチェーンを外し、アプリ内アップデータと同じく ditto で
+      # .app.zip を展開して codesign --verify する (ditto の往復で署名が壊れないことの確認も兼ねる)。
+      # CI は証明書を信頼させていないので、外す信頼は無い (以前の remove-trusted-cert がここで止まっていた)。
+      # アプリは codesign の結果で適用を止めない (出所の確認は Release の SHA-256 で行う) が、
+      # 自己署名が信頼無しでどう判定されるかを知るため。
+      # ad-hoc なら失敗はリリースさせない。自己署名ならこのステップは診断なので、失敗も時間切れも
+      # continue-on-error で警告扱いにし、後の成果物の表示・アップロードを止めない。
       - name: Verify update zip without CI trust
+        timeout-minutes: 5
+        continue-on-error: ${{ env.CF_SIGN_MODE == 'self-signed' }}
         run: |
           set -euo pipefail
-          # 信頼を足したのに外せなかったら、この検証は「信頼が無い状態」になっていないので結論を出さない。
-          trust_state="none"
-          if [ "${CF_SIGN_TRUST_ADDED:-}" = "1" ]; then
-            if [ -n "${CF_SIGN_CERT_PEM:-}" ] && sudo security remove-trusted-cert -d "$CF_SIGN_CERT_PEM"; then
-              trust_state="removed"
-            else
-              trust_state="still-trusted"
-              echo "::warning::could not remove the trust setting added for signing; the result below is inconclusive"
-            fi
-          fi
-          rm -f "${CF_SIGN_CERT_PEM:-}"
+          wd() {
+            local secs="$1" rc=0; shift
+            echo "[$(date -u +%H:%M:%S)] $1 ${2:-} (limit ${secs}s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" || rc=$?
+            if [ "$rc" -eq 142 ]; then echo "::warning::$1 ${2:-} timed out after ${secs}s" >&2; fi
+            return "$rc"
+          }
           if [ -n "${CF_SIGN_KEYCHAIN:-}" ]; then
-            security delete-keychain "$CF_SIGN_KEYCHAIN" || true
+            wd 30 security delete-keychain "$CF_SIGN_KEYCHAIN" \
+              || echo "::warning::could not delete the signing keychain; continuing"
           fi
           zip="$(ls src-tauri/target/release/bundle/macos/*.app.zip | head -n 1)"
           work="$(mktemp -d "$RUNNER_TEMP/verify.XXXXXX")"
-          ditto -x -k "$zip" "$work"
+          wd 120 ditto -x -k "$zip" "$work"
           app="$(ls -d "$work"/*.app | head -n 1)"
           set +e
-          out="$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1)"
+          out="$(wd 120 codesign --verify --deep --strict --verbose=2 "$app" 2>&1)"
           code=$?
           set -e
           printf '%s\n' "$out"
-          echo "codesign --verify exit code: $code (mode: $CF_SIGN_MODE, CI trust: $trust_state)"
-          if [ "$trust_state" = "still-trusted" ]; then
-            echo "::warning::update .app verification is inconclusive (exit code $code) because the CI trust setting could not be removed"
-          fi
+          echo "codesign --verify exit code: $code (mode: $CF_SIGN_MODE)"
           rm -rf "$work"
           if [ "$code" -ne 0 ]; then
             if [ "$CF_SIGN_MODE" = "adhoc" ]; then
@@ -552,9 +616,7 @@ jobs:
               exit 1
             fi
             # GitHub のアノテーションは 1 行なので、改行を %0A にする。
-            if [ "$trust_state" != "still-trusted" ]; then
-              echo "::warning::self-signed update .app fails codesign --verify without CI trust:%0A${out//$'\n'/%0A}"
-            fi
+            echo "::warning::self-signed update .app fails codesign --verify without CI trust:%0A${out//$'\n'/%0A}"
           fi
 
       - name: Show built artifacts
@@ -574,7 +636,8 @@ jobs:
 
       - name: Clean up signing keychain
         if: ${{ always() && env.CF_SIGN_KEYCHAIN != '' }}
-        run: security delete-keychain "$CF_SIGN_KEYCHAIN" || true
+        timeout-minutes: 2
+        run: perl -e 'alarm shift; exec @ARGV' 60 security delete-keychain "$CF_SIGN_KEYCHAIN" || true
 
   # === Release: 全プラットフォームのビルド完了後に「一度だけ」作成する ===
   # 各ビルドジョブが個別に softprops を呼ぶと、最初に終わった OS が exe / portable
