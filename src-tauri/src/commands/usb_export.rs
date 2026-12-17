@@ -116,7 +116,8 @@ pub fn set_traktor_nml_path(
 
 // ============================================================ devices
 
-/// マウント中のボリューム (rbx-cli `devices list`)。Google ドライブ (パソコン版) の
+/// 外付けの USB / SD ボリューム (rbx-cli `devices list`。1.13.0 から内蔵ドライブ・
+/// ネットワーク共有は出ない。「フォルダ…」で選べば書き出せる)。Google ドライブ (パソコン版) の
 /// 仮想ドライブは書き出し先の候補から外す
 /// (`usb_export::cloud_drive`。「フォルダ…」で選べば書き出せる)。
 #[tauri::command]

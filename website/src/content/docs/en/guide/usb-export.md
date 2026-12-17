@@ -17,7 +17,7 @@ This feature has **not yet been tested on real CDJ / XDJ hardware by the develop
 
 1. In the sidebar, **right-click a playlist or folder → "USB に書き出し…"** (Export to USB), or use the toolbar's **⋯ menu → "USB に書き出し…"** (the dialog opens with the playlist currently shown preselected).
 2. Choose the **playlists to export**. Selecting a folder exports its playlists **with the hierarchy**. Smart playlists are exported with their contents at the time of the export.
-3. Choose the **destination**: pick a USB stick from the list of mounted volumes, or any folder with "フォルダ…" (Folder…). Google Drive (Google Drive for desktop) is not listed; pick them with "フォルダ…" if you really want to export there. The last destination is remembered.
+3. Choose the **destination**: pick a USB stick or SD card from the list of connected ones, or any folder with "フォルダ…" (Folder…). Internal drives, network shares and Google Drive (Google Drive for desktop) are not listed; pick them with "フォルダ…" to export there. The last destination is remembered.
 4. Set the **options** (below).
 5. **"計画を確認"** (Review plan) builds a plan without writing anything to the stick: tracks to copy / reuse, where analysis comes from (new / cache / reused from the stick), bytes to copy and free space (checked against the drive holding the destination, whether it is a USB stick or any folder), Traktor matching, tracks whose cues/grids changed on a CDJ and will be kept, missing files (tracks whose existing copy on the stick will be kept) and warnings.
 6. **"書き出す"** (Export) starts it. Progress is shown per stage (prepare → analysis & tags → change check → copy to USB → databases → verify → publish).
@@ -90,11 +90,15 @@ So that nothing on the stick is lost, an export also **stops without changing th
 - the stick holds tracks or playlists exported by something other than Crateforge (rekordbox, for example), or belongs to another library;
 - a track that "USB から消す" (Remove from USB) would delete is still in the stick's play history (turn "USB から消す" off and export again);
 - a track whose cues were added or changed on a CDJ would be removed from the stick by this export (also select a playlist that contains it, or delete the track from the stick in rekordbox);
-- another app changed the stick during the export (export again).
+- another app changed the stick during the export (export again);
+- a track (or its conversion) of 4 GiB or more would go to a FAT32 stick (format the stick as exFAT, or leave the track out);
+- a track's tags, a playlist name, a My Tag name or the like is too long for the stick's databases;
+- analysis files of a track already on the stick are missing or unreadable.
 
 ## Speed and caching
 
 - **The first export is slow**: every track has to be analysed and written to the stick.
+- When an rbx-cli update changes the analysis, the first export after the update is slow too: every track is analysed again (only once; audio files already on the stick are not copied again).
 - Later exports reuse the **analysis cache** (on your computer; reused while a track's content and the analysis settings are unchanged) and the files already on the stick, and only copy / analyse what changed.
 - To detect changes reliably, though, rbx-cli **still reads every audio file on both the source and the stick each time**. With many tracks this takes a while even when nothing changed.
 - **You cannot export while rekordbox is running** (it may write the same stick).
@@ -107,7 +111,7 @@ The export itself is done by the external tool **[rbx-cli](https://github.com/ta
 - If rbx-cli is not installed yet, **download** it from the export dialog (or **Settings → USB 書き出し (rbx-cli)**). It is fetched from the upstream GitHub release, its SHA-256 checksum is verified, and it is saved in the app's data folder.
 - **rbx-cli 0.2.0 or newer** is required (if you downloaded 0.1.x before, download it again when the dialog asks).
 - rbx-cli is looked up as "path set in Settings → downloaded copy", and only a version speaking a supported protocol with the required features is used (for safety, an `rbx-cli` on PATH is never picked up on its own). To use your own build, set it via **"パスを指定…"** (Set path…) in Settings.
-- Release binaries exist for Windows (x86-64), macOS (Apple silicon / Intel) and Linux (x86-64, glibc 2.39 or newer).
+- Release binaries exist for Windows (x86-64 / ARM64), macOS (Apple silicon / Intel) and Linux (x86-64, glibc 2.39 or newer).
 
 :::note
 rbx-cli is GPL-2.0-or-later software (its release binaries include an LGPL-3.0 component, so they are effectively GPL-3.0). Crateforge (MIT) does not link it; it only runs it as an external command.

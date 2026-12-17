@@ -539,7 +539,6 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
                   <span>
                     {d.mountPoint} · {d.fileSystem} · 空き {formatBytes(d.freeBytes)} /{" "}
                     {formatBytes(d.totalBytes)}
-                    {!d.removable && " · 内蔵"}
                     {d.export &&
                       ` · ${d.export.ours ? "Crateforge/rbx-cli" : "rekordbox など"}の書き出し済み (${d.export.tracks} 曲)`}
                   </span>
