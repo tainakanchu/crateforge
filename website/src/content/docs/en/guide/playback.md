@@ -48,6 +48,7 @@ Under **Settings → Playback → Output device** you can choose the audio outpu
   If it is not found, playback uses the **system default** and a toast tells you so (the choice is kept, so reconnecting the device and restarting brings it back).
 - If the chosen device is disconnected during playback, Crateforge switches to the system default automatically and notifies you.
   If no device can be opened at all, it reopens one as soon as a device is connected (within a few seconds) and the track continues from where it stopped.
+  If you seek before it reopens, playback continues from that position.
 - If there was no output device at all at startup, connecting one later opens it automatically within a few seconds (the chosen device if it is there, otherwise the system default).
 
 ### Playing files directly ("Open with")
