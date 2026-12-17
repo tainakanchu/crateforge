@@ -13,8 +13,8 @@ Crateforge は Windows / macOS / Linux に対応しています。最新版は G
 | OS | 配布形態 | 備考 |
 |---|---|---|
 | **Windows** | 単体 `.exe` / ポータブル `.zip` / `.msi` / セットアップ `.exe` | アプリ内の自動更新に対応 |
-| **macOS** | `.dmg`（Apple Silicon ネイティブ） | **未署名**。初回は Gatekeeper の回避が必要 |
-| **Linux** | `.AppImage`（単一ファイル） / `.deb` | |
+| **macOS** | `.dmg`（Apple Silicon ネイティブ） | アプリ内の自動更新に対応。署名済み（自己署名、または ad-hoc 署名）だが **未公証** のため初回は Gatekeeper の回避が必要 |
+| **Linux** | `.AppImage`（単一ファイル） / `.deb` | `.AppImage` はアプリ内の自動更新に対応 |
 
 ### Windows
 
@@ -33,15 +33,24 @@ SmartScreen の警告も出ません（v0.6.3 以降）。
 
 ### macOS
 
-未署名のため、初回起動時に Gatekeeper の警告が出ます。次のいずれかで回避してください。
+署名済み（自己署名、または ad-hoc 署名）ですが Apple の公証（notarization）を受けていないため、初回起動時に Gatekeeper の警告が出ます。
+次のいずれかで回避してください。回避は最初の 1 回だけで、アプリ内アップデートで入れ替わった版では不要です。
 
-- Finder で `.app` を **右クリック → 「開く」**
+- Finder で `.app` を **右クリック → 「開く」**（macOS 15 以降は、警告を閉じてから **システム設定 →「プライバシーとセキュリティ」→「このまま開く」**）
 - もしくはターミナルで `xattr -cr /Applications/Crateforge.app`
+
+アプリ内アップデートは `.app` をその場で差し替えるので、`.app` を置いたフォルダ（通常は `/Applications`）に
+書き込める必要があります。dmg をマウントしたまま中のアプリを起動している・「ダウンロード」から移動せずに起動している
+（隔離されたまま別の場所で動く App Translocation）・フォルダに書き込めない、のいずれかのときはリリースページを開きます。
 
 ### Linux
 
 - `.AppImage` は実行権限を付けて起動します（`chmod +x ./Crateforge*.AppImage && ./Crateforge*.AppImage`）。
 - `.deb` はパッケージマネージャでインストールします。
+
+`.AppImage` で起動しているときは、アプリ内アップデートで AppImage ファイルをその場で差し替えます（AppImage を置いたフォルダに
+書き込める必要があります）。ファイル名は変えないので、ショートカットやランチャーの登録はそのまま使えます
+（ファイル名に入っている版番号は古いまま残ります）。`.deb` はアプリ内アップデートの対象外です。
 
 ## 初回起動
 
@@ -61,9 +70,18 @@ SmartScreen の警告も出ません（v0.6.3 以降）。
 - **今すぐ更新** — ダウンロードしてその場で適用・再起動します。
 - **閉じるときに更新** — いまは使い続け、**ウィンドウを閉じるタイミングで自動的に適用** します（起動時に作業を中断されません）。
 
+:::note
+- **Windows** — exe をその場で差し替えます（インストーラが必要な版はインストーラを起動します）。
+- **macOS** — `.app` をその場で差し替えます。
+- **Linux** — `.AppImage` で起動しているときだけ、AppImage をその場で差し替えます。`.deb` は手動更新です。
+
+その場で更新できないとき（`.deb`・`.app` を置いたフォルダに書き込めないなど）は、ボタンが「ダウンロード」になり
+[Releases](https://github.com/tainakanchu/crateforge/releases/latest) を開きます。手動でダウンロードして入れ替えてください。
+:::
+
 :::caution
-アプリ内の自動更新は **Windows 専用** です。macOS / Linux は [Releases](https://github.com/tainakanchu/crateforge/releases/latest) から
-手動でダウンロードして入れ替えてください。
+macOS / Linux のアプリ内アップデートは v0.25.0 より後の版で入りました。v0.25.0 以前の macOS / Linux 版を使っている場合は、
+一度だけ [Releases](https://github.com/tainakanchu/crateforge/releases/latest) から手動で更新してください。以降はアプリ内で更新できます。
 :::
 
 ## ライブラリのバックアップ

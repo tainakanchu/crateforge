@@ -13,8 +13,8 @@ Crateforge supports Windows / macOS / Linux. The latest version is available fro
 | OS | Distribution format | Notes |
 |---|---|---|
 | **Windows** | standalone `.exe` / portable `.zip` / `.msi` / setup `.exe` | Supports in-app auto-update |
-| **macOS** | `.dmg` (Apple Silicon native) | **Unsigned**. The first launch requires bypassing Gatekeeper |
-| **Linux** | `.AppImage` (single file) / `.deb` | |
+| **macOS** | `.dmg` (Apple Silicon native) | Supports in-app auto-update. Signed (self-signed or ad-hoc) but **not notarized**, so the first launch requires bypassing Gatekeeper |
+| **Linux** | `.AppImage` (single file) / `.deb` | `.AppImage` supports in-app auto-update |
 
 ### Windows
 
@@ -33,15 +33,24 @@ launches the installer for you — just follow the prompts. (Portable installs k
 
 ### macOS
 
-Because it is unsigned, Gatekeeper shows a warning on first launch. Bypass it in one of the following ways.
+The app is signed (self-signed or ad-hoc) but not notarized by Apple, so Gatekeeper shows a warning on first launch.
+Bypass it in one of the following ways. This is needed only once; versions installed by the in-app updater do not need it.
 
-- In Finder, **right-click** the `.app` and choose **"Open"**
+- In Finder, **right-click** the `.app` and choose **"Open"** (on macOS 15 and later, close the warning and use **System Settings → Privacy & Security → "Open Anyway"**)
 - Or, in a terminal, run `xattr -cr /Applications/Crateforge.app`
+
+The in-app updater replaces the `.app` in place, so the folder that contains it (usually `/Applications`) must be writable.
+When the app runs from the mounted dmg, runs straight from Downloads without being moved (App Translocation: it runs
+quarantined from another location), or the folder is not writable, the updater opens the release page instead.
 
 ### Linux
 
 - For `.AppImage`, make it executable and launch it (`chmod +x ./Crateforge*.AppImage && ./Crateforge*.AppImage`).
 - Install `.deb` with your package manager.
+
+When running as an `.AppImage`, the in-app updater replaces the AppImage file in place (the folder that contains it must be writable).
+The file name is kept, so shortcuts and launcher entries keep working (the version number in the file name stays the old one).
+The `.deb` is not updated in-app.
 
 ## First launch
 
@@ -61,9 +70,18 @@ You have the following options for applying an update.
 - **Update now** — download and apply it on the spot, then restart.
 - **Update when closing** — keep using the current version, and **apply automatically when you close the window** (so your work isn't interrupted at startup).
 
+:::note
+- **Windows** — swaps the exe in place (versions that require the installer launch the installer).
+- **macOS** — swaps the `.app` in place.
+- **Linux** — swaps the AppImage in place, only when running as an `.AppImage`. The `.deb` is updated manually.
+
+When an in-place update is not possible (the `.deb`, a folder that is not writable, etc.), the button becomes "Download" and
+opens [Releases](https://github.com/tainakanchu/crateforge/releases/latest); download the new version manually and replace it.
+:::
+
 :::caution
-In-app auto-update is **Windows-only**. For macOS / Linux, download the latest version manually from
-[Releases](https://github.com/tainakanchu/crateforge/releases/latest) and replace it.
+In-app updates on macOS / Linux arrived after v0.25.0. If you are on v0.25.0 or earlier on macOS / Linux, update manually from
+[Releases](https://github.com/tainakanchu/crateforge/releases/latest) once; after that the app updates itself.
 :::
 
 ## Library backups

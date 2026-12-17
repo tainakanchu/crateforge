@@ -37,10 +37,50 @@ pub fn set_held_lock(path: PathBuf) {
 /// 一時パスで、このプロセスが終わると消える)。
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn own_executable() -> std::io::Result<PathBuf> {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(appimage));
+    if let Some(appimage) = own_appimage() {
+        return Ok(appimage);
     }
     std::env::current_exe()
+}
+
+/// このプロセス自身が AppImage として動いているなら、その AppImage ファイルのパス (`$APPIMAGE`)。
+///
+/// `$APPIMAGE` / `$APPDIR` は AppImage のランタイムが設定し、子プロセスにもそのまま引き継がれる。
+/// 別の AppImage (エディタやターミナル) から起動された .deb 版や `tauri dev` にも付いてくるので、
+/// 値があるだけでは信用しない。次の両方を満たすときだけ自分の AppImage とみなす:
+/// - `current_exe()` が `$APPDIR` (マウント先 / 展開先) の中にある
+/// - `$APPIMAGE` が AppImage のマジック (オフセット 8 の `AI\x02` = type 2) を持つファイル
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn own_appimage() -> Option<PathBuf> {
+    let appimage = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())?;
+    let appdir = std::env::var_os("APPDIR").filter(|v| !v.is_empty())?;
+    let exe = std::env::current_exe().ok()?;
+    validate_own_appimage(Path::new(&appimage), Path::new(&appdir), &exe)
+}
+
+/// [`own_appimage`] の判定 (環境変数を読まない部分)。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn validate_own_appimage(appimage: &Path, appdir: &Path, exe: &Path) -> Option<PathBuf> {
+    let exe = std::fs::canonicalize(exe).ok()?;
+    let appdir = std::fs::canonicalize(appdir).ok()?;
+    if !exe.starts_with(&appdir) {
+        return None;
+    }
+    if !has_appimage_magic(appimage) {
+        return None;
+    }
+    Some(appimage.to_path_buf())
+}
+
+/// ファイルが AppImage type 2 のマジック (ELF ヘッダのオフセット 8 に `AI\x02`) を持つか。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+fn has_appimage_magic(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 11];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map(|()| head.starts_with(b"\x7fELF") && &head[8..11] == b"AI\x02")
+        .unwrap_or(false)
 }
 
 /// このプロセスの終了を待ってから動く、次のプロセスの `Command` を作る。
@@ -110,6 +150,43 @@ pub fn wait_for_lock_release(path: &Path, timeout: Duration, poll: Duration) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_appimage(path: &Path, magic: &[u8; 3]) {
+        let mut bytes = b"\x7fELF\x02\x01\x01\x00".to_vec();
+        bytes.extend_from_slice(magic);
+        bytes.resize(64, 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn own_appimage_requires_exe_under_appdir_and_magic() {
+        let dir = tempfile::tempdir().unwrap();
+        let appimage = dir.path().join("Crateforge_0.25.0_amd64.AppImage");
+        fake_appimage(&appimage, b"AI\x02");
+        let appdir = dir.path().join("mount");
+        std::fs::create_dir_all(appdir.join("usr/bin")).unwrap();
+        let exe = appdir.join("usr/bin/crateforge");
+        std::fs::write(&exe, b"").unwrap();
+
+        assert_eq!(
+            validate_own_appimage(&appimage, &appdir, &exe),
+            Some(appimage.clone())
+        );
+
+        // 別の AppImage から引き継いだ環境変数 (実行ファイルが APPDIR の外) は信用しない。
+        let other_exe = dir.path().join("usr-bin-crateforge");
+        std::fs::write(&other_exe, b"").unwrap();
+        assert_eq!(validate_own_appimage(&appimage, &appdir, &other_exe), None);
+
+        // AppImage のマジックが無いファイルは差し替え対象にしない。
+        let not_appimage = dir.path().join("plain.bin");
+        fake_appimage(&not_appimage, b"XX\x00");
+        assert_eq!(validate_own_appimage(&not_appimage, &appdir, &exe), None);
+        assert_eq!(
+            validate_own_appimage(&dir.path().join("missing"), &appdir, &exe),
+            None
+        );
+    }
 
     fn locked_file(dir: &Path) -> (PathBuf, std::fs::File) {
         let path = dir.join("server.lock");

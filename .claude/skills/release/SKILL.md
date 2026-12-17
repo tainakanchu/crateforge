@@ -89,6 +89,37 @@ gh variable list | grep CRATEFORGE_ANDROID_CERT_SHA256    # 署名証明書の�
 - 未登録なら登録手順(既存 EAS keystore の 1 回限りのエクスポート含む)は `clients/apps/mobile/README.md` の「メンテナ向け」を案内する。**鍵・パスワードの値は Claude が扱わない/表示しない/コミットしない。**
 - `mobile.yml`(PR/main の `clients/**` チェック)が直近 main で緑であることも `gh run list --branch main` で確認する。
 
+macOS の署名(任意。未登録なら ad-hoc 署名でビルドされ、リリースは止まらない):
+
+```bash
+gh secret list | grep APPLE_CERTIFICATE               # APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD
+gh variable list | grep APPLE_SIGNING_IDENTITY        # 証明書の通称 (Common Name)
+```
+
+#### macOS の署名証明書(自己署名)の作り方
+
+`build-macos` は Secret `APPLE_CERTIFICATE` があればその証明書で .app を署名し、無ければ ad-hoc (`-`) で署名する。
+公証(notarization)はしない。同じ証明書で署名し続けると、アプリ内アップデートで .app を差し替えても macOS の
+権限(フォルダへのアクセス許可など)が引き継がれる。ad-hoc だと版ごとに別のアプリとみなされ、許可を取り直すことがある。
+
+1. Mac の「キーチェーンアクセス」→ メニュー「キーチェーンアクセス」→「証明書アシスタント」→「証明書を作成…」。
+   - 名前: 例 `Crateforge Self-Signed`(これが Common Name。あとで変数に入れる)
+   - 固有名のタイプ: 自己署名ルート / 証明書のタイプ: **コード署名**
+   - 「デフォルトを無効化」にチェックし、有効期間を **3650 日以上** にする(期限切れで作り直すと権限の継続性が切れる)。
+     ほかは既定のまま進め、キーチェーンは「ログイン」。
+2. 「自分の証明書」で作った証明書(秘密鍵ごと)を右クリック →「書き出す…」→ 形式「個人情報交換 (.p12)」。
+   書き出し用のパスワードを付ける。
+3. base64 にしてクリップボードへ: `base64 -i cert.p12 | pbcopy`
+4. リポジトリに登録する(値は Claude が扱わない/表示しない/コミットしない。ユーザーが自分で登録する):
+   - Secret `APPLE_CERTIFICATE` = 手順 3 の base64(`gh secret set APPLE_CERTIFICATE` に貼り付け)
+   - Secret `APPLE_CERTIFICATE_PASSWORD` = 手順 2 の書き出しパスワード
+   - Variable `APPLE_SIGNING_IDENTITY` = 証明書の Common Name(例 `gh variable set APPLE_SIGNING_IDENTITY --body "Crateforge Self-Signed"`)
+5. **証明書(.p12)とパスワードは安全な場所に保管し、ずっと同じものを使い続ける。** 作り直すと、既存ユーザーの権限の
+   継続性が切れる。
+
+CI での確認: `build-macos` の「Verify code signature」で `codesign -dv` の `Authority=` が証明書名になっていること
+(ad-hoc なら `Signature=adhoc`)。Secret を入れたのに ad-hoc になっていたらジョブが失敗する。
+
 ### A1 差分解析 → 次版提案
 
 ```bash
@@ -269,7 +300,8 @@ gh run list --limit 10
 gh run watch <run-id>
 ```
 
-- Windows ビルド成功 = in-app updater の前提。
+- Windows ビルド成功 = in-app updater の前提。macOS (`*_aarch64.app.zip`)・Linux (`*_amd64.AppImage`) もアプリ内アップデータの対象だが、
+  失敗しても Release は止めない(その版はその OS のユーザーにリリースページが案内されるだけ)。macOS / Linux は資産の SHA-256(GitHub の `digest`)と一致したときだけ適用する。
 - ジョブ構成: desktop(`build` / `build-linux` / `build-macos` → `release`)と並行して `build-android`(署名付き APK、約 20–30 分)が走り、
   **`release` と `build-android` の両方が成功した後に `release-android` が APK と SHA-256 を同じ Release に添付**し、本文に Android 節(SHA-256・署名証明書 SHA-256)を追記する。
   desktop の `release` ジョブは Android に依存しない(APK が失敗しても desktop Release は公開される。`releases/latest` とアプリ内アップデータは不変)。

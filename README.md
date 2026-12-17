@@ -61,13 +61,16 @@ git push -u origin main
 git tag v0.1.0 && git push --tags
 # ↑ tag を push すると release.yml が走り、下記を添付した GitHub Release を自動作成:
 #   - Windows: 単体 .exe / portable .zip / .msi + setup .exe
-#   - macOS:   .dmg  /  Linux: .AppImage + .deb
+#   - macOS:   .dmg + .app.zip (アプリ内アップデート用。自己署名 or ad-hoc 署名)  /  Linux: .AppImage + .deb
 #   - Android: crateforge-android-<version>.apk + .apk.sha256 (Android Auto 対応。署名鍵は GitHub Secrets)
 ```
 
 Android APK を出すには GitHub に Secrets（`CRATEFORGE_ANDROID_KEYSTORE_BASE64` / `_KEYSTORE_PASSWORD` / `_KEY_ALIAS` / `_KEY_PASSWORD`）と
 変数（`CRATEFORGE_ANDROID_CERT_SHA256`）の登録が必要です。登録手順（既存の EAS keystore のエクスポートを含む）・鍵のバックアップ・versionCode の規則は
 [`clients/apps/mobile/README.md`](clients/apps/mobile/README.md) の「メンテナ向け」を参照してください。
+
+macOS 版を自己署名証明書で署名するには、Secrets（`APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD`）と変数（`APPLE_SIGNING_IDENTITY`）を
+登録します（未登録なら ad-hoc 署名）。証明書の作り方は [`.claude/skills/release/SKILL.md`](.claude/skills/release/SKILL.md) の「macOS の署名証明書」を参照してください。
 
 ローカル Windows で直接ビルドしたい場合:
 

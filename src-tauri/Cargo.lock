@@ -1035,6 +1035,7 @@ dependencies = [
  "gethostname 0.4.3",
  "getrandom 0.2.17",
  "image",
+ "libc",
  "local-ip-address",
  "lofty",
  "mdns-sd",

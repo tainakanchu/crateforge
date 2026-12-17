@@ -13,8 +13,8 @@ Crateforge 支援 Windows / macOS / Linux。最新版可從 GitHub 的
 | OS | 發佈形式 | 備註 |
 |---|---|---|
 | **Windows** | 單一 `.exe` / 可攜式 `.zip` / `.msi` / 安裝程式 `.exe` | 支援應用程式內自動更新 |
-| **macOS** | `.dmg`（Apple Silicon 原生） | **未簽署**。首次需繞過 Gatekeeper |
-| **Linux** | `.AppImage`（單一檔案） / `.deb` | |
+| **macOS** | `.dmg`（Apple Silicon 原生） | 支援應用程式內自動更新。已簽署（自我簽署或 ad-hoc 簽署）但 **未經公證**，首次需繞過 Gatekeeper |
+| **Linux** | `.AppImage`（單一檔案） / `.deb` | `.AppImage` 支援應用程式內自動更新 |
 
 ### Windows
 
@@ -33,15 +33,23 @@ Crateforge 支援 Windows / macOS / Linux。最新版可從 GitHub 的
 
 ### macOS
 
-由於未簽署，首次啟動時會出現 Gatekeeper 警告。請以下列任一方式繞過。
+應用程式已簽署（自我簽署或 ad-hoc 簽署），但未經 Apple 公證（notarization），因此首次啟動時會出現 Gatekeeper 警告。
+請以下列任一方式繞過。只需在第一次繞過，經由應用程式內更新替換的版本不需要。
 
-- 在 Finder 中 **右鍵點選 `.app` →「開啟」**
+- 在 Finder 中 **右鍵點選 `.app` →「開啟」**（macOS 15 以後，請關閉警告後到 **系統設定 →「隱私權與安全性」→「強制打開」**）
 - 或在終端機執行 `xattr -cr /Applications/Crateforge.app`
+
+應用程式內更新會就地替換 `.app`，因此放置 `.app` 的資料夾（通常是 `/Applications`）必須可寫入。
+若直接從掛載的 dmg 啟動、未移動就從「下載項目」啟動（App Translocation：在隔離狀態下於其他位置執行），
+或資料夾無法寫入，則會改為開啟發行頁面。
 
 ### Linux
 
 - `.AppImage` 需賦予執行權限後啟動（`chmod +x ./Crateforge*.AppImage && ./Crateforge*.AppImage`）。
 - `.deb` 以套件管理員安裝。
+
+以 `.AppImage` 啟動時，應用程式內更新會就地替換 AppImage 檔案（放置 AppImage 的資料夾必須可寫入）。
+檔名不會改變，捷徑與啟動器的登錄可照常使用（檔名中的版本號會維持舊的）。`.deb` 不在應用程式內更新的範圍內。
 
 ## 首次啟動
 
@@ -61,9 +69,18 @@ Crateforge 支援 Windows / macOS / Linux。最新版可從 GitHub 的
 - **立即更新** — 下載後就地套用並重新啟動。
 - **關閉時更新** — 現在繼續使用，並 **在關閉視窗時自動套用**（啟動時不會中斷你的工作）。
 
+:::note
+- **Windows** — 就地替換 exe（需要安裝程式的版本會啟動安裝程式）。
+- **macOS** — 就地替換 `.app`。
+- **Linux** — 僅在以 `.AppImage` 啟動時就地替換 AppImage。`.deb` 需手動更新。
+
+無法就地更新時（`.deb`、資料夾無法寫入等），按鈕會變成「下載」並開啟
+[Releases](https://github.com/tainakanchu/crateforge/releases/latest)，請手動下載並替換。
+:::
+
 :::caution
-應用程式內的自動更新 **僅限 Windows**。macOS / Linux 請從 [Releases](https://github.com/tainakanchu/crateforge/releases/latest)
-手動下載並替換。
+macOS / Linux 的應用程式內更新是在 v0.25.0 之後的版本加入的。若你使用 v0.25.0 以前的 macOS / Linux 版，
+請先從 [Releases](https://github.com/tainakanchu/crateforge/releases/latest) 手動更新一次，之後即可在應用程式內更新。
 :::
 
 ## 音樂庫備份

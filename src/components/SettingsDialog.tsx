@@ -957,7 +957,12 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
 
   const handleScheduleOnClose = useCallback(() => {
     if (!updateInfo?.downloadUrl) return;
-    setPendingUpdate({ url: updateInfo.downloadUrl, version: updateInfo.latestVersion });
+    setPendingUpdate({
+      url: updateInfo.downloadUrl,
+      version: updateInfo.latestVersion,
+      sha256: updateInfo.downloadSha256,
+      releaseUrl: updateInfo.releaseUrl,
+    });
   }, [updateInfo, setPendingUpdate]);
 
   const openRepo = useCallback(() => {

@@ -4,6 +4,7 @@ import { LOCAL_CAST_STATUS, type CastDevice, type CastStatus } from "../api/cast
 import type { SnapshotSyncMode } from "../api/library";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { upsertToastList } from "../lib/toastQueue";
+import type { PendingUpdate } from "../api/system";
 import { skipUnchangedStorage } from "../lib/skipUnchangedStorage";
 import type {
   UndoConflictResult,
@@ -324,7 +325,7 @@ interface AppState extends PersistedSettings {
   // Similar タブの基準トラック。null なら再生中の曲を基準にする。
   similarBaseTrackId: number | null;
   // 「閉じるときに更新」が予約されていれば、そのインストーラ URL とバージョン。
-  pendingUpdate: { url: string; version: string } | null;
+  pendingUpdate: PendingUpdate | null;
 
   // Audition モード (波形強調・ジャンプキー) — セッション状態。
   // 起動ごとに OFF から始める（永続化すると解除口が分からず閉じ込められる #150）。
@@ -461,7 +462,7 @@ interface AppState extends PersistedSettings {
    */
   setSimilarBase: (trackId: number | null, opts?: { focus?: boolean }) => void;
   setSimilarFilters: (patch: Partial<SimilarFilters>) => void;
-  setPendingUpdate: (v: { url: string; version: string } | null) => void;
+  setPendingUpdate: (v: PendingUpdate | null) => void;
 
   // Audition / Preview
   setAuditionMode: (on: boolean) => void;

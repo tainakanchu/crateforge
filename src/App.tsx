@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useCallback, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open as openShell } from "@tauri-apps/plugin-shell";
 import { Sidebar } from "./components/Sidebar";
 import { TrackTable } from "./components/TrackTable";
 import { AlbumsView } from "./components/AlbumsView";
@@ -655,7 +656,8 @@ export default function App() {
     };
   }, []);
 
-  // 「閉じるときに更新」: 閉じる要求を捕まえ、予約があればインストーラを起動してから閉じる。
+  // 「閉じるときに更新」: 閉じる要求を捕まえ、予約があれば更新を適用してから閉じる
+  // (その場差し替えなら新しいプロセスが起動し直す。インストーラ必須版はインストーラを起動する)。
   useTauriEvent(() => {
     const win = getCurrentWindow();
     return win.onCloseRequested(async (event) => {
@@ -680,12 +682,19 @@ export default function App() {
           // stop ではなく pause: 停止すると永続化される再生状態から曲が消え、
           // 更新後の起動で復元できなくなる (#159)。
           await playbackApi.pause().catch(() => {});
-          await systemApi.downloadAndRunUpdate(pending.url);
+          await systemApi.downloadAndRunUpdate(pending.url, pending.sha256);
         } catch (e) {
+          // 適用できなかった (macOS の「App 管理」に止められた・SHA-256 が合わないなど)。予約を外し、
+          // 手動で更新できるようリリースページを開いてから閉じる (次回も同じ失敗を黙って繰り返さない)。
           console.error("update on close failed:", e);
+          useStore.getState().setPendingUpdate(null);
+          if (pending.releaseUrl) {
+            await openShell(pending.releaseUrl).catch(() => {});
+          }
         }
         // ウィンドウを閉じるだけでなくプロセスごと終える。トレイ常駐ではウィンドウを閉じても
-        // プロセスが残り、インストーラが実行ファイルを置き換えられないため。
+        // プロセスが残り、インストーラが実行ファイルを置き換えられない・差し替え後の新しいプロセスが
+        // (このプロセスの終了を待っているため) 起動しないため。
         try {
           await systemApi.quitApp();
           return;
@@ -1661,7 +1670,7 @@ export default function App() {
               アップデートを準備しています…
             </div>
             <div style={{ fontSize: 13, color: "var(--mut)" }}>
-              インストーラをダウンロードして起動します。そのままお待ちください。
+              更新をダウンロードして適用します。そのままお待ちください。
             </div>
           </div>
         </div>
