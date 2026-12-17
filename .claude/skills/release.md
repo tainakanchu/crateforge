@@ -19,7 +19,11 @@ and removes the APK assets again if that step fails. An APK failure never blocks
 
 The release is created **only after the Windows build succeeds and all builds have finished**,
 so the GitHub Release never appears before the Windows artifacts exist — the in-app updater
-(Windows-only) will never see a version it cannot download.
+never sees a version whose Windows assets it cannot download. macOS (`*_aarch64.app.zip`) and
+Linux (`*_amd64.AppImage`) are in-app update targets too, but their builds do not block the
+Release: if one fails, users on that OS just get the release-page fallback for that version.
+macOS / Linux updates are applied only when the asset's SHA-256 (GitHub's asset `digest`) matches.
+macOS code signing (self-signed certificate or ad-hoc) is described in `release/SKILL.md`.
 
 ## Pre-flight checks
 

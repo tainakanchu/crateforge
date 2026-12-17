@@ -28,7 +28,8 @@ pub const AUTOSTART_ARGS: &[&str] = &["--server"];
 
 /// 登録する実行ファイルのパス。AppImage は `$APPIMAGE`、それ以外は `current_exe`。
 fn app_path() -> Result<String, String> {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+    // 別の AppImage から引き継いだ `$APPIMAGE` を登録しないよう、自分の AppImage か確かめる。
+    if let Some(appimage) = crate::relaunch::own_appimage() {
         return Ok(appimage.to_string_lossy().into_owned());
     }
     std::env::current_exe()

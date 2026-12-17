@@ -18,6 +18,10 @@ mod linux;
 mod macos;
 
 const RELEASES_API: &str = "https://api.github.com/repos/tainakanchu/crateforge/releases/latest";
+/// macOS / Linux のその場差し替えで受け付けるダウンロード URL の接頭辞。
+/// `download_and_run_update` は WebView から任意の URL で呼べるので、このリポジトリの Release 以外は拒む。
+const RELEASE_DOWNLOAD_PREFIX: &str =
+    "https://github.com/tainakanchu/crateforge/releases/download/";
 const USER_AGENT: &str = concat!("Crateforge/", env!("CARGO_PKG_VERSION"), " (update-check)");
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +41,10 @@ pub struct UpdateInfo {
     /// 選んだ更新がインストーラ無しのその場差し替え（再起動のみ）か。
     /// Windows の portable zip・macOS の `.app.zip`・Linux の `.AppImage` が該当する。
     pub self_replace: bool,
+    /// `download_url` の資産の SHA-256 (小文字 16 進)。GitHub の Releases API の `digest` から取る。
+    /// macOS / Linux のその場差し替えは、これと一致したダウンロードだけを適用する
+    /// (無ければ差し替えず、`download_url` も None にしてリリースページへ案内する)。
+    pub download_sha256: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -58,6 +66,65 @@ struct GhRelease {
 struct GhAsset {
     name: String,
     browser_download_url: String,
+    /// `"sha256:<hex>"`。GitHub が資産ごとに計算して返す (古い資産には無いことがある)。
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+/// GitHub の資産の `digest` (`"sha256:<hex>"`) から SHA-256 の 16 進 (小文字) を取り出す。
+fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
+    let hex = digest?.trim().strip_prefix("sha256:")?.to_ascii_lowercase();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// URL がこのリポジトリの GitHub Release の資産か。
+fn is_trusted_release_url(url: &str) -> bool {
+    url.starts_with(RELEASE_DOWNLOAD_PREFIX) && !url.contains("/../")
+}
+
+/// macOS / Linux のその場差し替え (バンドル / AppImage を丸ごと置き換える) か。
+fn is_unix_self_replace_url(url: &str) -> bool {
+    is_macos_app_zip_url(url) || is_appimage_url(url)
+}
+
+/// ダウンロードした中身の SHA-256 が期待値 (16 進) と一致するか。
+fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if actual.eq_ignore_ascii_case(expected_hex.trim()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "ダウンロードしたファイルの SHA-256 が Release と一致しません ({actual} ≠ {})",
+            expected_hex.trim()
+        ))
+    }
+}
+
+/// macOS / Linux のその場差し替えの前提 (このリポジトリの Release・SHA-256 が分かっている) を確かめる。
+fn check_unix_self_replace_source(url: &str, expected_sha256: Option<&str>) -> Result<(), String> {
+    if !is_trusted_release_url(url) {
+        return Err(format!("この URL からは更新を適用しません: {url}"));
+    }
+    match expected_sha256 {
+        Some(h) if !h.trim().is_empty() => Ok(()),
+        _ => Err("Release の SHA-256 が分からないため、更新を適用しません".to_string()),
+    }
+}
+
+/// `"<pid>"` (一時ファイル名の末尾) のプロセスが生きているか。読めない値・自分の PID は死んでいる扱い
+/// (自分の PID と同じなら、前に同じ PID だった別のプロセスの残りもの)。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn pid_suffix_is_live(pid: &str) -> bool {
+    let Ok(pid) = pid.parse::<u32>() else {
+        return false;
+    };
+    if pid == std::process::id() || pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: シグナル 0 は送らずに存在と権限だけを確かめる。
+    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// 実行ファイルの隣に `portable.txt` があればポータブル運用とみなす。
@@ -229,8 +296,9 @@ fn probe_writable(dir: &std::path::Path) -> Result<(), String> {
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let _ = std::fs::remove_dir(&probe);
-            Ok(())
+            // 前に同じ PID だったプロセスの残りもの。消せれば書き込める。
+            std::fs::remove_dir(&probe)
+                .map_err(|e| format!("{} に書き込めません: {e}", dir.display()))
         }
         Err(e) => Err(format!("{} に書き込めません: {e}", dir.display())),
     }
@@ -279,11 +347,16 @@ fn macos_location_blocker(bundle: &std::path::Path) -> Option<&'static str> {
 /// `$4` = `open` コマンド（テストで差し替えるため）, `$5...` = アプリに渡す元の引数。
 /// 引数は文字列に埋め込まず位置引数で渡すので、空白や記号を含んでいても壊れない。
 /// このプロセスが終わるまで（最大 30 秒）待ってから `open -n` する。先に起動すると、終了中の
-/// このプロセスへ single-instance で転送されて消えるため (#324)。
+/// このプロセスへ single-instance で転送されて消えるため (#324)。待ちきれなかったときは、
+/// まだ動いているかもしれないこのプロセスの旧 .app を消さない (次回起動時の掃除に任せる)。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MACOS_RELAUNCH_SCRIPT: &str = r#"pid="$1"; bundle="$2"; old="$3"; open_bin="$4"; shift 4
 i=0
-while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 300 ]; do
+while kill -0 "$pid" 2>/dev/null; do
+  if [ "$i" -ge 300 ]; then
+    timed_out=1
+    break
+  fi
   sleep 0.1
   i=$((i + 1))
 done
@@ -292,16 +365,18 @@ if [ "$#" -gt 0 ]; then
 else
   "$open_bin" -n "$bundle"
 fi
-rm -rf "$old"
+if [ -z "${timed_out:-}" ]; then
+  rm -rf "$old"
+fi
 "#;
 
-/// Linux: AppImage として妥当そうか（ELF で始まり、極端に小さくない）を確かめる（純粋関数）。
-/// 404 の HTML やエラー応答などで AppImage を壊さないための最低限の確認。
+/// Linux: AppImage として妥当そうか（ELF + AppImage type 2 のマジック、極端に小さくない）を確かめる
+/// （純粋関数）。SHA-256 の照合に加えた、AppImage でないもので置き換えないための確認。
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn validate_appimage_bytes(bytes: &[u8]) -> Result<(), String> {
     const MIN_SIZE: usize = 1024 * 1024;
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err("ダウンロードしたファイルが AppImage (ELF) ではありません".to_string());
+    if !bytes.starts_with(b"\x7fELF") || bytes.get(8..11) != Some(b"AI\x02".as_slice()) {
+        return Err("ダウンロードしたファイルが AppImage ではありません".to_string());
     }
     if bytes.len() < MIN_SIZE {
         return Err(format!(
@@ -338,6 +413,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
             download_url: None,
             portable,
             self_replace: false,
+            download_sha256: None,
         });
     }
     if !resp.status().is_success() {
@@ -360,6 +436,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
             download_url: None,
             portable,
             self_replace: false,
+            download_sha256: None,
         });
     }
 
@@ -367,7 +444,25 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
     let latest_clean = rel.tag_name.trim_start_matches('v').to_string();
     let available = is_newer(&latest_clean, &current);
     let installer_required = body_requires_installer(rel.body.as_deref());
-    let download_url = pick_asset(&rel.assets, portable, installer_required);
+    let mut download_url = pick_asset(&rel.assets, portable, installer_required);
+    let download_sha256 = download_url.as_deref().and_then(|u| {
+        rel.assets
+            .iter()
+            .find(|a| a.browser_download_url == u)
+            .and_then(|a| parse_sha256_digest(a.digest.as_deref()))
+    });
+    // macOS / Linux は SHA-256 で照合できない (digest が無い) 資産を適用しない → リリースページへ。
+    if let Some(u) = download_url.as_deref() {
+        if is_unix_self_replace_url(u) {
+            if let Err(reason) = check_unix_self_replace_source(u, download_sha256.as_deref()) {
+                crate::logging::write_line(
+                    "info",
+                    &format!("updater: in-app update unavailable: {reason}"),
+                );
+                download_url = None;
+            }
+        }
+    }
     let self_replace = download_url
         .as_deref()
         .map(is_self_replace_url)
@@ -383,6 +478,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
         download_url,
         portable,
         self_replace,
+        download_sha256,
     })
 }
 
@@ -392,7 +488,15 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
 /// - インストーラ (Windows のみ): 一時ファイルに保存して起動する。戻り値は保存先パス。
 ///
 /// どちらも、このプロセスの終了は呼び出し側 (`commands::updater`) が行う。
-pub async fn download_and_run(url: &str) -> Result<String, String> {
+///
+/// macOS / Linux のその場差し替えは、このリポジトリの Release の URL で、`expected_sha256`
+/// (`UpdateInfo::download_sha256`) と一致したダウンロードだけを適用する。Windows の流れは変えない。
+pub async fn download_and_run(url: &str, expected_sha256: Option<&str>) -> Result<String, String> {
+    let unix_self_replace = is_unix_self_replace_url(url);
+    if unix_self_replace {
+        check_unix_self_replace_source(url, expected_sha256)?;
+    }
+
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         // AppImage / .app.zip は数十〜百 MB あるので、遅い回線でも切れないよう長めにとる。
@@ -412,6 +516,10 @@ pub async fn download_and_run(url: &str) -> Result<String, String> {
         .bytes()
         .await
         .map_err(|e| format!("Reading download failed: {}", e))?;
+
+    if unix_self_replace {
+        verify_sha256(&bytes, expected_sha256.unwrap_or_default())?;
+    }
 
     // macOS: .app バンドルを丸ごと差し替えて再起動する。
     if is_macos_app_zip_url(url) {
@@ -613,6 +721,7 @@ mod tests {
         GhAsset {
             name: name.to_string(),
             browser_download_url: format!("https://example.test/{name}"),
+            digest: None,
         }
     }
 
@@ -781,9 +890,13 @@ mod tests {
 
     #[test]
     fn appimage_bytes_validation() {
-        let mut ok = b"\x7fELF".to_vec();
+        let mut ok = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
         ok.resize(2 * 1024 * 1024, 0);
         assert!(validate_appimage_bytes(&ok).is_ok());
+        // ELF だが AppImage のマジックが無い。
+        let mut elf = b"\x7fELF\x02\x01\x01\x00\x00\x00\x00".to_vec();
+        elf.resize(2 * 1024 * 1024, 0);
+        assert!(validate_appimage_bytes(&elf).is_err());
         let mut html = b"<!DOCTYPE html>".to_vec();
         html.resize(2 * 1024 * 1024, b' ');
         assert!(validate_appimage_bytes(&html).is_err());
@@ -915,6 +1028,116 @@ mod tests {
         assert!(log.exists());
         assert!(start.elapsed() >= std::time::Duration::from_millis(900));
         assert!(std::time::Instant::now() >= exited);
+    }
+
+    #[test]
+    fn sha256_digest_is_parsed() {
+        let hex = "ab".repeat(32);
+        assert_eq!(
+            parse_sha256_digest(Some(&format!("sha256:{hex}"))),
+            Some(hex.clone())
+        );
+        assert_eq!(
+            parse_sha256_digest(Some(&format!("sha256:{}", hex.to_uppercase()))),
+            Some(hex)
+        );
+        assert_eq!(parse_sha256_digest(None), None);
+        assert_eq!(parse_sha256_digest(Some("sha256:abc")), None);
+        assert_eq!(
+            parse_sha256_digest(Some(&format!("md5:{}", "ab".repeat(32)))),
+            None
+        );
+        assert_eq!(
+            parse_sha256_digest(Some(&format!("sha256:{}", "zz".repeat(32)))),
+            None
+        );
+    }
+
+    #[test]
+    fn digest_is_read_from_release_json() {
+        let json = r#"{"tag_name":"v1.0.0","html_url":"h","assets":[
+            {"name":"a.AppImage","browser_download_url":"u","digest":"sha256:00"},
+            {"name":"b.dmg","browser_download_url":"v"}]}"#;
+        let rel: GhRelease = serde_json::from_str(json).unwrap();
+        assert_eq!(rel.assets[0].digest.as_deref(), Some("sha256:00"));
+        assert_eq!(rel.assets[1].digest, None);
+    }
+
+    #[test]
+    fn sha256_is_verified() {
+        // echo -n hello | sha256sum
+        let h = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        assert!(verify_sha256(b"hello", h).is_ok());
+        assert!(verify_sha256(b"hello", &h.to_uppercase()).is_ok());
+        assert!(verify_sha256(b"hellO", h).is_err());
+    }
+
+    #[test]
+    fn unix_self_replace_requires_release_url_and_digest() {
+        let ok = "https://github.com/tainakanchu/crateforge/releases/download/v1.0.0/Crateforge_1.0.0_aarch64.app.zip";
+        let h = "ab".repeat(32);
+        assert!(check_unix_self_replace_source(ok, Some(&h)).is_ok());
+        assert!(check_unix_self_replace_source(ok, None).is_err());
+        assert!(check_unix_self_replace_source(ok, Some("")).is_err());
+        for bad in [
+            "https://example.com/Crateforge_1.0.0_aarch64.app.zip",
+            "https://github.com/someone/crateforge/releases/download/v1/x.AppImage",
+            "http://github.com/tainakanchu/crateforge/releases/download/v1/x.AppImage",
+            "https://github.com/tainakanchu/crateforge/releases/download/../../evil/x.AppImage",
+        ] {
+            assert!(
+                check_unix_self_replace_source(bad, Some(&h)).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn pid_liveness() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        assert!(pid_suffix_is_live(&child.id().to_string()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!pid_suffix_is_live(&child.id().to_string()));
+        // 自分の PID・数字でない値は「死んでいる」(= 消してよい残りもの) 扱い。
+        assert!(!pid_suffix_is_live(&std::process::id().to_string()));
+        assert!(!pid_suffix_is_live("abc"));
+        assert!(!pid_suffix_is_live(""));
+    }
+
+    /// 待ちきれなかった (PID がまだ生きている) ときは旧 .app を消さないこと。
+    #[cfg(unix)]
+    #[test]
+    fn macos_relaunch_script_keeps_old_on_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake_open = dir.path().join("fake-open");
+        std::fs::write(&fake_open, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old = dir.path().join(".Crateforge.app.old");
+        std::fs::create_dir_all(&old).unwrap();
+        // 待ち時間を短くしたスクリプトで、生きている PID (このテスト自身) を待たせる。
+        let script = MACOS_RELAUNCH_SCRIPT.replace("-ge 300", "-ge 3");
+        assert_ne!(script, MACOS_RELAUNCH_SCRIPT);
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&script)
+            .arg("crateforge-relaunch")
+            .arg(std::process::id().to_string())
+            .arg(dir.path().join("Crateforge.app"))
+            .arg(&old)
+            .arg(&fake_open)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(
+            old.exists(),
+            "old bundle must be kept when the wait timed out"
+        );
     }
 
     #[test]

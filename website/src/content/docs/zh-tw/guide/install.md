@@ -13,7 +13,7 @@ Crateforge 支援 Windows / macOS / Linux。最新版可從 GitHub 的
 | OS | 發佈形式 | 備註 |
 |---|---|---|
 | **Windows** | 單一 `.exe` / 可攜式 `.zip` / `.msi` / 安裝程式 `.exe` | 支援應用程式內自動更新 |
-| **macOS** | `.dmg`（Apple Silicon 原生） | 支援應用程式內自動更新。**未經公證**（自我簽署），首次需繞過 Gatekeeper |
+| **macOS** | `.dmg`（Apple Silicon 原生） | 支援應用程式內自動更新。已簽署（自我簽署或 ad-hoc 簽署）但 **未經公證**，首次需繞過 Gatekeeper |
 | **Linux** | `.AppImage`（單一檔案） / `.deb` | `.AppImage` 支援應用程式內自動更新 |
 
 ### Windows
@@ -33,7 +33,7 @@ Crateforge 支援 Windows / macOS / Linux。最新版可從 GitHub 的
 
 ### macOS
 
-應用程式已簽署，但未經 Apple 公證（notarization，自我簽署），因此首次啟動時會出現 Gatekeeper 警告。
+應用程式已簽署（自我簽署或 ad-hoc 簽署），但未經 Apple 公證（notarization），因此首次啟動時會出現 Gatekeeper 警告。
 請以下列任一方式繞過。只需在第一次繞過，經由應用程式內更新替換的版本不需要。
 
 - 在 Finder 中 **右鍵點選 `.app` →「開啟」**（macOS 15 以後，請關閉警告後到 **系統設定 →「隱私權與安全性」→「強制打開」**）

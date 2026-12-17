@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useCallback, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open as openShell } from "@tauri-apps/plugin-shell";
 import { Sidebar } from "./components/Sidebar";
 import { TrackTable } from "./components/TrackTable";
 import { AlbumsView } from "./components/AlbumsView";
@@ -681,9 +682,15 @@ export default function App() {
           // stop ではなく pause: 停止すると永続化される再生状態から曲が消え、
           // 更新後の起動で復元できなくなる (#159)。
           await playbackApi.pause().catch(() => {});
-          await systemApi.downloadAndRunUpdate(pending.url);
+          await systemApi.downloadAndRunUpdate(pending.url, pending.sha256);
         } catch (e) {
+          // 適用できなかった (macOS の「App 管理」に止められた・SHA-256 が合わないなど)。予約を外し、
+          // 手動で更新できるようリリースページを開いてから閉じる (次回も同じ失敗を黙って繰り返さない)。
           console.error("update on close failed:", e);
+          useStore.getState().setPendingUpdate(null);
+          if (pending.releaseUrl) {
+            await openShell(pending.releaseUrl).catch(() => {});
+          }
         }
         // ウィンドウを閉じるだけでなくプロセスごと終える。トレイ常駐ではウィンドウを閉じても
         // プロセスが残り、インストーラが実行ファイルを置き換えられない・差し替え後の新しいプロセスが

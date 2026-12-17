@@ -4,8 +4,12 @@
 //!    .app と同じフォルダの隠しフォルダ `.<X>.app.update-<pid>/` に書いて `ditto -x -k` で展開する。
 //!    同じボリュームに置くので、あとの rename が原子的にできる。zip crate ではなく ditto を使うのは、
 //!    シンボリックリンク・実行ビット・署名 (拡張属性を含む) をそのまま戻すため。
-//! 2. 展開した .app を検証する（.app が 1 つだけ・同じ実行ファイル名・同じ CFBundleIdentifier・
-//!    `codesign --verify --deep --strict` が通る）。隔離属性 (quarantine) は念のため外す。
+//!    ダウンロードは、このリポジトリの Release の URL で、Release の SHA-256 と一致することを
+//!    呼び出し側 (`download_and_run`) で確かめ済み。
+//! 2. 展開した .app を検証する（.app が 1 つだけ・同じ実行ファイル名・同じ CFBundleIdentifier）。
+//!    隔離属性 (quarantine) は念のため外す。`codesign --verify` は結果をログに残すだけにする:
+//!    自己署名の証明書はユーザーの Mac では信頼されておらず、検証の結果が証明書の信頼に左右され得るため
+//!    (出所と改ざんの確認は SHA-256 で行う)。
 //! 3. 動いている .app を `.<X>.app.old` へ退避し、新しい .app を元のパスへ rename する（失敗したら戻す）。
 //!    動いているプロセスはファイルを開いたままなので、バンドルを rename しても動き続ける。
 //! 4. このプロセスの終了を待ってから `open -n` で起動し直し、`.old` を消す `/bin/sh` を切り離して起動する
@@ -168,26 +172,46 @@ pub(super) fn apply_update(zip_bytes: &[u8]) -> Result<String, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    // 壊れた・改ざんされたバンドルで置き換えない。CI は署名 (自己署名か ad-hoc) して検証済み。
-    run(
+    // 署名の検証はログに残すだけ (自己署名は信頼されていないため、結果で適用を止めない)。
+    if let Err(e) = run(
         Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict"])
             .arg(&new_app),
-        "署名の検証 (codesign --verify)",
-    )?;
+        "codesign --verify",
+    ) {
+        crate::logging::write_line("warn", &format!("updater: {e}"));
+    }
 
     // 3. 差し替え（同じフォルダ内の rename なので原子的）
     let _ = std::fs::remove_dir_all(&old);
-    std::fs::rename(&bundle, &old).map_err(|e| format!("旧アプリの退避に失敗: {e}"))?;
+    std::fs::rename(&bundle, &old).map_err(|e| rename_error("旧アプリの退避に失敗", e))?;
     if let Err(e) = std::fs::rename(&new_app, &bundle) {
         // 失敗時はロールバックして元のアプリを残す。
         let _ = std::fs::rename(&old, &bundle);
-        return Err(format!("差し替えに失敗: {e}"));
+        return Err(rename_error("差し替えに失敗", e));
     }
 
-    // 4. 起動し直す
-    spawn_relaunch(&bundle, &old)?;
+    // 4. 起動し直す。失敗しても新しい版はもう入っているのでエラーにはしない
+    // (呼び出し側がこのプロセスを終えるので、次に起動すれば新しい版が動く)。
+    if let Err(e) = spawn_relaunch(&bundle, &old) {
+        crate::logging::write_line(
+            "warn",
+            &format!("updater: app replaced but relaunch failed: {e}"),
+        );
+    }
     Ok(bundle.to_string_lossy().into_owned())
+}
+
+/// rename の失敗を読めるメッセージにする。macOS の「App 管理」(Ventura 以降) に止められると
+/// 書き込みの確認 (probe) は通っても、.app の rename が EPERM になる。
+fn rename_error(what: &str, e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        format!(
+            "{what}: macOS の設定でアプリの書き換えが許可されていません（システム設定 →「プライバシーとセキュリティ」→「App 管理」）"
+        )
+    } else {
+        format!("{what}: {e}")
+    }
 }
 
 /// このプロセスの終了を待ってから新しい .app を `open -n` し、旧 .app を消すシェルを切り離して起動する。
@@ -216,7 +240,14 @@ fn spawn_relaunch(bundle: &Path, old: &Path) -> Result<(), String> {
         .map_err(|e| format!("再起動に失敗: {e}"))
 }
 
-/// 前回の更新で残った `.<X>.app.old` と `.<X>.app.update-*` を消す。
+/// 前回の更新で残った `.<X>.app.update-<pid>` と `.<X>.app.old` を消す。
+///
+/// single-instance より前 (起動直後) に呼ばれるので、別のインスタンスが更新の途中のこともある。
+/// - `.update-<pid>` は、その PID のプロセスが生きていれば消さない (展開・検証中)。
+/// - `.old` は、生きているプロセスの `.update-*` が 1 つでもあれば消さない。更新中のプロセスは
+///   .app を `.old` へ退避した直後で、まだ `.old` から動いている (この起動はその新しい .app から
+///   来ている) ため。生きている `.update-*` が無ければ、`.old` から動くプロセスは終了済みか
+///   (再起動スクリプトが待ちきれなかった場合でも) 終了の直前で、消しても新しい .app には影響しない。
 pub(super) fn cleanup_stale() {
     let Ok((bundle, _)) = current_bundle() else {
         return;
@@ -225,13 +256,23 @@ pub(super) fn cleanup_stale() {
         return;
     };
     let name = name.to_string_lossy();
-    let _ = std::fs::remove_dir_all(parent.join(format!(".{name}.old")));
     let staging_prefix = format!(".{name}.update-");
+    let mut live_staging = false;
     if let Ok(entries) = std::fs::read_dir(parent) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(&staging_prefix) {
+            let file_name = e.file_name();
+            let file_name = file_name.to_string_lossy();
+            let Some(pid) = file_name.strip_prefix(&staging_prefix) else {
+                continue;
+            };
+            if super::pid_suffix_is_live(pid) {
+                live_staging = true;
+            } else {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
+    }
+    if !live_staging {
+        let _ = std::fs::remove_dir_all(parent.join(format!(".{name}.old")));
     }
 }

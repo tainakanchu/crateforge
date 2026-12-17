@@ -91,10 +91,13 @@ export function UpdateBanner() {
     if (info.downloadUrl) {
       setBusy(true);
       try {
-        await systemApi.downloadAndRunUpdate(info.downloadUrl);
+        await systemApi.downloadAndRunUpdate(info.downloadUrl, info.downloadSha256);
         return; // 適用後アプリは再起動 / 終了する
       } catch (e) {
         console.warn("Direct download failed, opening release page:", e);
+        useStore
+          .getState()
+          .pushToast("error", `更新を適用できませんでした: ${e}（リリースページを開きます）`, 8000);
       } finally {
         setBusy(false);
       }
@@ -111,7 +114,12 @@ export function UpdateBanner() {
   // 「閉じるときに更新」: いまは使い続けて、アプリを閉じるタイミングで自動更新する。
   const scheduleOnClose = useCallback(() => {
     if (!info?.downloadUrl) return;
-    setPendingUpdate({ url: info.downloadUrl, version: info.latestVersion });
+    setPendingUpdate({
+      url: info.downloadUrl,
+      version: info.latestVersion,
+      sha256: info.downloadSha256,
+      releaseUrl: info.releaseUrl,
+    });
     setScheduled(true);
   }, [info, setPendingUpdate]);
 

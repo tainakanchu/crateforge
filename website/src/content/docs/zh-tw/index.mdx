@@ -60,7 +60,7 @@ import { Card, CardGrid } from "@astrojs/starlight/components";
 ## 支援的作業系統
 
 - **Windows** — `.exe` / 可攜式 `.zip` / `.msi` / 安裝程式 `.exe`。支援應用程式內自動更新（就地替換 exe）。
-- **macOS** — `.dmg`（Apple Silicon 原生）。支援應用程式內自動更新（就地替換 `.app`）。**未經公證**（自我簽署），首次啟動需要繞過 Gatekeeper。
+- **macOS** — `.dmg`（Apple Silicon 原生）。支援應用程式內自動更新（就地替換 `.app`）。已簽署（自我簽署或 ad-hoc 簽署），但 **未經 Apple 公證**，首次啟動需要繞過 Gatekeeper。
 - **Linux** — `.AppImage`（單一檔案）與 `.deb`。`.AppImage` 支援應用程式內自動更新（就地替換 AppImage）。
 
 > `.deb` 無法在應用程式內更新，需手動更新。

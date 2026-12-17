@@ -13,7 +13,7 @@ Crateforge supports Windows / macOS / Linux. The latest version is available fro
 | OS | Distribution format | Notes |
 |---|---|---|
 | **Windows** | standalone `.exe` / portable `.zip` / `.msi` / setup `.exe` | Supports in-app auto-update |
-| **macOS** | `.dmg` (Apple Silicon native) | Supports in-app auto-update. **Not notarized** (self-signed), so the first launch requires bypassing Gatekeeper |
+| **macOS** | `.dmg` (Apple Silicon native) | Supports in-app auto-update. Signed (self-signed or ad-hoc) but **not notarized**, so the first launch requires bypassing Gatekeeper |
 | **Linux** | `.AppImage` (single file) / `.deb` | `.AppImage` supports in-app auto-update |
 
 ### Windows
@@ -33,7 +33,7 @@ launches the installer for you — just follow the prompts. (Portable installs k
 
 ### macOS
 
-The app is signed but not notarized by Apple (self-signed), so Gatekeeper shows a warning on first launch.
+The app is signed (self-signed or ad-hoc) but not notarized by Apple, so Gatekeeper shows a warning on first launch.
 Bypass it in one of the following ways. This is needed only once; versions installed by the in-app updater do not need it.
 
 - In Finder, **right-click** the `.app` and choose **"Open"** (on macOS 15 and later, close the warning and use **System Settings → Privacy & Security → "Open Anyway"**)

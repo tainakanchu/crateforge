@@ -306,11 +306,12 @@ jobs:
   # === macOS: Apple Silicon (arm64) をネイティブビルド ===
   # 署名: Secret `APPLE_CERTIFICATE` があれば自己署名証明書、無ければ ad-hoc (`-`) で署名する。
   # 公証 (notarization) はしない (Apple Developer Program に入っていないため)。初回起動は
-  # 従来どおり Gatekeeper の回避が要る。署名の目的は、アプリ内アップデートで差し替えた .app の
-  # 検証 (`codesign --verify`) と、同じ証明書で署名し続けることで macOS の権限 (フォルダへの
-  # アクセス許可など) を版をまたいで引き継げるようにすること。
+  # 従来どおり Gatekeeper の回避が要る。署名の目的は、同じ証明書で署名し続けることで macOS の
+  # 権限 (フォルダへのアクセス許可など) を版をまたいで引き継げるようにすること (Apple Silicon では
+  # 署名の無いコードは動かないので、少なくとも ad-hoc は要る)。
   # dmg は手動 DL 用。アプリ内アップデータは `Crateforge_<ver>_aarch64.app.zip` (.app を ditto で
-  # 固めたもの) を取得して .app を丸ごと差し替える。証明書の作り方は .claude/skills/release/SKILL.md。
+  # 固めたもの) を取得し、Release の SHA-256 (GitHub の資産の digest) と照合してから .app を丸ごと
+  # 差し替える。証明書の作り方は .claude/skills/release/SKILL.md。
   # Intel (macos-13) は GitHub ホストランナーの枯渇でキュー待ちのまま 24h ハングして
   # cancelled になる事象が頻発するため配布対象から外した（Intel Mac 自体も EOL 進行中）。
   # ユニバーサルにしないのは、同梱する libdiscid (scripts/build-libdiscid.sh でソースから
@@ -423,7 +424,8 @@ jobs:
             echo "::error::certificate \"$CERT_NAME\" was not found in the imported p12 (check variable APPLE_SIGNING_IDENTITY)"
             exit 1
           fi
-          rm -f "$cert_pem"
+          # 後の「ユーザーと同じ状態での検証」で信頼を外すため、PEM は残しておく。
+          echo "CF_SIGN_CERT_PEM=$cert_pem" >> "$GITHUB_ENV"
           echo "=== identities (all) ==="; security find-identity -p codesigning "$kc" || true
           echo "=== identities (valid) ==="; security find-identity -v -p codesigning "$kc" || true
           # 名前ではなく SHA-1 で指定する (同名の証明書があっても曖昧にならない)。
@@ -477,8 +479,8 @@ jobs:
           test -f "$app/Contents/Frameworks/libdiscid.0.dylib"
           codesign --verify --verbose "$app/Contents/Frameworks/libdiscid.0.dylib"
 
-      # アプリ内アップデータは差し替える前に `codesign --verify --deep --strict` を通らない .app を
-      # 拒否する。ここで同じ検証をして、通らないものをリリースさせない。
+      # 壊れた署名の .app をリリースさせない (CI で足した信頼がある状態での検証。信頼の無い
+      # ユーザーと同じ状態での検証は「Verify update zip without CI trust」で行う)。
       - name: Verify code signature
         run: |
           set -euo pipefail
@@ -504,6 +506,42 @@ jobs:
           zip="src-tauri/target/release/bundle/macos/Crateforge_${ver}_aarch64.app.zip"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
           ls -la "$zip"
+
+      # ユーザーの Mac と同じ状態での検証: ここまでで足した信頼と一時キーチェーンを外し、
+      # アプリ内アップデータと同じく ditto で .app.zip を展開して codesign --verify する
+      # (ditto の往復で署名が壊れないことの確認も兼ねる)。アプリは codesign の結果で適用を止めない
+      # (出所の確認は Release の SHA-256 で行う) が、自己署名が信頼無しでどう判定されるかを知るため。
+      # ad-hoc なら失敗はリリースさせない。自己署名なら警告に留める。
+      - name: Verify update zip without CI trust
+        run: |
+          set -euo pipefail
+          if [ -n "${CF_SIGN_CERT_PEM:-}" ] && [ -f "$CF_SIGN_CERT_PEM" ]; then
+            sudo security remove-trusted-cert -d "$CF_SIGN_CERT_PEM" \
+              || echo "::warning::could not remove the trust setting added for signing"
+            rm -f "$CF_SIGN_CERT_PEM"
+          fi
+          if [ -n "${CF_SIGN_KEYCHAIN:-}" ]; then
+            security delete-keychain "$CF_SIGN_KEYCHAIN" || true
+          fi
+          zip="$(ls src-tauri/target/release/bundle/macos/*.app.zip | head -n 1)"
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          ditto -x -k "$zip" "$work"
+          app="$(ls -d "$work"/*.app | head -n 1)"
+          set +e
+          out="$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          echo "codesign --verify exit code: $code (mode: $CF_SIGN_MODE)"
+          rm -rf "$work"
+          if [ "$code" -ne 0 ]; then
+            if [ "$CF_SIGN_MODE" = "adhoc" ]; then
+              echo "::error::the extracted update .app does not pass codesign --verify"
+              exit 1
+            fi
+            # GitHub のアノテーションは 1 行なので、改行を %0A にする。
+            echo "::warning::self-signed update .app fails codesign --verify without CI trust:%0A${out//$'\n'/%0A}"
+          fi
 
       - name: Show built artifacts
         run: |

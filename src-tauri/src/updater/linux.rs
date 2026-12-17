@@ -1,10 +1,13 @@
 //! Linux (AppImage) の自己アップデート: AppImage ファイルを差し替えて起動し直す。
 //!
-//! AppImage として動いているとき (`$APPIMAGE` が実在するファイルを指し、そのフォルダに書ける) だけ対象。
+//! 自分の AppImage として動いているとき (`relaunch::own_appimage`: 実行ファイルが `$APPDIR` の中にあり、
+//! `$APPIMAGE` が AppImage のマジックを持つ。そのフォルダに書ける) だけ対象。別の AppImage から
+//! 引き継いだ `$APPIMAGE` で、その AppImage を上書きしないため。
 //! .deb で入れた場合はパッケージマネージャの管理下なので差し替えない (リリースページへ案内する)。
 //!
 //! 1. 新しい AppImage を同じフォルダの隠しファイル `.<name>.new-<pid>` に書き (同じファイルシステム)、
-//!    0755 にする。ELF で始まり極端に小さくないことを確かめる。
+//!    元のファイルのモードを引き継ぐ (所有者の実行ビットは必ず立てる)。ダウンロードは Release の
+//!    SHA-256 と一致することを呼び出し側で確かめ済みで、ここでも ELF + AppImage のマジックを確かめる。
 //! 2. `$APPIMAGE` へ rename して原子的に置き換える。ファイル名 (版を含むことが多い
 //!    `Crateforge_0.25.0_amd64.AppImage`) はそのまま使う。デスクトップのショートカットや
 //!    ランチャーの登録を壊さないため。
@@ -18,16 +21,10 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-/// 動いている AppImage のパス (`$APPIMAGE`)。AppImage として動いていなければ理由。
+/// 動いている AppImage のパス (`$APPIMAGE`)。自分の AppImage として動いていなければ理由。
 fn current_appimage() -> Result<PathBuf, String> {
-    let path = std::env::var_os("APPIMAGE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .ok_or("not running as an AppImage (e.g. installed from the .deb)")?;
-    if !path.is_file() {
-        return Err(format!("$APPIMAGE is not a file: {}", path.display()));
-    }
-    Ok(path)
+    crate::relaunch::own_appimage()
+        .ok_or_else(|| "not running as an AppImage (e.g. installed from the .deb)".to_string())
 }
 
 /// その場で差し替えられるなら、動いている AppImage のパスを返す。できなければ理由。
@@ -42,7 +39,8 @@ fn temp_prefix(name: &str) -> String {
     format!(".{name}.new-")
 }
 
-/// `target` を `bytes` で原子的に置き換える。同じフォルダの一時ファイルに書いて 0755 にし、rename する。
+/// `target` を `bytes` で原子的に置き換える。同じフォルダの一時ファイルに書き、元のモード
+/// (所有者の実行ビットは必ず立てる。元が読めなければ 0755) にして rename し、フォルダを fsync する。
 /// 失敗したら一時ファイルを消す (`target` は元のまま)。
 fn replace_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -60,12 +58,20 @@ fn replace_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        let mode = std::fs::metadata(target)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o755)
+            | 0o100;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
         std::fs::rename(&tmp, target)
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("AppImage の差し替えに失敗: {e}"));
+    }
+    // rename を電源断などでも残すため、フォルダのエントリも書き出す (失敗しても差し替えは済んでいる)。
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
     }
     Ok(())
 }
@@ -77,13 +83,20 @@ pub(super) fn apply_update(bytes: &[u8]) -> Result<String, String> {
     replace_file(&target, bytes)?;
 
     // 新しい AppImage を起動（現プロセスは呼び出し側で終了する）。起動したときの引数をそのまま渡す。
-    crate::relaunch::successor_command(&target, std::env::args_os().skip(1))
-        .spawn()
-        .map_err(|e| format!("再起動に失敗: {e}"))?;
+    // 起動に失敗しても新しい版はもう入っているので、エラーにはしない (終了後に手動で起動すれば新しい版)。
+    if let Err(e) = crate::relaunch::successor_command(&target, std::env::args_os().skip(1)).spawn()
+    {
+        crate::logging::write_line(
+            "warn",
+            &format!("updater: AppImage replaced but relaunch failed: {e}"),
+        );
+    }
     Ok(target.to_string_lossy().into_owned())
 }
 
-/// 前回の更新で残った書き込み途中の `.<name>.new-*` を消す。
+/// 前回の更新で残った書き込み途中の `.<name>.new-<pid>` を消す。
+/// single-instance より前に呼ばれるので、まだ動いているプロセス (別インスタンスが更新中) の
+/// 一時ファイルは消さない。
 pub(super) fn cleanup_stale() {
     let Ok(path) = current_appimage() else {
         return;
@@ -94,7 +107,12 @@ pub(super) fn cleanup_stale() {
     let prefix = temp_prefix(&name.to_string_lossy());
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let file_name = e.file_name();
+            let file_name = file_name.to_string_lossy();
+            let Some(pid) = file_name.strip_prefix(&prefix) else {
+                continue;
+            };
+            if !super::pid_suffix_is_live(pid) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -114,13 +132,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("Crateforge_0.25.0_amd64.AppImage");
         std::fs::write(&target, b"old contents").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).unwrap();
         let mut running = std::fs::File::open(&target).unwrap();
 
         replace_file(&target, b"new contents").unwrap();
 
         assert_eq!(std::fs::read(&target).unwrap(), b"new contents");
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o755);
+        // 元のモードを引き継ぐ。
+        assert_eq!(mode, 0o750);
         let mut old = String::new();
         running.read_to_string(&mut old).unwrap();
         assert_eq!(old, "old contents");
@@ -130,6 +150,17 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".new-"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn replace_sets_owner_exec_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("Crateforge.AppImage");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        replace_file(&target, b"new").unwrap();
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o740);
     }
 
     #[test]

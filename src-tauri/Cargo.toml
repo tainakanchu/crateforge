@@ -129,6 +129,8 @@ tauri-plugin-notification = { version = "2", optional = true }
 # CD 取り込みはデスクトップだけなので `desktop` feature に入れる (サーバービルドは libdiscid 不要)。
 [target.'cfg(unix)'.dependencies]
 discid = { version = "0.6", optional = true }
+# アプリ内アップデートの後片付けで、一時ファイルの持ち主 (PID) が生きているかを kill(pid, 0) で確かめる。
+libc = "0.2"
 
 # === Windows-only: on-demand ffmpeg ダウンロード解凍 (BtbN win64) / ポータブル版更新 ===
 # `zip` 本体は上の [dependencies] にある (zip ドロップ取り込み用に全 OS)。Windows では

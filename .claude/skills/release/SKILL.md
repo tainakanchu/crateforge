@@ -300,7 +300,8 @@ gh run list --limit 10
 gh run watch <run-id>
 ```
 
-- Windows ビルド成功 = in-app updater の前提。
+- Windows ビルド成功 = in-app updater の前提。macOS (`*_aarch64.app.zip`)・Linux (`*_amd64.AppImage`) もアプリ内アップデータの対象だが、
+  失敗しても Release は止めない(その版はその OS のユーザーにリリースページが案内されるだけ)。macOS / Linux は資産の SHA-256(GitHub の `digest`)と一致したときだけ適用する。
 - ジョブ構成: desktop(`build` / `build-linux` / `build-macos` → `release`)と並行して `build-android`(署名付き APK、約 20–30 分)が走り、
   **`release` と `build-android` の両方が成功した後に `release-android` が APK と SHA-256 を同じ Release に添付**し、本文に Android 節(SHA-256・署名証明書 SHA-256)を追記する。
   desktop の `release` ジョブは Android に依存しない(APK が失敗しても desktop Release は公開される。`releases/latest` とアプリ内アップデータは不変)。

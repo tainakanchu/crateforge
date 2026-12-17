@@ -13,7 +13,7 @@ Crateforge は Windows / macOS / Linux に対応しています。最新版は G
 | OS | 配布形態 | 備考 |
 |---|---|---|
 | **Windows** | 単体 `.exe` / ポータブル `.zip` / `.msi` / セットアップ `.exe` | アプリ内の自動更新に対応 |
-| **macOS** | `.dmg`（Apple Silicon ネイティブ） | アプリ内の自動更新に対応。**未公証**（自己署名）のため初回は Gatekeeper の回避が必要 |
+| **macOS** | `.dmg`（Apple Silicon ネイティブ） | アプリ内の自動更新に対応。署名済み（自己署名、または ad-hoc 署名）だが **未公証** のため初回は Gatekeeper の回避が必要 |
 | **Linux** | `.AppImage`（単一ファイル） / `.deb` | `.AppImage` はアプリ内の自動更新に対応 |
 
 ### Windows
@@ -33,7 +33,7 @@ SmartScreen の警告も出ません（v0.6.3 以降）。
 
 ### macOS
 
-署名はしていますが Apple の公証（notarization）を受けていない（自己署名）ため、初回起動時に Gatekeeper の警告が出ます。
+署名済み（自己署名、または ad-hoc 署名）ですが Apple の公証（notarization）を受けていないため、初回起動時に Gatekeeper の警告が出ます。
 次のいずれかで回避してください。回避は最初の 1 回だけで、アプリ内アップデートで入れ替わった版では不要です。
 
 - Finder で `.app` を **右クリック → 「開く」**（macOS 15 以降は、警告を閉じてから **システム設定 →「プライバシーとセキュリティ」→「このまま開く」**）
