@@ -18,6 +18,8 @@
     "test:mutation:diff": "mutator --since origin/main",
     "gen:licenses": "node scripts/gen-licenses.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "gen:icons": "node scripts/gen-icon-svg.mjs",
+    "gen:og": "node scripts/gen-icon-svg.mjs && rsvg-convert -w 1200 -h 630 site/assets/og-card.svg -o site/assets/og.png",
     "tauri": "tauri"
   },
   "dependencies": {

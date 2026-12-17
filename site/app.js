@@ -12,7 +12,7 @@ const BASE = {
     "nav.download": "ダウンロード",
     "wheel.label": "機能のホイール",
     "hero.subtitle":
-      "爆速 iTunes 風 音楽管理デスクトップアプリ。DJ のための解析・類似度選曲・iTunes XML 互換・CD リッピング・ローカル再生まで、この 1 本で完結。",
+      "iTunes 風 音楽管理デスクトップアプリ。DJ のための解析・類似度選曲・iTunes XML 互換・CD リッピング・ローカル再生まで、この 1 本で完結。",
     "hero.download": "ダウンロード",
     "hero.docs": "ドキュメントを読む",
     "hero.platforms": "Windows · macOS · Linux 対応",
@@ -39,7 +39,7 @@ const BASE = {
     "nav.download": "Download",
     "wheel.label": "Feature wheel",
     "hero.subtitle":
-      "A blazing-fast, iTunes-style music manager for desktop. DJ analysis, similarity-based selection, iTunes XML compatibility, CD ripping, and local playback — all in one app.",
+      "An iTunes-style music manager for desktop. DJ analysis, similarity-based selection, iTunes XML compatibility, CD ripping, and local playback — all in one app.",
     "hero.download": "Download",
     "hero.docs": "Read the docs",
     "hero.platforms": "Available for Windows · macOS · Linux",
@@ -66,7 +66,7 @@ const BASE = {
     "nav.download": "下載",
     "wheel.label": "功能轉盤",
     "hero.subtitle":
-      "極速的 iTunes 風格音樂管理桌面應用程式。DJ 分析、相似度選曲、iTunes XML 相容、CD 擷取到本機播放，一套全包。",
+      "iTunes 風格的音樂管理桌面應用程式。DJ 分析、相似度選曲、iTunes XML 相容、CD 擷取到本機播放，一套全包。",
     "hero.download": "下載",
     "hero.docs": "閱讀文件",
     "hero.platforms": "支援 Windows · macOS · Linux",
@@ -90,7 +90,7 @@ const BASE = {
 };
 const FEATURES = {
   "ja": {
-    "f.library.t": "爆速ライブラリ",
+    "f.library.t": "大きなライブラリでも軽い",
     "f.library.s": "ライブラリ",
     "f.library.d": "SQLite (WAL) + 索引で 10,000+ トラックでも快適。リストは仮想化して軽くスクロール。",
     "f.import.t": "取り込み",
@@ -131,7 +131,7 @@ const FEATURES = {
     "f.customize.d": "列・行高・カバーを調整。検索構文とキーボードショートカット。"
   },
   "en": {
-    "f.library.t": "Blazing-fast library",
+    "f.library.t": "Stays light with large libraries",
     "f.library.s": "Library",
     "f.library.d": "SQLite (WAL) + indexes stay smooth past 10,000+ tracks. Rows are virtualized for light scrolling.",
     "f.import.t": "Import",
@@ -172,7 +172,7 @@ const FEATURES = {
     "f.customize.d": "Tune columns, row height and cover size. Search syntax and keyboard shortcuts."
   },
   "zh-Hant": {
-    "f.library.t": "極速音樂庫",
+    "f.library.t": "音樂庫再大也輕快",
     "f.library.s": "音樂庫",
     "f.library.d": "SQLite (WAL) + 索引，超過 10,000 首曲目也順暢。列表虛擬化，捲動輕快。",
     "f.import.t": "匯入",

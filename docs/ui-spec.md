@@ -8,7 +8,7 @@
 ## 1. アプリ概要
 
 ### 1.1 一行サマリ
-ローカルで動く、爆速の iTunes 風音楽管理デスクトップアプリ。`iTunes Library.xml` の入出力、CD リッピング、音声ファイル取り込み、プレイリスト編集、ローカル再生までを **このアプリ単体で完結** させる。
+ローカルで動く、iTunes 風音楽管理デスクトップアプリ。`iTunes Library.xml` の入出力、CD リッピング、音声ファイル取り込み、プレイリスト編集、ローカル再生までを **このアプリ単体で完結** させる。
 
 ### 1.2 技術スタック
 - **フロントエンド**: React 19 + Vite 6 + TypeScript / Zustand (状態管理) / `@tanstack/react-virtual` (仮想スクロール)
@@ -907,6 +907,7 @@ federation の操作 (母艦への書き戻し・送信・退避) は出所「�
   その番号の色、B 輪の明るさ)。原本は `src-tauri/icons/icon.svg` で、`node scripts/gen-icon-svg.mjs` が
   `site/camelot-tokens.css` から作る。PNG / ico / icns は `pnpm tauri icon` で原本から作る。LP の
   `site/assets/icon.png` / `logo.png` とドキュメントの favicon (`website/public/favicon.svg`) も同じ原本。
+  LP の OG 画像 (`site/assets/og-card.svg` → `og.png`) も同じスクリプトが同じトークンから作る (`pnpm gen:og`)。
 
 ### 6.5 キーの色分け (Camelot、#321)
 - **キーを出す場所はキーの色のチップにする**: 一覧の Key 列、トラック編集の「解析値」、右レールの
