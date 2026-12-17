@@ -17,7 +17,7 @@ This feature has **not yet been tested on real CDJ / XDJ hardware by the develop
 
 1. In the sidebar, **right-click a playlist or folder → "USB に書き出し…"** (Export to USB), or use the toolbar's **⋯ menu → "USB に書き出し…"** (the dialog opens with the playlist currently shown preselected).
 2. Choose the **playlists to export**. Selecting a folder exports its playlists **with the hierarchy**. Smart playlists are exported with their contents at the time of the export.
-3. Choose the **destination**: pick a USB stick from the list of mounted volumes, or any folder with "フォルダ…" (Folder…). The last destination is remembered.
+3. Choose the **destination**: pick a USB stick from the list of mounted volumes, or any folder with "フォルダ…" (Folder…). Cloud-sync drives such as Google Drive (and network drives on Windows) are not listed; pick them with "フォルダ…" if you really want to export there. The last destination is remembered.
 4. Set the **options** (below).
 5. **"計画を確認"** (Review plan) builds a plan without writing anything to the stick: tracks to copy / reuse, where analysis comes from (new / cache / reused from the stick), bytes to copy and free space (checked against the drive holding the destination, whether it is a USB stick or any folder), Traktor matching, tracks whose cues/grids changed on a CDJ and will be kept, missing files (tracks whose existing copy on the stick will be kept) and warnings.
 6. **"書き出す"** (Export) starts it. Progress is shown per stage (prepare → analysis & tags → change check → copy to USB → databases → verify → publish).
