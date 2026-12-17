@@ -1,24 +1,31 @@
-//! 書き出し先の候補から、USB ではないクラウド同期ドライブを外す。
+//! 書き出し先の候補から、USB ではない Google ドライブ (パソコン版) の仮想ドライブを外す。
 //!
 //! rbx-cli の `devices list` (上流 rbl-devices) は、Windows では C: 以外のドライブ文字を
 //! すべて候補に出す。Google ドライブ パソコン版 (DriveFS) の仮想ドライブは FAT32・固定
-//! ディスクを名乗るので、ファイルシステムや removable では見分けられない。ここでは
-//! ボリューム名とドライブ直下の目印で判定し、Crateforge 側で一覧から外す
-//! (`removable` なデバイスは外さない)。「フォルダ…」で選べば今までどおり書き出せる。
+//! ディスクを名乗るので、ファイルシステムや removable では見分けられない。
 //!
-//! Windows ではネットワークドライブ (`GetDriveTypeW` が `DRIVE_REMOTE`) も外す。
+//! 実機 (Google ドライブ パソコン版の `G:\`) の直下は、`マイドライブ`・`その他のパソコン`・
+//! `.shortcut-targets-by-id`・`$RECYCLE.BIN`・`.Encrypted` だった。`My Drive` / `マイドライブ`
+//! のようなフォルダ名だけでは、同名フォルダを作った外付け SSD (removable=false を返す) を
+//! 巻き込むので判定に使わない。外すのは removable でなく、かつ次のどちらかのとき:
+//!
+//! - ドライブ直下に `.shortcut-targets-by-id` がある (DriveFS が作る隠しフォルダ)
+//! - ボリューム名 (前後の空白を除き小文字にしたもの) が `google drive` で始まる、
+//!   または `googledrive` で始まる/一致する
+//!
+//! `removable` なデバイスは外さない。「フォルダ…」で選べば今までどおり書き出せる。
 
 use std::path::Path;
 
 use super::wire::DeviceInfo;
 
-/// Google ドライブ パソコン版のボリューム名。
-const GOOGLE_DRIVE_LABEL: &str = "Google Drive";
+/// Google ドライブ パソコン版のボリューム名の接頭辞 (小文字、空白あり/なし)。
+const GOOGLE_DRIVE_LABEL_PREFIXES: &[&str] = &["google drive", "googledrive"];
 
-/// Google ドライブ パソコン版のドライブ直下にある目印 (どれか 1 つあれば該当)。
-const GOOGLE_DRIVE_MARKERS: &[&str] = &[".shortcut-targets-by-id", "My Drive", "マイドライブ"];
+/// Google ドライブ パソコン版のドライブ直下にある目印 (あれば該当)。
+const GOOGLE_DRIVE_MARKER: &str = ".shortcut-targets-by-id";
 
-/// クラウド同期の仮想ドライブらしいか。`exists` はドライブ直下のパスの存在確認
+/// Google ドライブ (パソコン版) の仮想ドライブらしいか。`exists` はドライブ直下のパスの存在確認
 /// (テストで差し替えられるように注入する)。`removable` なデバイスは常に false。
 pub fn looks_like_cloud_drive(
     name: &str,
@@ -29,59 +36,34 @@ pub fn looks_like_cloud_drive(
     if removable {
         return false;
     }
-    if name.trim().eq_ignore_ascii_case(GOOGLE_DRIVE_LABEL) {
+    let label = name.trim().to_lowercase();
+    if GOOGLE_DRIVE_LABEL_PREFIXES
+        .iter()
+        .any(|prefix| label.starts_with(prefix))
+    {
         return true;
     }
     if mount_point.is_empty() {
         return false;
     }
     let root = Path::new(mount_point);
-    GOOGLE_DRIVE_MARKERS
-        .iter()
-        .any(|marker| exists(&root.join(marker)))
+    exists(&root.join(GOOGLE_DRIVE_MARKER))
 }
 
-/// 書き出し先の候補として出さないデバイスか (クラウド同期ドライブ・ネットワークドライブ)。
+/// 書き出し先の候補として出さないデバイスか (Google ドライブ パソコン版)。
 fn should_hide(device: &DeviceInfo) -> bool {
     if device.removable {
         return false;
-    }
-    // ネットワークドライブは先に外す (切れた共有で直下の存在確認が待たされないように)。
-    if is_network_drive(&device.mount_point) {
-        return true;
     }
     looks_like_cloud_drive(&device.name, &device.mount_point, device.removable, |p| {
         p.exists()
     })
 }
 
-/// 書き出し先の候補からクラウド同期ドライブ・ネットワークドライブを外す。
+/// 書き出し先の候補から Google ドライブ パソコン版を外す。
 /// ファイルシステムに触れるので、非同期ランタイムでは `spawn_blocking` から呼ぶ。
 pub fn filter_export_targets(devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
     devices.into_iter().filter(|d| !should_hide(d)).collect()
-}
-
-#[cfg(target_os = "windows")]
-fn is_network_drive(mount_point: &str) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    // windows-sys では `Win32_System_WindowsProgramming` にある定数。機能を増やさないよう直書きする。
-    const DRIVE_REMOTE: u32 = 4;
-
-    if mount_point.is_empty() {
-        return false;
-    }
-    let mut root: String = mount_point.to_string();
-    if !root.ends_with('\\') && !root.ends_with('/') {
-        root.push('\\');
-    }
-    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `wide` は NUL 終端の UTF-16 文字列で、呼び出しの間生きている。
-    unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_network_drive(_mount_point: &str) -> bool {
-    false
 }
 
 #[cfg(test)]
@@ -118,18 +100,18 @@ mod tests {
     }
 
     #[test]
-    fn signature_dirs_are_hidden() {
-        let root = Path::new("G:\\");
-        for marker in GOOGLE_DRIVE_MARKERS {
-            let path = root.join(marker);
-            let path = path.to_str().unwrap();
+    fn label_variants_are_hidden() {
+        for name in ["Google Drive", "google drive (account)", "GoogleDrive"] {
             assert!(
-                looks_like_cloud_drive("", "G:\\", false, exists_in(&[path])),
-                "{marker}"
+                looks_like_cloud_drive(name, "G:\\", false, exists_in(&[])),
+                "{name}"
             );
         }
-        // ボリューム名が別でも目印があれば外す。
-        let path = root.join("My Drive");
+    }
+
+    #[test]
+    fn shortcut_targets_dir_is_hidden() {
+        let path = Path::new("G:\\").join(GOOGLE_DRIVE_MARKER);
         assert!(looks_like_cloud_drive(
             "Work",
             "G:\\",
@@ -139,18 +121,30 @@ mod tests {
     }
 
     #[test]
-    fn removable_is_never_hidden() {
+    fn my_drive_folder_alone_is_kept() {
         let root = Path::new("E:\\");
-        let markers: Vec<String> = GOOGLE_DRIVE_MARKERS
-            .iter()
-            .map(|m| root.join(m).to_str().unwrap().to_string())
-            .collect();
-        let markers: Vec<&str> = markers.iter().map(String::as_str).collect();
+        for dir in ["My Drive", "マイドライブ"] {
+            let path = root.join(dir);
+            assert!(
+                !looks_like_cloud_drive(
+                    "Extreme SSD",
+                    "E:\\",
+                    false,
+                    exists_in(&[path.to_str().unwrap()])
+                ),
+                "{dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn removable_is_never_hidden() {
+        let marker = Path::new("E:\\").join(GOOGLE_DRIVE_MARKER);
         assert!(!looks_like_cloud_drive(
             "Google Drive",
             "E:\\",
             true,
-            exists_in(&markers)
+            exists_in(&[marker.to_str().unwrap()])
         ));
     }
 

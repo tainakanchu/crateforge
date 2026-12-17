@@ -116,8 +116,8 @@ pub fn set_traktor_nml_path(
 
 // ============================================================ devices
 
-/// マウント中のボリューム (rbx-cli `devices list`)。Google ドライブなどのクラウド同期
-/// ドライブと Windows のネットワークドライブは書き出し先の候補から外す
+/// マウント中のボリューム (rbx-cli `devices list`)。Google ドライブ (パソコン版) の
+/// 仮想ドライブは書き出し先の候補から外す
 /// (`usb_export::cloud_drive`。「フォルダ…」で選べば書き出せる)。
 #[tauri::command]
 pub async fn usb_list_devices(app: AppHandle) -> Result<Vec<DeviceInfo>, String> {
