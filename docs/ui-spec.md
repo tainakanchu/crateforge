@@ -905,6 +905,7 @@ federation の操作 (母艦への書き戻し・送信・退避) は出所「�
   その番号の色、B 輪の明るさ)。原本は `src-tauri/icons/icon.svg` で、`node scripts/gen-icon-svg.mjs` が
   `site/camelot-tokens.css` から作る。PNG / ico / icns は `pnpm tauri icon` で原本から作る。LP の
   `site/assets/icon.png` / `logo.png` とドキュメントの favicon (`website/public/favicon.svg`) も同じ原本。
+  LP の OG 画像 (`site/assets/og-card.svg` → `og.png`) も同じスクリプトが同じトークンから作る (`pnpm gen:og`)。
 
 ### 6.5 キーの色分け (Camelot、#321)
 - **キーを出す場所はキーの色のチップにする**: 一覧の Key 列、トラック編集の「解析値」、右レールの
