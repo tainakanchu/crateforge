@@ -116,7 +116,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # === Linux: AppImage + deb（手動 DL 用。アプリ内自動更新は Windows 専用のまま）===
+  # === Linux: AppImage + deb ===
+  # AppImage はアプリ内アップデータの対象 (AppImage で動いているときだけ、Release の
+  # `*_amd64.AppImage` を取得してファイルを差し替える)。.deb は手動 DL 用 (アップデータは
+  # リリースページを開くだけ)。
   build-linux:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -230,7 +233,8 @@ jobs:
   # === Linux サーバー版 (#88): Tauri / GTK を含まない API サーバー専用ビルド（手動 DL 用）===
   # `--no-default-features` でビルドし、バイナリ・README・systemd unit の例を tar.gz にまとめる。
   # x86_64 と aarch64 (Orange Pi / Raspberry Pi など) をそれぞれのネイティブランナーでビルドする。
-  # アプリ内アップデータの対象外 (updater は Windows の portable zip / インストーラだけを見る)。
+  # アプリ内アップデータの対象外 (updater が見るのは Windows の portable zip / インストーラ、
+  # macOS の `.app.zip`、Linux デスクトップの AppImage だけで、サーバー版の tar.gz は選ばない)。
   # システムパッケージは要らない (rusqlite は bundled、TLS は rustls、libdiscid / ALSA はリンクしない)。
   build-linux-server:
     timeout-minutes: 60
@@ -299,7 +303,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # === macOS: Apple Silicon (arm64) をネイティブビルド（未署名・手動 DL 用）===
+  # === macOS: Apple Silicon (arm64) をネイティブビルド ===
+  # 署名: Secret `APPLE_CERTIFICATE` があれば自己署名証明書、無ければ ad-hoc (`-`) で署名する。
+  # 公証 (notarization) はしない (Apple Developer Program に入っていないため)。初回起動は
+  # 従来どおり Gatekeeper の回避が要る。署名の目的は、アプリ内アップデートで差し替えた .app の
+  # 検証 (`codesign --verify`) と、同じ証明書で署名し続けることで macOS の権限 (フォルダへの
+  # アクセス許可など) を版をまたいで引き継げるようにすること。
+  # dmg は手動 DL 用。アプリ内アップデータは `Crateforge_<ver>_aarch64.app.zip` (.app を ditto で
+  # 固めたもの) を取得して .app を丸ごと差し替える。証明書の作り方は .claude/skills/release/SKILL.md。
   # Intel (macos-13) は GitHub ホストランナーの枯渇でキュー待ちのまま 24h ハングして
   # cancelled になる事象が頻発するため配布対象から外した（Intel Mac 自体も EOL 進行中）。
   # ユニバーサルにしないのは、同梱する libdiscid (scripts/build-libdiscid.sh でソースから
@@ -356,11 +367,98 @@ jobs:
       - name: Frontend typecheck
         run: pnpm typecheck
 
-      # 未署名ビルド（Gatekeeper 警告は出るが配布可能）。
+      # 署名の準備。Tauri の bundler にも APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD で
+      # p12 を取り込む機能があるが、使わない: 取り込んだあと署名に使う証明書を
+      # 「Developer ID Application:」「Apple Development:」など Apple 発行の名前の接頭辞で探し、
+      # OU (Team ID) も必須にしている (tauri-macos-sign の keychain/identity.rs)。自己署名証明書は
+      # どちらにも当てはまらず、「signing identity が見つからない」で失敗する。
+      # そこで一時キーチェーンへの取り込みは自分で行い、Tauri には証明書の SHA-1 を
+      # signingIdentity として渡す (Tauri はそれを `codesign -s` に渡すだけ)。
+      # 自己署名証明書はシステムに信頼されていないので `security find-identity -v` (有効なものだけ)
+      # には出ないが、codesign は信頼されていない証明書でも署名できる (信頼は Gatekeeper / spctl の
+      # 判定で使われるだけ)。念のため一時キーチェーンの証明書をコード署名用に信頼させておく
+      # (`sudo security add-trusted-cert -d`。ランナーは sudo にパスワードが要らない。失敗しても続ける)。
+      # Secret が空なら ad-hoc (`-`) で署名する。
+      - name: Prepare code signing
+        env:
+          CERT_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # 証明書の通称 (Common Name)。秘密ではないので Variable。
+          CERT_NAME: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERT_P12_BASE64" ]; then
+            echo "::notice::Secret APPLE_CERTIFICATE is not set; signing ad-hoc"
+            echo "CF_SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "CF_SIGN_MODE=adhoc" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ -z "$CERT_NAME" ]; then
+            echo "::error::Secret APPLE_CERTIFICATE is set but variable APPLE_SIGNING_IDENTITY (the certificate's common name) is empty"
+            exit 1
+          fi
+          kc="$RUNNER_TEMP/crateforge-signing.keychain-db"
+          kc_pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$kc_pw"
+          p12="$RUNNER_TEMP/crateforge-signing.p12"
+          printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$p12"
+          security create-keychain -p "$kc_pw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pw" "$kc"
+          # -f pkcs12 を明示する (OpenSSL 3 既定の PBES2/AES の p12 は自動判定に失敗するため)。
+          security import "$p12" -f pkcs12 -t agg -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$p12"
+          # codesign がパスワード入力のダイアログ無しで秘密鍵を使えるようにする。
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc" > /dev/null
+          # codesign が見つけられるよう、ユーザーのキーチェーン検索リストに足す。
+          existing="$(security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//')"
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$kc" $existing
+          # 自己署名証明書をコード署名用に信頼させる (無くても署名はできる。失敗しても続ける)。
+          cert_pem="$RUNNER_TEMP/crateforge-signing.pem"
+          if security find-certificate -c "$CERT_NAME" -p "$kc" > "$cert_pem" && [ -s "$cert_pem" ]; then
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$cert_pem" \
+              || echo "::warning::could not mark the self-signed certificate as trusted; continuing"
+          else
+            echo "::error::certificate \"$CERT_NAME\" was not found in the imported p12 (check variable APPLE_SIGNING_IDENTITY)"
+            exit 1
+          fi
+          rm -f "$cert_pem"
+          echo "=== identities (all) ==="; security find-identity -p codesigning "$kc" || true
+          echo "=== identities (valid) ==="; security find-identity -v -p codesigning "$kc" || true
+          # 名前ではなく SHA-1 で指定する (同名の証明書があっても曖昧にならない)。
+          # find-identity の行は `  1) <SHA-1> "<name>" (...)`。信頼されていない証明書も -v 無しなら出る。
+          # (awk を途中で exit させない: pipefail 下で security が SIGPIPE になってステップが落ちないように。)
+          sha1="$(security find-identity -p codesigning "$kc" \
+            | awk -v name="\"$CERT_NAME\"" 'index($0, name) && !found { print $2; found = 1 }')"
+          if [ -z "$sha1" ]; then
+            echo "::error::no code signing identity named \"$CERT_NAME\" in the imported p12 (is the certificate type 'Code Signing' and the private key included?)"
+            exit 1
+          fi
+          echo "CF_SIGN_IDENTITY=$sha1" >> "$GITHUB_ENV"
+          echo "CF_SIGN_MODE=self-signed" >> "$GITHUB_ENV"
+          echo "CF_SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+          echo "Signing with self-signed certificate \"$CERT_NAME\" ($sha1)"
+
       # frameworks に dylib を渡すと tauri-build が rpath @executable_path/../Frameworks を
       # 付与し、bundler が Contents/Frameworks にコピーする。
-      - name: Tauri build (native, unsigned)
-        run: pnpm tauri build --config "{\"bundle\":{\"macOS\":{\"frameworks\":[\"$LIBDISCID_DYLIB\"]}}}"
+      # signingIdentity: 上で決めた証明書の SHA-1 か ad-hoc の `-`。bundler は Frameworks の dylib
+      # から .app まで、内側から順にこの ID で署名する。
+      # hardenedRuntime: false — Hardened Runtime は公証に要るだけで、有効にするとライブラリ検証で
+      # 「Apple 署名か同じ Team ID」の dylib しか読めない。自己署名 / ad-hoc には Team ID が無く、
+      # 同梱の libdiscid.0.dylib を読めずに起動時に落ちるおそれがあるため切る。
+      # APPLE_ID / APPLE_PASSWORD / APPLE_API_* (公証) と APPLE_CERTIFICATE* (bundler の取り込み) は
+      # 渡さない (env -u で確実に外す)。APPLE_SIGNING_IDENTITY も環境変数だと --config より優先されるので外す。
+      - name: Tauri build (native, signed)
+        run: |
+          set -euo pipefail
+          cfg="$(jq -nc --arg fw "$LIBDISCID_DYLIB" --arg id "$CF_SIGN_IDENTITY" \
+            '{bundle: {macOS: {frameworks: [$fw], signingIdentity: $id, hardenedRuntime: false}}}')"
+          echo "tauri --config: $cfg"
+          env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD -u APPLE_SIGNING_IDENTITY \
+            -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
+            -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
+            pnpm tauri build --config "$cfg"
 
       # 起動時クラッシュの再発防止: バイナリが Homebrew 配下の dylib を参照していないこと、
       # libdiscid が同梱されていることを検証し、満たさなければリリースさせない。
@@ -379,17 +477,52 @@ jobs:
           test -f "$app/Contents/Frameworks/libdiscid.0.dylib"
           codesign --verify --verbose "$app/Contents/Frameworks/libdiscid.0.dylib"
 
+      # アプリ内アップデータは差し替える前に `codesign --verify --deep --strict` を通らない .app を
+      # 拒否する。ここで同じ検証をして、通らないものをリリースさせない。
+      - name: Verify code signature
+        run: |
+          set -euo pipefail
+          app="$(ls -d src-tauri/target/release/bundle/macos/*.app | head -n 1)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          echo "=== codesign -dv ==="
+          info="$(codesign -dv --verbose=2 "$app" 2>&1)"
+          printf '%s\n' "$info"
+          if [ "$CF_SIGN_MODE" = "self-signed" ] && printf '%s\n' "$info" | grep -q "^Signature=adhoc"; then
+            echo "::error::expected a self-signed signature but the app is signed ad-hoc"
+            exit 1
+          fi
+          # 自己署名 / ad-hoc は公証していないので、Gatekeeper の判定は reject になる (参考表示)。
+          spctl --assess --type execute --verbose "$app" || true
+
+      # アプリ内アップデート用: .app を ditto で zip にする (シンボリックリンク・実行ビット・
+      # 署名を保ったまま固め、アプリ側も ditto で展開する)。名前の版は tauri.conf.json から取る。
+      - name: Package update zip (.app.zip)
+        run: |
+          set -euo pipefail
+          ver="$(jq -r .version src-tauri/tauri.conf.json)"
+          app="$(ls -d src-tauri/target/release/bundle/macos/*.app | head -n 1)"
+          zip="src-tauri/target/release/bundle/macos/Crateforge_${ver}_aarch64.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+          ls -la "$zip"
+
       - name: Show built artifacts
         run: |
           echo "=== dmg ==="; ls -la src-tauri/target/release/bundle/dmg/ || true
+          echo "=== update zip ==="; ls -la src-tauri/target/release/bundle/macos/*.app.zip || true
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crateforge-macos-${{ matrix.runner }}
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/*.app.zip
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Clean up signing keychain
+        if: ${{ always() && env.CF_SIGN_KEYCHAIN != '' }}
+        run: security delete-keychain "$CF_SIGN_KEYCHAIN" || true
 
   # === Release: 全プラットフォームのビルド完了後に「一度だけ」作成する ===
   # 各ビルドジョブが個別に softprops を呼ぶと、最初に終わった OS が exe / portable
@@ -397,8 +530,10 @@ jobs:
   # でも落とせない」状態を一瞬見てしまう。全ビルドの完了を待ち、かつ Windows ビルド
   # (アップデータが参照する portable zip / exe を生成) が成功していることを必須にして、
   # 全 OS のアセットを揃えてから 1 回だけ Release を作成する。
-  # always() なので macOS / Linux (サーバー版を含む) が失敗しても Windows さえ通れば公開する
-  # (これらは手動 DL 用で、アプリ内アップデータには影響しないため)。
+  # always() なので macOS / Linux (サーバー版を含む) が失敗しても Windows さえ通れば公開する。
+  # macOS の `.app.zip` / Linux の AppImage もアプリ内アップデータの対象だが、その版で欠けても
+  # アップデータは資産が見つからないだけで、macOS / Linux (AppImage) のユーザーにはリリースページを
+  # 開く案内 (従来の手動更新) が出る。Windows の更新は止めない。
   release:
     needs: [build, build-linux, build-linux-server, build-macos]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' }}

@@ -60,10 +60,10 @@ it also covers DJ-oriented analysis (BPM / Key (Camelot) / Energy), similarity-b
 ## Supported OSes
 
 - **Windows** — `.exe` / portable `.zip` / `.msi` / setup `.exe`. Supports in-app auto-update (swaps the exe in place).
-- **macOS** — **unsigned** `.dmg` (Apple Silicon native). The first launch requires bypassing Gatekeeper.
-- **Linux** — `.AppImage` (single file) and `.deb`.
+- **macOS** — `.dmg` (Apple Silicon native). Supports in-app auto-update (swaps the `.app` in place). **Not notarized** (self-signed), so the first launch requires bypassing Gatekeeper.
+- **Linux** — `.AppImage` (single file) and `.deb`. The `.AppImage` supports in-app auto-update (swaps the AppImage in place).
 
-> In-app auto-update is **Windows-only**. macOS / Linux are updated manually.
+> The `.deb` cannot be updated in-app and is updated manually.
 
 > **About updating to v0.12.0** — this release changes the app's permission set (capabilities), so the Windows
 > in-app update is applied **through the installer** (portable installs still update by replacing the zip).

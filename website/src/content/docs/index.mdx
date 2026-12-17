@@ -60,10 +60,10 @@ DJ 向けの解析（BPM / Key (Camelot) / Energy）・類似度選曲・フォ�
 ## 対応 OS
 
 - **Windows** — `.exe` / ポータブル `.zip` / `.msi` / セットアップ `.exe`。アプリ内の自動更新に対応（exe をその場で差し替え）。
-- **macOS** — **未署名** の `.dmg`（Apple Silicon ネイティブ）。初回起動は Gatekeeper を回避する必要があります。
-- **Linux** — `.AppImage`（単一ファイル）と `.deb`。
+- **macOS** — `.dmg`（Apple Silicon ネイティブ）。アプリ内の自動更新に対応（`.app` をその場で差し替え）。**未公証**（自己署名）のため、初回起動は Gatekeeper を回避する必要があります。
+- **Linux** — `.AppImage`（単一ファイル）と `.deb`。`.AppImage` はアプリ内の自動更新に対応（AppImage をその場で差し替え）。
 
-> アプリ内の自動更新は **Windows 専用** です。macOS / Linux は手動更新になります。
+> `.deb` はアプリ内では更新できず、手動更新になります。
 
 > **v0.12.0 への更新について** — この版はアプリの権限設定（capabilities）が変わったため、
 > Windows のアプリ内アップデートは **インストーラ経由** で適用されます（ポータブル版は zip の差し替えのままです）。

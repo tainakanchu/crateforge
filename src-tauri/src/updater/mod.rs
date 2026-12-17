@@ -3,8 +3,19 @@
 //! `tauri-plugin-updater` を使わない単純版: 起動時に `GET /repos/.../releases/latest`
 //! を叩き、`tag_name` を `Cargo.toml` のバージョンと比較する。利用可能なら
 //! HTML URL とタグ名を返し、フロントが「アップデートする / あとで」ダイアログを出す。
+//!
+//! その場で差し替えて再起動できる OS:
+//! - Windows: `*_portable.zip` の exe を差し替える（インストーラ必須版はインストーラを起動）。
+//! - macOS: `*_<arch>.app.zip` の .app バンドルを丸ごと差し替える（[`macos`]）。
+//! - Linux: AppImage で動いているときだけ、`*_<arch>.AppImage` で AppImage ファイルを差し替える（[`linux`]）。
+//!   .deb で入れた場合は差し替えず、リリースページを開く。
 
 use serde::Serialize;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 const RELEASES_API: &str = "https://api.github.com/repos/tainakanchu/crateforge/releases/latest";
 const USER_AGENT: &str = concat!("Crateforge/", env!("CARGO_PKG_VERSION"), " (update-check)");
@@ -18,12 +29,13 @@ pub struct UpdateInfo {
     pub release_url: String,
     pub release_notes: String,
     pub published_at: Option<String>,
-    /// この OS 向けの直接ダウンロード URL (見つからなければ None)。
-    /// ポータブル運用なら portable zip、そうでなければインストーラを指す。
+    /// この OS 向けの直接ダウンロード URL (見つからない・その場で更新できなければ None)。
+    /// Windows はポータブル zip かインストーラ、macOS は `.app.zip`、Linux は `.AppImage` を指す。
     pub download_url: Option<String>,
     /// ポータブル運用（exe の隣に portable.txt がある）か。
     pub portable: bool,
-    /// 選んだ更新がインストーラ無しの exe その場差し替え（再起動のみ）か。
+    /// 選んだ更新がインストーラ無しのその場差し替え（再起動のみ）か。
+    /// Windows の portable zip・macOS の `.app.zip`・Linux の `.AppImage` が該当する。
     pub self_replace: bool,
 }
 
@@ -63,6 +75,21 @@ pub fn is_portable_zip_url(url: &str) -> bool {
     u.ends_with("_portable.zip") || (u.contains("portable") && u.ends_with(".zip"))
 }
 
+/// その URL が macOS の更新用 `.app.zip`（.app バンドルを ditto で固めたもの）を指すか。
+pub fn is_macos_app_zip_url(url: &str) -> bool {
+    url.to_lowercase().ends_with(".app.zip")
+}
+
+/// その URL が Linux の AppImage を指すか。
+pub fn is_appimage_url(url: &str) -> bool {
+    url.to_lowercase().ends_with(".appimage")
+}
+
+/// 選んだ URL がインストーラ無しのその場差し替え（再起動のみ）になるか。
+fn is_self_replace_url(url: &str) -> bool {
+    is_portable_zip_url(url) || is_macos_app_zip_url(url) || is_appimage_url(url)
+}
+
 /// リリース body に `[installer-required]` マーカーがあれば true。
 /// その版は exe 単純差し替えでは不足するため、インストーラ経由に強制する安全弁
 /// （将来 exe 以外の同梱物が増えた版で立てる運用）。
@@ -75,6 +102,7 @@ fn body_requires_installer(body: Option<&str>) -> bool {
 /// ポータブル運用、または installer 必須でない通常更新は `*_portable.zip` を優先
 /// （= その場で exe 差し替え・インストーラ不要）。zip が無い / installer 必須なら
 /// インストーラ（setup → msi → exe）にフォールバックする。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn select_windows_asset(
     assets: &[GhAsset],
     portable: bool,
@@ -96,12 +124,192 @@ fn select_windows_asset(
         .or_else(|| find(&|n| n.ends_with(".exe")))
 }
 
-/// この OS 向けのダウンロード資産を選ぶ。Windows のみ対応。
+/// macOS のリリース資産名に入るアーキテクチャ名 (Tauri の dmg と同じ: `aarch64` / `x64`)。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_arch_token(arch: &str) -> &str {
+    match arch {
+        "x86_64" => "x64",
+        other => other,
+    }
+}
+
+/// macOS 向けの資産選択（純粋関数）。このアーキテクチャの `*.app.zip` を選ぶ。
+/// dmg は手動ダウンロード用なので選ばない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn select_macos_asset(assets: &[GhAsset], arch: &str) -> Option<String> {
+    let arch = arch.to_lowercase();
+    assets
+        .iter()
+        .find(|a| {
+            let n = a.name.to_lowercase();
+            is_macos_app_zip_url(&n) && n.contains(&arch)
+        })
+        .map(|a| a.browser_download_url.clone())
+}
+
+/// Linux のリリース資産名に入るアーキテクチャ名 (Tauri の AppImage と同じ: `amd64` / `aarch64`)。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_arch_token(arch: &str) -> &str {
+    match arch {
+        "x86_64" => "amd64",
+        other => other,
+    }
+}
+
+/// Linux 向けの資産選択（純粋関数）。このアーキテクチャの `*.AppImage` を選ぶ。
+/// .deb はパッケージマネージャの管理下なので選ばない。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn select_linux_asset(assets: &[GhAsset], arch: &str) -> Option<String> {
+    let arch = arch.to_lowercase();
+    assets
+        .iter()
+        .find(|a| {
+            let n = a.name.to_lowercase();
+            is_appimage_url(&n) && n.contains(&arch)
+        })
+        .map(|a| a.browser_download_url.clone())
+}
+
+/// この OS 向けのダウンロード資産を選ぶ。
+/// macOS / Linux は、その場で差し替えられる配置のときだけ URL を返す (そうでなければ None で、
+/// フロントはリリースページを開く)。`[installer-required]` は Windows の exe 単体差し替え向けの
+/// 安全弁なので、バンドル / AppImage を丸ごと差し替える macOS / Linux では見ない。
 fn pick_asset(assets: &[GhAsset], portable: bool, installer_required: bool) -> Option<String> {
-    if !cfg!(target_os = "windows") {
+    #[cfg(target_os = "windows")]
+    {
+        select_windows_asset(assets, portable, installer_required)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (portable, installer_required);
+        let url = select_macos_asset(assets, macos_arch_token(std::env::consts::ARCH))?;
+        match macos::updatable_bundle() {
+            Ok(_) => Some(url),
+            Err(reason) => {
+                log_self_update_unavailable(&reason);
+                None
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (portable, installer_required);
+        let url = select_linux_asset(assets, linux_arch_token(std::env::consts::ARCH))?;
+        match linux::updatable_appimage() {
+            Ok(_) => Some(url),
+            Err(reason) => {
+                log_self_update_unavailable(&reason);
+                None
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (assets, portable, installer_required);
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn log_self_update_unavailable(reason: &str) {
+    crate::logging::write_line(
+        "info",
+        &format!("updater: in-app update unavailable, falling back to the release page: {reason}"),
+    );
+}
+
+/// `dir` にファイルを作れるか (= 差し替え・退避の rename ができるか) を、実際に一時ディレクトリを
+/// 作って消して確かめる。権限ビットだけでは ACL や読み取り専用ボリュームを判定できないため。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn probe_writable(dir: &std::path::Path) -> Result<(), String> {
+    let probe = dir.join(format!(".crateforge-write-test-{}", std::process::id()));
+    match std::fs::create_dir(&probe) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir(&probe);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_dir(&probe);
+            Ok(())
+        }
+        Err(e) => Err(format!("{} に書き込めません: {e}", dir.display())),
+    }
+}
+
+/// macOS: 実行ファイル `<X>.app/Contents/MacOS/<bin>` から .app バンドル `<X>.app` を求める
+/// （純粋関数）。.app の中で動いていなければ None。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_bundle_from_exe(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
         return None;
     }
-    select_windows_asset(assets, portable, installer_required)
+    let contents = macos_dir.parent()?;
+    if contents.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle = contents.parent()?;
+    if bundle.extension()? != "app" {
+        return None;
+    }
+    Some(bundle.to_path_buf())
+}
+
+/// macOS: その場で差し替えてはいけない置き場所なら理由を返す（純粋関数）。
+/// - App Translocation: 隔離属性 (quarantine) 付きのまま「ダウンロード」などから起動すると、
+///   読み取り専用のランダムなパスへ複製されて動く。そこを差し替えても元の .app は変わらない。
+/// - `/Volumes/` 配下: dmg をマウントしたまま中の .app を起動している（読み取り専用）。
+///   外付けディスクに置いた .app もここに入るが、安全側に倒してリリースページへ案内する。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_location_blocker(bundle: &std::path::Path) -> Option<&'static str> {
+    let s = bundle.to_string_lossy();
+    if s.contains("/AppTranslocation/") {
+        return Some(
+            "the app runs translocated (quarantined); move it to /Applications and start it again",
+        );
+    }
+    if s.starts_with("/Volumes/") {
+        return Some("the app runs from a mounted volume (e.g. the dmg)");
+    }
+    None
+}
+
+/// macOS: 差し替え後に新しい .app を起動し直す `/bin/sh -c` のスクリプト。
+/// 引数: `$1` = 待つ PID（このプロセス）, `$2` = .app のパス, `$3` = 退避した旧 .app,
+/// `$4` = `open` コマンド（テストで差し替えるため）, `$5...` = アプリに渡す元の引数。
+/// 引数は文字列に埋め込まず位置引数で渡すので、空白や記号を含んでいても壊れない。
+/// このプロセスが終わるまで（最大 30 秒）待ってから `open -n` する。先に起動すると、終了中の
+/// このプロセスへ single-instance で転送されて消えるため (#324)。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MACOS_RELAUNCH_SCRIPT: &str = r#"pid="$1"; bundle="$2"; old="$3"; open_bin="$4"; shift 4
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 300 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+if [ "$#" -gt 0 ]; then
+  "$open_bin" -n "$bundle" --args "$@"
+else
+  "$open_bin" -n "$bundle"
+fi
+rm -rf "$old"
+"#;
+
+/// Linux: AppImage として妥当そうか（ELF で始まり、極端に小さくない）を確かめる（純粋関数）。
+/// 404 の HTML やエラー応答などで AppImage を壊さないための最低限の確認。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn validate_appimage_bytes(bytes: &[u8]) -> Result<(), String> {
+    const MIN_SIZE: usize = 1024 * 1024;
+    if !bytes.starts_with(b"\x7fELF") {
+        return Err("ダウンロードしたファイルが AppImage (ELF) ではありません".to_string());
+    }
+    if bytes.len() < MIN_SIZE {
+        return Err(format!(
+            "ダウンロードした AppImage が小さすぎます ({} bytes)",
+            bytes.len()
+        ));
+    }
+    Ok(())
 }
 
 pub async fn check_for_update() -> Result<UpdateInfo, String> {
@@ -162,7 +370,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
     let download_url = pick_asset(&rel.assets, portable, installer_required);
     let self_replace = download_url
         .as_deref()
-        .map(is_portable_zip_url)
+        .map(is_self_replace_url)
         .unwrap_or(false);
 
     Ok(UpdateInfo {
@@ -178,12 +386,17 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
     })
 }
 
-/// インストーラ資産をダウンロードして一時ファイルに保存し、起動する。
-/// 戻り値は保存先パス。Windows のみ対応 (download_url も Windows でしか返らない)。
+/// 更新をダウンロードして適用する。
+/// - その場差し替え (Windows の portable zip / macOS の `.app.zip` / Linux の AppImage):
+///   差し替えて新しいプロセスを起動する (新しいプロセスはこのプロセスの終了を待つ)。戻り値は差し替えたパス。
+/// - インストーラ (Windows のみ): 一時ファイルに保存して起動する。戻り値は保存先パス。
+///
+/// どちらも、このプロセスの終了は呼び出し側 (`commands::updater`) が行う。
 pub async fn download_and_run(url: &str) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .timeout(std::time::Duration::from_secs(180))
+        // AppImage / .app.zip は数十〜百 MB あるので、遅い回線でも切れないよう長めにとる。
+        .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|e| format!("HTTP client init failed: {}", e))?;
 
@@ -199,6 +412,30 @@ pub async fn download_and_run(url: &str) -> Result<String, String> {
         .bytes()
         .await
         .map_err(|e| format!("Reading download failed: {}", e))?;
+
+    // macOS: .app バンドルを丸ごと差し替えて再起動する。
+    if is_macos_app_zip_url(url) {
+        #[cfg(target_os = "macos")]
+        {
+            return macos::apply_update(&bytes);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err("App bundle self-update is only supported on macOS".to_string());
+        }
+    }
+
+    // Linux: AppImage ファイルを差し替えて再起動する。
+    if is_appimage_url(url) {
+        #[cfg(target_os = "linux")]
+        {
+            return linux::apply_update(&bytes);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("AppImage self-update is only supported on Linux".to_string());
+        }
+    }
 
     // ポータブル zip なら exe を自己差し替えして再起動する。
     if is_portable_zip_url(url) {
@@ -295,7 +532,20 @@ pub fn cleanup_stale() {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+/// 起動時に、前回の更新で残った旧 .app (`.Crateforge.app.old`) と展開途中のもの
+/// (`.Crateforge.app.update-*`) を掃除する。
+#[cfg(target_os = "macos")]
+pub fn cleanup_stale() {
+    macos::cleanup_stale();
+}
+
+/// 起動時に、前回の更新で残った書き込み途中の AppImage (`.<name>.new-*`) を掃除する。
+#[cfg(target_os = "linux")]
+pub fn cleanup_stale() {
+    linux::cleanup_stale();
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn cleanup_stale() {}
 
 #[cfg(target_os = "windows")]
@@ -405,6 +655,266 @@ mod tests {
         ];
         let url = select_windows_asset(&assets, false, false).unwrap();
         assert!(url.contains("setup"), "got {url}");
+    }
+
+    fn release_assets() -> Vec<GhAsset> {
+        vec![
+            asset("Crateforge_0.26.0_x64-setup.exe"),
+            asset("Crateforge_0.26.0_x64_portable.zip"),
+            asset("Crateforge_0.26.0_aarch64.dmg"),
+            asset("Crateforge_0.26.0_aarch64.app.zip"),
+            asset("Crateforge_0.26.0_amd64.AppImage"),
+            asset("Crateforge_0.26.0_amd64.deb"),
+            asset("crateforge-server-0.26.0-linux-x86_64.tar.gz"),
+            asset("crateforge-server-0.26.0-linux-aarch64.tar.gz"),
+        ]
+    }
+
+    #[test]
+    fn select_macos_picks_app_zip_for_arch() {
+        let url = select_macos_asset(&release_assets(), macos_arch_token("aarch64")).unwrap();
+        assert!(
+            url.ends_with("Crateforge_0.26.0_aarch64.app.zip"),
+            "got {url}"
+        );
+        // dmg やサーバー版の tar.gz は選ばない。
+        assert!(!url.ends_with(".dmg"));
+    }
+
+    #[test]
+    fn select_macos_none_for_other_arch_or_without_zip() {
+        // Intel 版は配布していないので、x86_64 では何も選ばない（リリースページへ）。
+        assert_eq!(
+            select_macos_asset(&release_assets(), macos_arch_token("x86_64")),
+            None
+        );
+        let only_dmg = vec![asset("Crateforge_0.26.0_aarch64.dmg")];
+        assert_eq!(select_macos_asset(&only_dmg, "aarch64"), None);
+    }
+
+    #[test]
+    fn select_linux_picks_appimage_for_arch() {
+        let url = select_linux_asset(&release_assets(), linux_arch_token("x86_64")).unwrap();
+        assert!(
+            url.ends_with("Crateforge_0.26.0_amd64.AppImage"),
+            "got {url}"
+        );
+        // aarch64 の AppImage は配布していない（サーバー版 tar.gz は選ばない）。
+        assert_eq!(
+            select_linux_asset(&release_assets(), linux_arch_token("aarch64")),
+            None
+        );
+        let with_arm = vec![
+            asset("Crateforge_0.26.0_amd64.AppImage"),
+            asset("Crateforge_0.26.0_aarch64.AppImage"),
+        ];
+        let url = select_linux_asset(&with_arm, linux_arch_token("aarch64")).unwrap();
+        assert!(url.ends_with("_aarch64.AppImage"), "got {url}");
+    }
+
+    #[test]
+    fn self_replace_urls() {
+        assert!(is_self_replace_url(
+            "https://x/Crateforge_1.0.0_x64_portable.zip"
+        ));
+        assert!(is_self_replace_url(
+            "https://x/Crateforge_1.0.0_aarch64.app.zip"
+        ));
+        assert!(is_self_replace_url(
+            "https://x/Crateforge_1.0.0_amd64.AppImage"
+        ));
+        assert!(!is_self_replace_url(
+            "https://x/Crateforge_1.0.0_x64-setup.exe"
+        ));
+        assert!(!is_self_replace_url(
+            "https://x/Crateforge_1.0.0_aarch64.dmg"
+        ));
+        // .app.zip はポータブル zip 扱いしない（Windows の差し替えに回さない）。
+        assert!(!is_portable_zip_url(
+            "https://x/Crateforge_1.0.0_aarch64.app.zip"
+        ));
+    }
+
+    #[test]
+    fn macos_bundle_is_found_from_exe() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            macos_bundle_from_exe(Path::new(
+                "/Applications/Crateforge.app/Contents/MacOS/crateforge"
+            )),
+            Some(PathBuf::from("/Applications/Crateforge.app"))
+        );
+        assert_eq!(
+            macos_bundle_from_exe(Path::new(
+                "/Users/me/Apps/My Crateforge.app/Contents/MacOS/crateforge"
+            )),
+            Some(PathBuf::from("/Users/me/Apps/My Crateforge.app"))
+        );
+        // .app の外（cargo run など）では None。
+        assert_eq!(
+            macos_bundle_from_exe(Path::new("/repo/target/debug/crateforge")),
+            None
+        );
+        assert_eq!(
+            macos_bundle_from_exe(Path::new("/x/Crateforge/Contents/MacOS/crateforge")),
+            None
+        );
+    }
+
+    #[test]
+    fn macos_location_blockers() {
+        use std::path::Path;
+        assert_eq!(
+            macos_location_blocker(Path::new("/Applications/Crateforge.app")),
+            None
+        );
+        assert_eq!(
+            macos_location_blocker(Path::new("/Users/me/Applications/Crateforge.app")),
+            None
+        );
+        assert!(macos_location_blocker(Path::new(
+            "/private/var/folders/ab/T/AppTranslocation/1234-5678/d/Crateforge.app"
+        ))
+        .is_some());
+        assert!(macos_location_blocker(Path::new("/Volumes/Crateforge/Crateforge.app")).is_some());
+    }
+
+    #[test]
+    fn appimage_bytes_validation() {
+        let mut ok = b"\x7fELF".to_vec();
+        ok.resize(2 * 1024 * 1024, 0);
+        assert!(validate_appimage_bytes(&ok).is_ok());
+        let mut html = b"<!DOCTYPE html>".to_vec();
+        html.resize(2 * 1024 * 1024, b' ');
+        assert!(validate_appimage_bytes(&html).is_err());
+        assert!(validate_appimage_bytes(b"\x7fELF tiny").is_err());
+    }
+
+    /// 再起動スクリプトが、待つ PID が終わっていれば `open -n <bundle> --args <元の引数>` を
+    /// 引数を壊さずに呼び、旧 .app を消すこと（`open` は記録するだけの偽物に差し替える）。
+    #[cfg(unix)]
+    #[test]
+    fn macos_relaunch_script_passes_args_verbatim() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("open.log");
+        let fake_open = dir.path().join("fake-open");
+        std::fs::write(
+            &fake_open,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let old = dir.path().join(".Crateforge.app.old");
+        std::fs::create_dir_all(old.join("Contents")).unwrap();
+        let bundle = dir.path().join("My Crateforge.app");
+
+        // すでに終わって回収済みのプロセスの PID（kill -0 が失敗する）。
+        let mut done = std::process::Command::new("true").spawn().unwrap();
+        done.wait().unwrap();
+        let pid = done.id().to_string();
+
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(MACOS_RELAUNCH_SCRIPT)
+            .arg("crateforge-relaunch")
+            .arg(&pid)
+            .arg(&bundle)
+            .arg(&old)
+            .arg(&fake_open)
+            .args([
+                "--server",
+                "--data-dir",
+                "/tmp/a b",
+                "$(touch pwned)",
+                "it's",
+            ])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let got = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "-n",
+                bundle.to_str().unwrap(),
+                "--args",
+                "--server",
+                "--data-dir",
+                "/tmp/a b",
+                "$(touch pwned)",
+                "it's"
+            ]
+        );
+        assert!(!old.exists(), "old bundle should be removed");
+        assert!(!dir.path().join("pwned").exists());
+
+        // 引数なしなら --args を付けない。
+        std::fs::create_dir_all(&old).unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(MACOS_RELAUNCH_SCRIPT)
+            .arg("crateforge-relaunch")
+            .arg(&pid)
+            .arg(&bundle)
+            .arg(&old)
+            .arg(&fake_open)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let got = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            got.lines().collect::<Vec<_>>(),
+            vec!["-n", bundle.to_str().unwrap()]
+        );
+    }
+
+    /// 待つ PID が生きているあいだは `open` しないこと。
+    #[cfg(unix)]
+    #[test]
+    fn macos_relaunch_script_waits_for_pid() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("open.log");
+        let fake_open = dir.path().join("fake-open");
+        std::fs::write(
+            &fake_open,
+            format!("#!/bin/sh\ndate +%s%N > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut sleeper = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        let pid = sleeper.id().to_string();
+        // kill -0 がゾンビで成功し続けないよう、終わったらすぐ回収する。
+        let reaper = std::thread::spawn(move || {
+            sleeper.wait().unwrap();
+            std::time::Instant::now()
+        });
+        let start = std::time::Instant::now();
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(MACOS_RELAUNCH_SCRIPT)
+            .arg("crateforge-relaunch")
+            .arg(&pid)
+            .arg(dir.path().join("Crateforge.app"))
+            .arg(dir.path().join(".Crateforge.app.old"))
+            .arg(&fake_open)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let exited = reaper.join().unwrap();
+        assert!(log.exists());
+        assert!(start.elapsed() >= std::time::Duration::from_millis(900));
+        assert!(std::time::Instant::now() >= exited);
     }
 
     #[test]
