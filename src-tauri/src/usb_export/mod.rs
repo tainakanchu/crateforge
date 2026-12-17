@@ -15,6 +15,7 @@
 //!
 //! ライブラリ DB には何も書かない (読み取りのみ)。
 
+pub mod cloud_drive;
 #[cfg(test)]
 mod e2e_tests;
 pub mod errors;

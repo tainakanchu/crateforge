@@ -18,6 +18,8 @@
     "test:mutation:diff": "mutator --since origin/main",
     "gen:licenses": "node scripts/gen-licenses.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "gen:icons": "node scripts/gen-icon-svg.mjs",
+    "gen:og": "node scripts/gen-icon-svg.mjs && rsvg-convert -w 1200 -h 630 site/assets/og-card.svg -o site/assets/og.png",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -40,7 +42,7 @@
     "@vitejs/plugin-react": "^4.4.1",
     "jsdom": "^26",
     "typescript": "^5.7.0",
-    "vite": "^6.4.3",
+    "vite": "^6.4.6",
     "vitest": "^5.1.1"
   },
   "pnpm": {

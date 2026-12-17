@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager};
 use crate::commands::library::open_db;
 use crate::rbx_cli::{self, RbxCliStatus};
 use crate::traktor_nml;
+use crate::usb_export::cloud_drive;
 use crate::usb_export::errors::{self, UsbExportError};
 use crate::usb_export::request::{self, BuildReport, TraktorInput, UsbExportOptions};
 use crate::usb_export::wire::{DeviceInfo, DevicesResult, ExportResult};
@@ -115,7 +116,9 @@ pub fn set_traktor_nml_path(
 
 // ============================================================ devices
 
-/// マウント中のボリューム (rbx-cli `devices list`)。
+/// マウント中のボリューム (rbx-cli `devices list`)。Google ドライブ (パソコン版) の
+/// 仮想ドライブは書き出し先の候補から外す
+/// (`usb_export::cloud_drive`。「フォルダ…」で選べば書き出せる)。
 #[tauri::command]
 pub async fn usb_list_devices(app: AppHandle) -> Result<Vec<DeviceInfo>, String> {
     let exe = rbx_cli::ensure(&app).await?;
@@ -124,7 +127,10 @@ pub async fn usb_list_devices(app: AppHandle) -> Result<Vec<DeviceInfo>, String>
         .map_err(|e| e.message())?;
     let parsed: DevicesResult =
         serde_json::from_value(data).map_err(|e| format!("デバイス一覧を読めません: {e}"))?;
-    Ok(parsed.devices)
+    // ドライブ直下の存在確認をするので、ランタイムを止めないよう別スレッドで。
+    tokio::task::spawn_blocking(move || cloud_drive::filter_export_targets(parsed.devices))
+        .await
+        .map_err(|e| format!("デバイス一覧を読めません: {e}"))
 }
 
 /// ボリュームを取り出す (rbx-cli `devices eject`、強制はしない)。
