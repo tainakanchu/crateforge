@@ -183,11 +183,26 @@ pub(super) fn apply_update(zip_bytes: &[u8]) -> Result<String, String> {
     }
 
     // 3. 差し替え（同じフォルダ内の rename なので原子的）
+    // `.old` の持ち主 (このプロセス) の印を先に置く。このプロセスは退避後も `.old` から動いているので、
+    // 生きているあいだは別の起動の掃除 (`cleanup_stale`) に `.old` を消させない。
     let _ = std::fs::remove_dir_all(&old);
-    std::fs::rename(&bundle, &old).map_err(|e| rename_error("旧アプリの退避に失敗", e))?;
+    let owner = old_owner_marker(&old, std::process::id());
+    let _ = std::fs::write(&owner, b"");
+    if let Err(e) = std::fs::rename(&bundle, &old) {
+        let _ = std::fs::remove_file(&owner);
+        return Err(rename_error("旧アプリの退避に失敗", e));
+    }
     if let Err(e) = std::fs::rename(&new_app, &bundle) {
         // 失敗時はロールバックして元のアプリを残す。
-        let _ = std::fs::rename(&old, &bundle);
+        if let Err(back) = std::fs::rename(&old, &bundle) {
+            // 元に戻せなかった。元のアプリは `.old` にしか無いので場所を伝える (掃除でも消さない)。
+            return Err(format!(
+                "{}。元に戻すこともできませんでした ({back})。元のアプリは {} にあります",
+                rename_error("差し替えに失敗", e),
+                old.display()
+            ));
+        }
+        let _ = std::fs::remove_file(&owner);
         return Err(rename_error("差し替えに失敗", e));
     }
 
@@ -200,6 +215,13 @@ pub(super) fn apply_update(zip_bytes: &[u8]) -> Result<String, String> {
         );
     }
     Ok(bundle.to_string_lossy().into_owned())
+}
+
+/// `.old` の持ち主 (退避したプロセス) を表す印 `<old>.owner-<pid>`。
+fn old_owner_marker(old: &Path, pid: u32) -> PathBuf {
+    let mut name = old.as_os_str().to_owned();
+    name.push(format!(".owner-{pid}"));
+    PathBuf::from(name)
 }
 
 /// rename の失敗を読めるメッセージにする。macOS の「App 管理」(Ventura 以降) に止められると
@@ -240,14 +262,14 @@ fn spawn_relaunch(bundle: &Path, old: &Path) -> Result<(), String> {
         .map_err(|e| format!("再起動に失敗: {e}"))
 }
 
-/// 前回の更新で残った `.<X>.app.update-<pid>` と `.<X>.app.old` を消す。
+/// 前回の更新で残った `.<X>.app.update-<pid>` と `.<X>.app.old`（と持ち主の印 `.old.owner-<pid>`）を消す。
 ///
 /// single-instance より前 (起動直後) に呼ばれるので、別のインスタンスが更新の途中のこともある。
 /// - `.update-<pid>` は、その PID のプロセスが生きていれば消さない (展開・検証中)。
-/// - `.old` は、生きているプロセスの `.update-*` が 1 つでもあれば消さない。更新中のプロセスは
-///   .app を `.old` へ退避した直後で、まだ `.old` から動いている (この起動はその新しい .app から
-///   来ている) ため。生きている `.update-*` が無ければ、`.old` から動くプロセスは終了済みか
-///   (再起動スクリプトが待ちきれなかった場合でも) 終了の直前で、消しても新しい .app には影響しない。
+/// - `.old` は、持ち主の印の PID が生きていれば消さない。退避したプロセスは、終了するまで `.old`
+///   から動いているため。
+/// - `.<X>.app` 本体が無いときも `.old` を消さない (差し替えも巻き戻しも失敗し、元のアプリが
+///   `.old` にしか無い)。
 pub(super) fn cleanup_stale() {
     let Ok((bundle, _)) = current_bundle() else {
         return;
@@ -257,22 +279,31 @@ pub(super) fn cleanup_stale() {
     };
     let name = name.to_string_lossy();
     let staging_prefix = format!(".{name}.update-");
-    let mut live_staging = false;
+    let owner_prefix = format!(".{name}.old.owner-");
+    let mut live_owner = false;
+    let mut dead_owners = Vec::new();
     if let Ok(entries) = std::fs::read_dir(parent) {
         for e in entries.flatten() {
             let file_name = e.file_name();
             let file_name = file_name.to_string_lossy();
-            let Some(pid) = file_name.strip_prefix(&staging_prefix) else {
-                continue;
-            };
-            if super::pid_suffix_is_live(pid) {
-                live_staging = true;
-            } else {
-                let _ = std::fs::remove_dir_all(e.path());
+            if let Some(pid) = file_name.strip_prefix(&staging_prefix) {
+                if !super::pid_suffix_is_live(pid) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            } else if let Some(pid) = file_name.strip_prefix(&owner_prefix) {
+                if super::pid_suffix_is_live(pid) {
+                    live_owner = true;
+                } else {
+                    dead_owners.push(e.path());
+                }
             }
         }
     }
-    if !live_staging {
-        let _ = std::fs::remove_dir_all(parent.join(format!(".{name}.old")));
+    if live_owner || !bundle.exists() {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(parent.join(format!(".{name}.old")));
+    for marker in dead_owners {
+        let _ = std::fs::remove_file(marker);
     }
 }

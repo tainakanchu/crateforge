@@ -18,10 +18,9 @@ mod linux;
 mod macos;
 
 const RELEASES_API: &str = "https://api.github.com/repos/tainakanchu/crateforge/releases/latest";
-/// macOS / Linux のその場差し替えで受け付けるダウンロード URL の接頭辞。
+/// macOS / Linux のその場差し替えで受け付けるダウンロード URL (`https://github.com` の) パスの接頭辞。
 /// `download_and_run_update` は WebView から任意の URL で呼べるので、このリポジトリの Release 以外は拒む。
-const RELEASE_DOWNLOAD_PREFIX: &str =
-    "https://github.com/tainakanchu/crateforge/releases/download/";
+const RELEASE_DOWNLOAD_PATH_PREFIX: &str = "/tainakanchu/crateforge/releases/download/";
 const USER_AGENT: &str = concat!("Crateforge/", env!("CARGO_PKG_VERSION"), " (update-check)");
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,9 +76,19 @@ fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
-/// URL がこのリポジトリの GitHub Release の資産か。
-fn is_trusted_release_url(url: &str) -> bool {
-    url.starts_with(RELEASE_DOWNLOAD_PREFIX) && !url.contains("/../")
+/// URL を解析し、このリポジトリの GitHub Release の資産なら解析済みの URL を返す。
+/// 文字列の前方一致では足りない: reqwest (url crate) は `%2e%2e`・`\`・タブなどを正規化するので、
+/// 見かけは接頭辞が一致しても別のリポジトリを指せる。正規化後のパスで判定し、その URL で取得する。
+fn parse_trusted_release_url(url: &str) -> Option<reqwest::Url> {
+    let u = reqwest::Url::parse(url).ok()?;
+    let ok = u.scheme() == "https"
+        && u.host_str() == Some("github.com")
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.port().is_none()
+        && u.path().starts_with(RELEASE_DOWNLOAD_PATH_PREFIX)
+        && !u.path().split('/').any(|seg| seg == ".." || seg == ".");
+    ok.then_some(u)
 }
 
 /// macOS / Linux のその場差し替え (バンドル / AppImage を丸ごと置き換える) か。
@@ -101,15 +110,57 @@ fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
     }
 }
 
-/// macOS / Linux のその場差し替えの前提 (このリポジトリの Release・SHA-256 が分かっている) を確かめる。
-fn check_unix_self_replace_source(url: &str, expected_sha256: Option<&str>) -> Result<(), String> {
-    if !is_trusted_release_url(url) {
-        return Err(format!("この URL からは更新を適用しません: {url}"));
-    }
+/// macOS / Linux のその場差し替えの前提 (このリポジトリの Release・SHA-256 が分かっている) を確かめ、
+/// 取得に使う解析済みの URL を返す。
+fn check_unix_self_replace_source(
+    url: &str,
+    expected_sha256: Option<&str>,
+) -> Result<reqwest::Url, String> {
+    let parsed = parse_trusted_release_url(url)
+        .ok_or_else(|| format!("この URL からは更新を適用しません: {url}"))?;
     match expected_sha256 {
-        Some(h) if !h.trim().is_empty() => Ok(()),
+        Some(h) if !h.trim().is_empty() => Ok(parsed),
         _ => Err("Release の SHA-256 が分からないため、更新を適用しません".to_string()),
     }
+}
+
+/// 直近の `check_for_update` で選んだ macOS / Linux の差し替え用の (URL, SHA-256)。
+/// `download_and_run_update` は WebView から任意の引数で呼べるので、差し替えはバックエンド自身が
+/// 確かめたこの組だけを受け付ける (古い版への差し替えや、呼び出し側が渡す SHA-256 を信用しない)。
+static LAST_UNIX_UPDATE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+fn remember_unix_update(v: Option<(String, String)>) {
+    if let Ok(mut g) = LAST_UNIX_UPDATE.lock() {
+        *g = v;
+    }
+}
+
+fn remembered_unix_update() -> Option<(String, String)> {
+    LAST_UNIX_UPDATE.lock().ok().and_then(|g| g.clone())
+}
+
+/// macOS / Linux の差し替えで、取得する URL と照合する SHA-256 を決める (純粋関数)。
+/// `remembered` (直近の更新確認で選んだ組) と URL が一致するときだけ受け付け、SHA-256 はその組のものを
+/// 使う。呼び出し側の SHA-256 は、渡されていれば一致を求める (古いフロントは渡さない)。
+fn resolve_unix_update(
+    url: &str,
+    caller_sha256: Option<&str>,
+    remembered: Option<&(String, String)>,
+) -> Result<(reqwest::Url, String), String> {
+    let (want_url, sha) =
+        remembered.ok_or("更新の確認がまだ済んでいないため、更新を適用しません")?;
+    if url != want_url {
+        return Err(format!(
+            "確認した更新と違う URL のため、適用しません: {url}"
+        ));
+    }
+    if let Some(c) = caller_sha256.filter(|c| !c.trim().is_empty()) {
+        if !c.trim().eq_ignore_ascii_case(sha) {
+            return Err("確認した更新と SHA-256 が違うため、適用しません".to_string());
+        }
+    }
+    let parsed = check_unix_self_replace_source(url, Some(sha))?;
+    Ok((parsed, sha.clone()))
 }
 
 /// `"<pid>"` (一時ファイル名の末尾) のプロセスが生きているか。読めない値・自分の PID は死んでいる扱い
@@ -367,6 +418,7 @@ else
 fi
 if [ -z "${timed_out:-}" ]; then
   rm -rf "$old"
+  rm -f "$old.owner-$pid"
 fi
 "#;
 
@@ -467,6 +519,14 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
         .as_deref()
         .map(is_self_replace_url)
         .unwrap_or(false);
+    remember_unix_update(
+        match (download_url.as_deref(), download_sha256.as_deref()) {
+            (Some(u), Some(h)) if is_unix_self_replace_url(u) => {
+                Some((u.to_string(), h.to_string()))
+            }
+            _ => None,
+        },
+    );
 
     Ok(UpdateInfo {
         available,
@@ -489,13 +549,20 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
 ///
 /// どちらも、このプロセスの終了は呼び出し側 (`commands::updater`) が行う。
 ///
-/// macOS / Linux のその場差し替えは、このリポジトリの Release の URL で、`expected_sha256`
-/// (`UpdateInfo::download_sha256`) と一致したダウンロードだけを適用する。Windows の流れは変えない。
+/// macOS / Linux のその場差し替えは、直近の `check_for_update` で選んだこのリポジトリの Release の
+/// URL だけを受け付け、そのとき Release から得た SHA-256 と一致したダウンロードだけを適用する
+/// (`expected_sha256` は渡されていれば一致を求めるだけ)。Windows の流れは変えない。
 pub async fn download_and_run(url: &str, expected_sha256: Option<&str>) -> Result<String, String> {
-    let unix_self_replace = is_unix_self_replace_url(url);
-    if unix_self_replace {
-        check_unix_self_replace_source(url, expected_sha256)?;
-    }
+    let (target, verified_sha256) = if is_unix_self_replace_url(url) {
+        let (parsed, sha) =
+            resolve_unix_update(url, expected_sha256, remembered_unix_update().as_ref())?;
+        (parsed, Some(sha))
+    } else {
+        (
+            reqwest::Url::parse(url).map_err(|e| format!("Invalid download URL: {e}"))?,
+            None,
+        )
+    };
 
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
@@ -505,7 +572,7 @@ pub async fn download_and_run(url: &str, expected_sha256: Option<&str>) -> Resul
         .map_err(|e| format!("HTTP client init failed: {}", e))?;
 
     let resp = client
-        .get(url)
+        .get(target)
         .send()
         .await
         .map_err(|e| format!("Download request failed: {}", e))?;
@@ -517,8 +584,8 @@ pub async fn download_and_run(url: &str, expected_sha256: Option<&str>) -> Resul
         .await
         .map_err(|e| format!("Reading download failed: {}", e))?;
 
-    if unix_self_replace {
-        verify_sha256(&bytes, expected_sha256.unwrap_or_default())?;
+    if let Some(sha) = verified_sha256.as_deref() {
+        verify_sha256(&bytes, sha)?;
     }
 
     // macOS: .app バンドルを丸ごと差し替えて再起動する。
@@ -1084,12 +1151,41 @@ mod tests {
             "https://github.com/someone/crateforge/releases/download/v1/x.AppImage",
             "http://github.com/tainakanchu/crateforge/releases/download/v1/x.AppImage",
             "https://github.com/tainakanchu/crateforge/releases/download/../../evil/x.AppImage",
+            // 正規化 (url crate) で別のリポジトリへ抜けるもの。
+            "https://github.com/tainakanchu/crateforge/releases/download/%2e%2e/%2e%2e/%2e%2e/%2e%2e/evil/repo/releases/download/v1/x.AppImage",
+            "https://github.com/tainakanchu/crateforge/releases/download/..\\..\\..\\..\\evil/repo/releases/download/v1/x.AppImage",
+            "https://github.com/tainakanchu/crateforge/releases/download/.\t./.\t./.\t./.\t./evil/repo/releases/download/v1/x.AppImage",
+            // 名前が前方一致する別のリポジトリ・別のホスト・認証情報・ポート。
+            "https://github.com/tainakanchu/crateforge-foo/releases/download/v1/x.AppImage",
+            "https://github.com.evil.test/tainakanchu/crateforge/releases/download/v1/x.AppImage",
+            "https://user@github.com/tainakanchu/crateforge/releases/download/v1/x.AppImage",
+            "https://github.com:8443/tainakanchu/crateforge/releases/download/v1/x.AppImage",
+            "not a url",
         ] {
             assert!(
                 check_unix_self_replace_source(bad, Some(&h)).is_err(),
                 "{bad}"
             );
         }
+        // 取得に使うのは解析済みの URL。
+        let parsed = check_unix_self_replace_source(ok, Some(&h)).unwrap();
+        assert_eq!(parsed.as_str(), ok);
+    }
+
+    #[test]
+    fn unix_update_must_match_the_last_check() {
+        let url = "https://github.com/tainakanchu/crateforge/releases/download/v2.0.0/Crateforge_2.0.0_amd64.AppImage";
+        let old = "https://github.com/tainakanchu/crateforge/releases/download/v1.0.0/Crateforge_1.0.0_amd64.AppImage";
+        let sha = "ab".repeat(32);
+        let remembered = (url.to_string(), sha.clone());
+        // 確認した組と同じなら、記憶した SHA-256 を使う (呼び出し側が省略しても可)。
+        let (u, s) = resolve_unix_update(url, None, Some(&remembered)).unwrap();
+        assert_eq!((u.as_str(), s.as_str()), (url, sha.as_str()));
+        assert!(resolve_unix_update(url, Some(&sha.to_uppercase()), Some(&remembered)).is_ok());
+        // 呼び出し側の SHA-256 が違う・別の URL (古い版など)・確認前は拒む。
+        assert!(resolve_unix_update(url, Some(&"cd".repeat(32)), Some(&remembered)).is_err());
+        assert!(resolve_unix_update(old, Some(&sha), None).is_err());
+        assert!(resolve_unix_update(old, Some(&sha), Some(&remembered)).is_err());
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

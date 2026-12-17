@@ -418,8 +418,11 @@ jobs:
           # 自己署名証明書をコード署名用に信頼させる (無くても署名はできる。失敗しても続ける)。
           cert_pem="$RUNNER_TEMP/crateforge-signing.pem"
           if security find-certificate -c "$CERT_NAME" -p "$kc" > "$cert_pem" && [ -s "$cert_pem" ]; then
-            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$cert_pem" \
-              || echo "::warning::could not mark the self-signed certificate as trusted; continuing"
+            if sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$kc" "$cert_pem"; then
+              echo "CF_SIGN_TRUST_ADDED=1" >> "$GITHUB_ENV"
+            else
+              echo "::warning::could not mark the self-signed certificate as trusted; continuing"
+            fi
           else
             echo "::error::certificate \"$CERT_NAME\" was not found in the imported p12 (check variable APPLE_SIGNING_IDENTITY)"
             exit 1
@@ -515,16 +518,22 @@ jobs:
       - name: Verify update zip without CI trust
         run: |
           set -euo pipefail
-          if [ -n "${CF_SIGN_CERT_PEM:-}" ] && [ -f "$CF_SIGN_CERT_PEM" ]; then
-            sudo security remove-trusted-cert -d "$CF_SIGN_CERT_PEM" \
-              || echo "::warning::could not remove the trust setting added for signing"
-            rm -f "$CF_SIGN_CERT_PEM"
+          # 信頼を足したのに外せなかったら、この検証は「信頼が無い状態」になっていないので結論を出さない。
+          trust_state="none"
+          if [ "${CF_SIGN_TRUST_ADDED:-}" = "1" ]; then
+            if [ -n "${CF_SIGN_CERT_PEM:-}" ] && sudo security remove-trusted-cert -d "$CF_SIGN_CERT_PEM"; then
+              trust_state="removed"
+            else
+              trust_state="still-trusted"
+              echo "::warning::could not remove the trust setting added for signing; the result below is inconclusive"
+            fi
           fi
+          rm -f "${CF_SIGN_CERT_PEM:-}"
           if [ -n "${CF_SIGN_KEYCHAIN:-}" ]; then
             security delete-keychain "$CF_SIGN_KEYCHAIN" || true
           fi
           zip="$(ls src-tauri/target/release/bundle/macos/*.app.zip | head -n 1)"
-          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          work="$(mktemp -d "$RUNNER_TEMP/verify.XXXXXX")"
           ditto -x -k "$zip" "$work"
           app="$(ls -d "$work"/*.app | head -n 1)"
           set +e
@@ -532,7 +541,10 @@ jobs:
           code=$?
           set -e
           printf '%s\n' "$out"
-          echo "codesign --verify exit code: $code (mode: $CF_SIGN_MODE)"
+          echo "codesign --verify exit code: $code (mode: $CF_SIGN_MODE, CI trust: $trust_state)"
+          if [ "$trust_state" = "still-trusted" ]; then
+            echo "::warning::update .app verification is inconclusive (exit code $code) because the CI trust setting could not be removed"
+          fi
           rm -rf "$work"
           if [ "$code" -ne 0 ]; then
             if [ "$CF_SIGN_MODE" = "adhoc" ]; then
@@ -540,7 +552,9 @@ jobs:
               exit 1
             fi
             # GitHub のアノテーションは 1 行なので、改行を %0A にする。
-            echo "::warning::self-signed update .app fails codesign --verify without CI trust:%0A${out//$'\n'/%0A}"
+            if [ "$trust_state" != "still-trusted" ]; then
+              echo "::warning::self-signed update .app fails codesign --verify without CI trust:%0A${out//$'\n'/%0A}"
+            fi
           fi
 
       - name: Show built artifacts
