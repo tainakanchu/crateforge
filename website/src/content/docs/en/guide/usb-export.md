@@ -91,7 +91,7 @@ So that nothing on the stick is lost, an export also **stops without changing th
 - a track that "USB から消す" (Remove from USB) would delete is still in the stick's play history (turn "USB から消す" off and export again);
 - a track whose cues were added or changed on a CDJ would be removed from the stick by this export (also select a playlist that contains it, or delete the track from the stick in rekordbox);
 - another app changed the stick during the export (export again);
-- a track (or its conversion) of 4 GiB or more would go to a FAT32 stick (format the stick as exFAT, or leave the track out);
+- a track (or its conversion) of 4 GiB or more would go to a FAT32 stick (the stick's library is not changed; format the stick as exFAT, or leave the track out);
 - a track's tags, a playlist name, a My Tag name or the like is too long for the stick's databases;
 - analysis files of a track already on the stick are missing or unreadable.
 
@@ -100,7 +100,7 @@ So that nothing on the stick is lost, an export also **stops without changing th
 - **The first export is slow**: every track has to be analysed and written to the stick.
 - When an rbx-cli update changes the analysis, the first export after the update is slow too: every track is analysed again (only once; audio files already on the stick are not copied again).
 - Later exports reuse the **analysis cache** (on your computer; reused while a track's content and the analysis settings are unchanged) and the files already on the stick, and only copy / analyse what changed.
-- To detect changes reliably, though, rbx-cli **still reads every audio file on both the source and the stick each time**. With many tracks this takes a while even when nothing changed.
+- Whether a track is unchanged is judged from the source file's size and modification time against the previous export, so unchanged audio files are not read again.
 - **You cannot export while rekordbox is running** (it may write the same stick).
 
 ## About rbx-cli

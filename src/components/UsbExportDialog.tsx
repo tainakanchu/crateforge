@@ -519,32 +519,29 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
         {devicesLoading && <div className="usb-fine">デバイスを探しています…</div>}
         {devicesError && <div className="sync-error">{devicesError}</div>}
         {!devicesLoading &&
-          devices
-            .slice()
-            .sort((a, b) => Number(b.removable) - Number(a.removable))
-            .map((d) => (
-              <label key={d.mountPoint} className="usb-device">
-                <input
-                  type="radio"
-                  name="usb-dest"
-                  checked={destination === d.mountPoint}
-                  onChange={() => {
-                    setDestination(d.mountPoint);
-                    setPlan(null);
-                  }}
-                />
-                <Icon name={d.removable ? "upload" : "folder"} size={14} />
-                <span className="usb-device-copy">
-                  <strong>{d.name || d.mountPoint}</strong>
-                  <span>
-                    {d.mountPoint} · {d.fileSystem} · 空き {formatBytes(d.freeBytes)} /{" "}
-                    {formatBytes(d.totalBytes)}
-                    {d.export &&
-                      ` · ${d.export.ours ? "Crateforge/rbx-cli" : "rekordbox など"}の書き出し済み (${d.export.tracks} 曲)`}
-                  </span>
+          devices.map((d) => (
+            <label key={d.mountPoint} className="usb-device">
+              <input
+                type="radio"
+                name="usb-dest"
+                checked={destination === d.mountPoint}
+                onChange={() => {
+                  setDestination(d.mountPoint);
+                  setPlan(null);
+                }}
+              />
+              <Icon name="usb" size={14} />
+              <span className="usb-device-copy">
+                <strong>{d.name || d.mountPoint}</strong>
+                <span>
+                  {d.mountPoint} · {d.fileSystem} · 空き {formatBytes(d.freeBytes)} /{" "}
+                  {formatBytes(d.totalBytes)}
+                  {d.export &&
+                    ` · ${d.export.ours ? "Crateforge/rbx-cli" : "rekordbox など"}の書き出し済み (${d.export.tracks} 曲)`}
                 </span>
-              </label>
-            ))}
+              </span>
+            </label>
+          ))}
       </div>
       <div className="sync-folder-row usb-gap-sm">
         <input

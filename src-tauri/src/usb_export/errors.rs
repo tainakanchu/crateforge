@@ -114,7 +114,9 @@ pub fn from_error_line(e: &ErrorLine) -> UsbExportError {
     from_error_line_for(e, &[])
 }
 
-/// 「USB は変更されていません」(conflict は rbx-cli が何も書かずに止まる)。
+/// 「USB は変更されていません」。何も書かずに止まる理由にだけ付ける (反映後に元へ戻した
+/// `staged_verification_failed`、変換済みのファイルを書いたかもしれない `file_too_large_for_fat32`、
+/// 元へ戻せなかった `recovery_required` には付けない)。
 const UNCHANGED: &str = "（USB は変更されていません）";
 
 /// `conflict` の日本語メッセージ (`details.reason` ごと。似たものはまとめる)。
@@ -185,14 +187,16 @@ fn conflict_message(e: &ErrorLine) -> String {
         "device_changed_during_sync" => format!(
             "書き出し中に別のアプリが USB を変更したため、中止しました{UNCHANGED}。USB を使っている他のアプリを閉じて、もう一度書き出してください。"
         ),
-        "staged_verification_failed" => format!(
-            "書き込んだ内容を反映前に検証したところ一致しなかったため、中止しました{UNCHANGED}。もう一度書き出してください。繰り返す場合は USB の故障の可能性があります。"
-        ),
+        // 反映前の検証で止まった場合と、反映後に失敗して以前のライブラリへ戻した場合がある。
+        "staged_verification_failed" => {
+            "書き込んだ内容の検証に失敗したため、中止しました。USB のライブラリは以前の状態のままです。もう一度書き出してください。繰り返す場合は USB の故障の可能性があります。"
+                .to_string()
+        }
         "text_too_long" => format!(
-            "曲のタグ・プレイリスト名・カラー名・My Tag 名{quoted}のどれかが長すぎて USB のデータベースに書けないため、中止しました{UNCHANGED}。短くしてから書き出してください。"
+            "曲のタグ・プレイリスト名・カラー名・My Tag 名のどれかが長すぎて USB のデータベースに書けないため、中止しました{UNCHANGED}。短くしてから書き出してください。"
         ),
         "file_too_large_for_fat32" => format!(
-            "曲{quoted}のファイル（変換後を含む）が 4 GiB 以上で、FAT32 の USB には書けないため、中止しました{UNCHANGED}。USB を exFAT でフォーマットするか、その曲を外して書き出してください。"
+            "曲{quoted}のファイル（変換後を含む）が 4 GiB 以上で、FAT32 の USB には書けないため、中止しました（USB のライブラリは変更されていません）。USB を exFAT でフォーマットするか、その曲を外して書き出してください。"
         ),
         "device_analysis_unusable" => format!(
             "USB 上の曲{quoted}の解析ファイルが無いか読めないため、中止しました{UNCHANGED}。rekordbox でその曲を解析し直すか、別の（空の）USB に書き出してください。"
@@ -319,8 +323,12 @@ mod tests {
         "recovery_required",
     ];
 
-    /// USB が以前のままとは限らない理由 (「USB は変更されていません」を付けない)。
-    const MAY_CHANGE_DEVICE: &[&str] = &["recovery_required"];
+    /// 「USB は変更されていません」を付けない理由 (USB 上のファイルが以前のままとは限らない)。
+    const MAY_CHANGE_DEVICE: &[&str] = &[
+        "staged_verification_failed",
+        "file_too_large_for_fat32",
+        "recovery_required",
+    ];
 
     #[test]
     fn conflicts_are_classified_by_details_reason_only() {
@@ -390,6 +398,15 @@ mod tests {
         // 1.13.0 で増えた理由。
         let fat = user_message(&with_reason("raw", "file_too_large_for_fat32"));
         assert!(fat.contains("曲「x」") && fat.contains("exFAT"), "{fat}");
+        assert!(
+            fat.contains("USB のライブラリは変更されていません"),
+            "{fat}"
+        );
+        let staged = user_message(&with_reason("raw", "staged_verification_failed"));
+        assert!(staged.contains("以前の状態のまま"), "{staged}");
+        assert!(!staged.contains("反映前"), "{staged}");
+        // text_too_long は name を伴わない (rbx-cli は設定しない)。
+        assert!(!user_message(&with_reason("raw", "text_too_long")).contains("「x」"));
         assert!(user_message(&with_reason("raw", "recovery_required"))
             .contains("もう一度書き出すと復旧"));
         let removed = user_message(&with_reason("raw", "device_cues_on_removed_track"));
