@@ -645,9 +645,25 @@ impl PlaybackCoordinator {
         Ok(())
     }
 
+    /// シーク。Local は rodio の応答待ちを **プレイヤーのロックの外で** 上限付きで行う (#203):
+    /// 出力が死んでいると rodio の `try_seek` は返ってこないため、ロックを持ったまま待つと
+    /// 出力の開き直し (監視ワーカー) も 250ms ごとの状態取得も止まってしまう。
+    /// 出力が失われている間のシークは位置の記録だけになり、開き直したときに反映される。
     pub async fn seek(&self, position_ms: u64) -> Result<(), PlayError> {
         match self.live_session()? {
-            None => self.player().seek(position_ms),
+            None => {
+                // ガードはこの文の終わりで外れる。
+                let ticket = self.player().begin_seek(position_ms);
+                if let Some(ticket) = ticket {
+                    let outcome = tauri::async_runtime::spawn_blocking(move || {
+                        ticket.run(crate::audio::SEEK_TIMEOUT)
+                    })
+                    .await;
+                    if let Ok(outcome) = outcome {
+                        self.player().finish_seek(outcome);
+                    }
+                }
+            }
             Some(s) => s.seek(position_ms).await?,
         }
         Ok(())

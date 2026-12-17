@@ -129,6 +129,9 @@ pub async fn list_output_devices(app: AppHandle) -> Result<OutputDevicesState, S
 /// 指定デバイスが開けなければ Err を返し、現在の出力と保存値は変えない。
 /// 列挙・オープン・`replace_output` は時間がかかるので blocking プールで実行する (#203)。
 /// 戻り値は実際に開いたデバイス名。
+///
+/// 開いている間に監視ワーカーの開き直しや別の選択が走っても、**最後に始まった選択** が勝つ
+/// (選択の世代を最初に進め、反映時に世代が変わっていたら開いた出力を捨てる)。
 #[tauri::command]
 pub async fn set_output_device(
     app: AppHandle,
@@ -136,6 +139,12 @@ pub async fn set_output_device(
 ) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let requested = normalize(device);
+        let player = app.state::<Mutex<AudioPlayer>>();
+        // 監視ワーカーが途中まで進めている開き直しより、この選択を優先させる。
+        let seq = player
+            .lock()
+            .map_err(|e| e.to_string())?
+            .begin_output_request();
         let opened = match requested.as_ref() {
             Some(d) => output::open_selected(d)?,
             None => output::open_default()?,
@@ -143,13 +152,15 @@ pub async fn set_output_device(
         // 実際に開いたデバイスの ID と正式名で保存する (旧い名前だけの選択や
         // 大文字小文字の揺れで一致した場合も、以後は ID で探せるように)。
         let requested = requested.map(|r| opened.key.clone().unwrap_or(r));
-        let active = {
-            let player = app.state::<Mutex<AudioPlayer>>();
+        let (applied, active) = {
             let mut p = player.lock().map_err(|e| e.to_string())?;
-            p.replace_output(opened, requested.clone());
-            p.active_device().map(|d| d.name.clone())
+            let applied = p.replace_output_if_current(opened, requested.clone(), seq);
+            (applied, p.active_device().map(|d| d.name.clone()))
         };
-        persist(&app, requested.as_ref());
+        // 後から別の選択が始まっていたら、そちらが反映・保存する。
+        if applied {
+            persist(&app, requested.as_ref());
+        }
         Ok(active)
     })
     .await
@@ -332,14 +343,19 @@ pub fn watch_worker(app: AppHandle) {
     loop {
         std::thread::sleep(WATCH_TICK);
         let player = app.state::<Mutex<AudioPlayer>>();
-        let (lost, has_output, requested) = match player.lock() {
+        let (lost, has_output, requested, seq) = match player.lock() {
             Ok(mut p) => {
                 let lost = p.take_device_lost();
                 if lost {
-                    // 開き直すまで位置クロックを止める (#203)。
+                    // 開き直すまで位置クロックを止め、rodio のシークも止める (#203)。
                     p.hold_clock();
                 }
-                (lost, p.has_output(), p.output_device().cloned())
+                (
+                    lost,
+                    p.has_output(),
+                    p.output_device().cloned(),
+                    p.output_seq(),
+                )
             }
             Err(_) => continue,
         };
@@ -367,8 +383,24 @@ pub fn watch_worker(app: AppHandle) {
             Ok((opened, got_requested)) => {
                 logged_failure = false;
                 let new_active = opened.key.as_ref().map(|k| k.name.clone());
-                if let Ok(mut p) = player.lock() {
-                    p.replace_output(opened, requested.clone());
+                // 開いている間に Settings で選び直されたら (世代が進んでいたら)、古い選択で
+                // 開いた出力は捨てる。新しい選択はその切り替えが反映する (#203)。
+                let (applied, settled) = match player.lock() {
+                    Ok(mut p) => {
+                        let applied = p.replace_output_if_current(opened, requested.clone(), seq);
+                        (applied, p.has_output() && !p.is_output_held())
+                    }
+                    Err(_) => (false, false),
+                };
+                if !applied {
+                    crate::logging::write_line(
+                        "info",
+                        "audio output reopen superseded by a newer selection",
+                    );
+                    // 新しい選択で出力が開き直されていれば待ちを解く。その切り替えが失敗して
+                    // まだ鳴らせなければ、次の再試行で最新の選択から開き直す。
+                    monitor.reopened(settled, None);
+                    continue;
                 }
                 monitor.reopened(true, requested.is_none().then(default_identity).flatten());
                 crate::logging::write_line(

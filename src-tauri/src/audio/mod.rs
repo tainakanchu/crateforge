@@ -60,7 +60,24 @@ pub struct AudioPlayer {
     active_device: Option<output::DeviceKey>,
     /// 現在のストリームの「デバイス喪失」フラグ (cpal エラーコールバックが立てる)。
     device_lost: Arc<AtomicBool>,
-    sink: Option<Player>,
+    /// 出力が失われていて、開き直す (`replace_output`) まで鳴らせない状態か (#203)。
+    /// この間は rodio の `Player::try_seek` を呼ばない (オーディオスレッドが止まっていて
+    /// 応答を待ち続けるため)。シークは [`Self::pending_seek_ms`] に記録だけする。
+    output_held: bool,
+    /// 出力選択の世代 (#203)。Settings での選択開始 ([`Self::begin_output_request`]) で進み、
+    /// 開き直しは開始時と同じ世代のときだけ反映する (最新の選択が勝つ)。
+    output_seq: u64,
+    /// `Player` はシークをロックの外で行うために `Arc` で持つ ([`SeekTicket`])。
+    sink: Option<Arc<Player>>,
+    /// rodio の `get_pos` に足す位置 (ms)。曲を途中から開いたとき (デコーダを先にシークして
+    /// から `append` したとき) は rodio の位置が 0 から数えられるのでその分を足す。
+    /// `try_seek` が成功すると rodio が絶対位置を持つので 0 に戻す。
+    sink_base_ms: u64,
+    /// 要求されたが、まだ実音に反映されていないシーク位置 (#203)。
+    /// 出力喪失中のシーク・応答待ちのシークがここに残り、`replace_output` はこの位置から再開する。
+    pending_seek_ms: Option<u64>,
+    /// シーク要求の世代。シーク開始・曲 / 出力の差し替えで進み、古いシークの結果を捨てるのに使う。
+    seek_gen: u64,
     current_track_id: Option<i64>,
     /// 読み込み中の曲のファイルパス。出力デバイス切替時に同じ曲を開き直すのに使う。
     current_path: Option<String>,
@@ -110,6 +127,148 @@ pub const NO_AUDIO_OUTPUT: &str = "音声出力が見つかりません（出力
 #[cfg(feature = "desktop")]
 pub const EXTERNAL_OUTPUT_ACTIVE: &str = "EXTERNAL_OUTPUT_ACTIVE: 外部出力 (Cast) で再生中です";
 
+/// シークでオーディオスレッドの応答を待つ上限 (#203)。
+/// rodio は 5ms ごとにシーク要求を拾うので、鳴っている出力ならこれよりずっと早く返る。
+/// これを超えたら出力が死んでいる (喪失が未検知) とみなす。
+#[cfg(feature = "desktop")]
+pub const SEEK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 曲をどこから鳴らし始めるか (`play_inner`)。
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartAt {
+    /// 頭から。
+    Beginning,
+    /// 起動時の復元 (#159)。終端付近 (または超過) なら頭出しに倒す。
+    Restore(u64),
+    /// 出力の開き直しでの再開。指定位置から。
+    Position(u64),
+}
+
+#[cfg(feature = "desktop")]
+impl StartAt {
+    /// 実際に開始する位置 (ms)。`duration_ms` はデコーダが報告した (無ければ DB の) 長さ。
+    fn resolve(self, duration_ms: u64) -> u64 {
+        match self {
+            StartAt::Beginning => 0,
+            StartAt::Position(ms) => ms,
+            // 復元直後に「即終了 → 次曲へ自動送り」にならないようにする。
+            StartAt::Restore(ms) => {
+                let near_end = duration_ms > 0 && ms + 1_000 >= duration_ms;
+                if near_end {
+                    0
+                } else {
+                    ms
+                }
+            }
+        }
+    }
+}
+
+/// シーク要求をどう扱うか ([`AudioPlayer::begin_seek`] の判断)。
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeekRoute {
+    /// 曲を読み込んでいない。何もしない。
+    Ignore,
+    /// 出力が失われている。位置だけ記録し、開き直したときに反映する。
+    Defer,
+    /// 鳴っている出力へ rodio でシークする (ロックの外で上限付きで待つ)。
+    Live,
+}
+
+/// シーク要求の振り分け (純粋関数)。出力が失われている間はオーディオスレッドが動いて
+/// いないので、応答を待つ `Player::try_seek` を呼ばずに記録だけにする (#203)。
+#[cfg(feature = "desktop")]
+pub(crate) fn seek_route(has_sink: bool, output_lost: bool) -> SeekRoute {
+    match (has_sink, output_lost) {
+        (false, _) => SeekRoute::Ignore,
+        (true, true) => SeekRoute::Defer,
+        (true, false) => SeekRoute::Live,
+    }
+}
+
+/// 出力の開き直しを反映してよいか (純粋関数)。開始時の世代が最新のときだけ。
+/// 監視ワーカーの開き直しの途中で Settings から選び直されたら、古い開き直しは捨てる (#203)。
+#[cfg(feature = "desktop")]
+pub(crate) fn output_request_is_current(expected: u64, current: u64) -> bool {
+    expected == current
+}
+
+/// `f` を別スレッドで実行し、`timeout` まで結果を待つ。間に合わなければ None
+/// (スレッドは `f` が返るまで残る)。スレッドを作れなければ `Err`。
+#[cfg(feature = "desktop")]
+pub(crate) fn run_bounded<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+    timeout: Duration,
+) -> Result<Option<T>, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("audio-seek".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rx.recv_timeout(timeout).ok())
+}
+
+/// ロックの外で行うシーク 1 回分 ([`AudioPlayer::begin_seek`] が返す)。
+#[cfg(feature = "desktop")]
+pub struct SeekTicket {
+    player: Arc<Player>,
+    position_ms: u64,
+    gen: u64,
+}
+
+/// シークの結果。
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeekResult {
+    /// 反映された。
+    Done,
+    /// 非対応 / 失敗 (実音はそのまま)。
+    Failed,
+    /// オーディオスレッドが上限内に応答しなかった (出力が死んでいる)。
+    TimedOut,
+}
+
+/// [`SeekTicket::run`] の結果。[`AudioPlayer::finish_seek`] に渡す。
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeekOutcome {
+    gen: u64,
+    position_ms: u64,
+    pub result: SeekResult,
+}
+
+#[cfg(feature = "desktop")]
+impl SeekTicket {
+    /// rodio の `try_seek` を上限付きで待つ。**プレイヤーのロックを持たずに** 呼ぶこと。
+    ///
+    /// `try_seek` はオーディオスレッドが要求を拾うまで戻らずタイムアウトも無いので、
+    /// 別スレッドで呼んで `timeout` だけ待つ。間に合わなかったスレッドは、同じ `Player` への
+    /// 次のシーク要求で古い要求が破棄されるまで待ち続ける (喪失扱いになった後は
+    /// `begin_seek` が rodio を呼ばないので、死んだ出力 1 つにつき高々 1 本)。
+    pub fn run(self, timeout: Duration) -> SeekOutcome {
+        let player = self.player;
+        let pos = Duration::from_millis(self.position_ms);
+        let result = match run_bounded(move || player.try_seek(pos).is_ok(), timeout) {
+            Ok(Some(true)) => SeekResult::Done,
+            Ok(Some(false)) => SeekResult::Failed,
+            Ok(None) => SeekResult::TimedOut,
+            Err(e) => {
+                crate::logging::write_line("warn", &format!("seek thread: {}", e));
+                SeekResult::Failed
+            }
+        };
+        SeekOutcome {
+            gen: self.gen,
+            position_ms: self.position_ms,
+            result,
+        }
+    }
+}
+
 // MixerDeviceSink internally holds a cpal Stream which is !Send on some platforms
 // but we guarantee single-threaded access via Mutex
 #[cfg(feature = "desktop")]
@@ -130,7 +289,12 @@ impl AudioPlayer {
             output_device: None,
             active_device,
             device_lost,
+            output_held: false,
+            output_seq: 0,
             sink: None,
+            sink_base_ms: 0,
+            pending_seek_ms: None,
+            seek_gen: 0,
             current_track_id: None,
             current_path: None,
             duration_ms: 0,
@@ -165,7 +329,15 @@ impl AudioPlayer {
         gain_db: Option<f64>,
         preview: bool,
     ) -> Result<Option<PlayReport>, String> {
-        self.play_inner(file_path, track_id, duration_ms, gain_db, preview, false)
+        self.play_inner(
+            file_path,
+            track_id,
+            duration_ms,
+            gain_db,
+            preview,
+            false,
+            StartAt::Beginning,
+        )
     }
 
     /// 起動時の復元用 (#159): 曲を **一時停止状態で** 読み込み、`position_ms` へシークする。
@@ -180,13 +352,15 @@ impl AudioPlayer {
         gain_db: Option<f64>,
         position_ms: u64,
     ) -> Result<(), String> {
-        self.play_inner(file_path, track_id, duration_ms, gain_db, false, true)?;
-        // 終端付近 (または超過) の位置は頭出しに倒す: 復元直後に「即終了 → 次曲へ自動送り」
-        // にならないようにする。
-        let near_end = self.duration_ms > 0 && position_ms + 1_000 >= self.duration_ms;
-        if position_ms > 0 && !near_end {
-            self.seek(position_ms);
-        }
+        self.play_inner(
+            file_path,
+            track_id,
+            duration_ms,
+            gain_db,
+            false,
+            true,
+            StartAt::Restore(position_ms),
+        )?;
         Ok(())
     }
 
@@ -198,6 +372,7 @@ impl AudioPlayer {
         gain_db: Option<f64>,
         preview: bool,
         start_paused: bool,
+        start_at: StartAt,
     ) -> Result<Option<PlayReport>, String> {
         if self.external {
             return Err(EXTERNAL_OUTPUT_ACTIVE.to_string());
@@ -244,11 +419,32 @@ impl AudioPlayer {
             if let Some(len) = byte_len {
                 builder = builder.with_byte_len(len);
             }
-            let source = builder
+            let mut source = builder
                 .build()
                 .map_err(|e| format!("音声をデコードできませんでした: {}", e))?;
             // Prefer the decoded source's reported duration when available.
             let actual_duration = source.total_duration().map(|d| d.as_millis() as u64);
+            // 途中から開く (復元 / 出力の開き直し) ときは `append` する前にデコーダ自体を
+            // シークする。`Player::try_seek` はオーディオスレッドの応答を待つので、出力が
+            // 死んでいると返ってこない (#203)。ここならオーディオスレッドを介さない。
+            let start_ms = start_at.resolve(actual_duration.unwrap_or(duration_ms));
+            let base_ms = if start_ms > 0 {
+                match source.try_seek(Duration::from_millis(start_ms)) {
+                    Ok(()) => start_ms,
+                    Err(e) => {
+                        crate::logging::write_line(
+                            "warn",
+                            &format!(
+                                "playback: seek to {}ms failed: {} ({})",
+                                start_ms, e, file_path
+                            ),
+                        );
+                        0
+                    }
+                }
+            } else {
+                0
+            };
             let sink = Player::connect_new(device.mixer());
             sink.set_volume(volume);
             // 復元時は append 前に止めておき、一瞬でも音が出ないようにする。
@@ -256,9 +452,9 @@ impl AudioPlayer {
                 sink.pause();
             }
             sink.append(source);
-            Ok::<(Player, Option<u64>), String>((sink, actual_duration))
+            Ok::<(Player, Option<u64>, u64), String>((sink, actual_duration, base_ms))
         }));
-        let (sink, actual_duration) = match built {
+        let (sink, actual_duration, base_ms) = match built {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 // デコード/ファイルオープン失敗。どの曲が何で失敗したかを残す (#67)。
@@ -282,16 +478,19 @@ impl AudioPlayer {
             }
         };
 
-        self.sink = Some(sink);
+        self.sink = Some(Arc::new(sink));
+        self.sink_base_ms = base_ms;
         self.current_track_id = Some(track_id);
         self.current_path = Some(file_path.to_string());
         self.duration_ms = actual_duration.unwrap_or(duration_ms);
-        self.play_started_at = if start_paused {
+        // 出力が失われている間は鳴らせないので位置クロックを進めない
+        // (開き直したら `replace_output` が続きから鳴らす)。
+        self.play_started_at = if start_paused || self.output_held {
             None
         } else {
             Some(Instant::now())
         };
-        self.accumulated_position_ms = 0;
+        self.accumulated_position_ms = base_ms;
         self.finished_for_advance = false;
         self.current_preview = preview;
 
@@ -310,7 +509,10 @@ impl AudioPlayer {
     pub fn resume(&mut self) {
         if let Some(ref sink) = self.sink {
             sink.play();
-            self.play_started_at = Some(Instant::now());
+            // 出力喪失中は位置を止めたまま (再生状態だけ記録し、開き直したら鳴る)。
+            if !self.output_held && self.play_started_at.is_none() {
+                self.play_started_at = Some(Instant::now());
+            }
         }
     }
 
@@ -344,6 +546,9 @@ impl AudioPlayer {
         if let Some(sink) = self.sink.take() {
             sink.stop();
         }
+        self.sink_base_ms = 0;
+        self.pending_seek_ms = None;
+        self.seek_gen += 1;
         self.current_track_id = None;
         self.current_path = None;
         self.duration_ms = 0;
@@ -415,6 +620,24 @@ impl AudioPlayer {
         self.accumulated_position_ms = position_ms;
     }
 
+    /// テスト用: 出力の代わりに rodio の `Player` を直に差し込む (再生中として)。
+    /// `Player::new()` の出力側を読み進めなければ「死んだ出力」、読み進めれば「鳴っている出力」。
+    #[cfg(test)]
+    pub(crate) fn fake_sink(&mut self, player: Player, track_id: i64, duration_ms: u64) {
+        self.stop_internal();
+        self.sink = Some(Arc::new(player));
+        self.current_track_id = Some(track_id);
+        self.current_path = Some("/fake.flac".to_string());
+        self.duration_ms = duration_ms;
+        self.play_started_at = Some(Instant::now());
+    }
+
+    /// テスト用: 現在のストリームの喪失フラグ (読んでもクリアしない)。
+    #[cfg(test)]
+    pub(crate) fn device_lost_flag(&self) -> bool {
+        self.device_lost.load(Ordering::Relaxed)
+    }
+
     /// テスト用: 現在曲が preview で再生開始されたことにする。
     #[cfg(test)]
     pub(crate) fn fake_preview(&mut self) {
@@ -427,18 +650,82 @@ impl AudioPlayer {
         self.current_path.as_deref()
     }
 
-    pub fn seek(&mut self, position_ms: u64) {
-        if let Some(ref sink) = self.sink {
-            // try_seek が成功したときだけ表示位置を更新する。
-            // (一部フォーマットは seek 非対応で、実音はそのままなのに
-            //  表示位置だけズレてしまうのを防ぐ)
-            if sink.try_seek(Duration::from_millis(position_ms)).is_ok() {
+    /// シークを始める (#203)。
+    ///
+    /// rodio の `Player::try_seek` はオーディオスレッドが応答するまで戻らない (タイムアウト無し)。
+    /// そのためこのメソッド自体は rodio を待たない:
+    /// - 出力が失われている (開き直し待ち) ときは位置を記録して表示に反映するだけで None を返す。
+    ///   開き直したとき `replace_output` がこの位置から鳴らす。
+    /// - 鳴っている出力なら [`SeekTicket`] を返す。呼び出し側はプレイヤーのロックを **外してから**
+    ///   [`SeekTicket::run`] で上限付きで待ち、結果を [`Self::finish_seek`] に渡す。
+    pub fn begin_seek(&mut self, position_ms: u64) -> Option<SeekTicket> {
+        let lost_now = self.device_lost.load(Ordering::Relaxed);
+        let route = seek_route(self.sink.is_some(), self.output_held || lost_now);
+        match route {
+            SeekRoute::Ignore => None,
+            SeekRoute::Defer => {
+                // 喪失が検知済みで監視ワーカーがまだ拾っていない場合もここで時計を止める
+                // (フラグは監視ワーカーが読むので消さない)。
+                self.hold_clock();
+                self.seek_gen += 1;
+                self.pending_seek_ms = Some(position_ms);
                 self.accumulated_position_ms = position_ms;
+                None
+            }
+            SeekRoute::Live => {
+                self.seek_gen += 1;
+                self.pending_seek_ms = Some(position_ms);
+                self.sink.as_ref().map(|player| SeekTicket {
+                    player: player.clone(),
+                    position_ms,
+                    gen: self.seek_gen,
+                })
+            }
+        }
+    }
+
+    /// [`SeekTicket::run`] の結果を反映する。後から別のシーク・曲の差し替え・出力の開き直しが
+    /// あった (世代が違う) 結果は捨てる。
+    ///
+    /// 応答が上限内に返らなかったら出力が死んでいるとみなし、位置を要求どおりに止めて
+    /// デバイス喪失のフラグを立てる (監視ワーカーが開き直し、その位置から再開する)。
+    pub fn finish_seek(&mut self, outcome: SeekOutcome) {
+        if outcome.gen != self.seek_gen {
+            return;
+        }
+        match outcome.result {
+            SeekResult::Done => {
+                self.pending_seek_ms = None;
+                // rodio が絶対位置を持つようになったので補正は要らない。
+                self.sink_base_ms = 0;
+                self.accumulated_position_ms = outcome.position_ms;
                 if self.play_started_at.is_some() {
                     self.play_started_at = Some(Instant::now());
                 }
             }
+            // 一部フォーマットは seek 非対応。実音はそのままなので表示位置も変えない。
+            SeekResult::Failed => {
+                self.pending_seek_ms = None;
+            }
+            SeekResult::TimedOut => {
+                crate::logging::write_line(
+                    "warn",
+                    "audio output did not answer a seek; treating it as lost",
+                );
+                self.output_held = true;
+                self.play_started_at = None;
+                self.pending_seek_ms = Some(outcome.position_ms);
+                self.accumulated_position_ms = outcome.position_ms;
+                self.device_lost.store(true, Ordering::Relaxed);
+            }
         }
+    }
+
+    /// 旧ストリームで実際に鳴らせた位置 (ms)。sink が無ければ None。
+    fn rendered_position_ms(&self) -> Option<u64> {
+        self.sink
+            .as_ref()
+            .map(|s| self.sink_base_ms + s.get_pos().as_millis() as u64)
     }
 
     pub fn set_volume(&mut self, v: f32) {
@@ -526,17 +813,58 @@ impl AudioPlayer {
     /// 既定で開いたまま、希望は保持しておく場合)。
     pub fn set_output_preference(&mut self, requested: Option<output::DeviceKey>) {
         self.output_device = requested;
+        self.output_seq += 1;
+    }
+
+    /// 出力選択の現在の世代。監視ワーカーは開き直しの前にこれを読み、
+    /// [`Self::replace_output_if_current`] に渡す。
+    pub fn output_seq(&self) -> u64 {
+        self.output_seq
+    }
+
+    /// Settings で出力デバイスの切り替えを始める (#203)。世代を進めて返す。
+    /// これより前に始まった開き直し (監視ワーカー / 先に始まった切り替え) は反映されなくなる。
+    pub fn begin_output_request(&mut self) -> u64 {
+        self.output_seq += 1;
+        self.output_seq
+    }
+
+    /// `expected` が出力選択の最新の世代のときだけ `replace_output` する。
+    /// 反映したら true (反映しなかった `opened` はここで閉じる)。
+    pub fn replace_output_if_current(
+        &mut self,
+        opened: output::OpenedSink,
+        requested: Option<output::DeviceKey>,
+        expected: u64,
+    ) -> bool {
+        if !output_request_is_current(expected, self.output_seq) {
+            return false;
+        }
+        self.replace_output(opened, requested);
+        true
     }
 
     /// 出力が死んだ (デバイス喪失) ときに位置クロックを止める (#203)。
     /// 実際に鳴らせた位置 (rodio の `get_pos`) に合わせ、開き直すまで進めない。
+    /// 喪失中に要求されたシークがあればその位置を優先する。
     /// 再生/一時停止の状態はそのまま (開き直したら `replace_output` が続きから鳴らす)。
+    /// 以後 `replace_output` まで rodio のシーク (オーディオスレッドを待つ呼び出し) はしない。
     pub fn hold_clock(&mut self) {
-        if let Some(ref sink) = self.sink {
-            if self.play_started_at.take().is_some() {
-                self.accumulated_position_ms = sink.get_pos().as_millis() as u64;
+        self.output_held = true;
+        let rendered = self.rendered_position_ms();
+        if self.play_started_at.take().is_some() {
+            if let Some(pos) = rendered {
+                self.accumulated_position_ms = pos;
             }
         }
+        if let Some(pos) = self.pending_seek_ms {
+            self.accumulated_position_ms = pos;
+        }
+    }
+
+    /// 出力喪失で開き直し待ちか。
+    pub fn is_output_held(&self) -> bool {
+        self.output_held
     }
 
     /// 現在のストリームでデバイス喪失が起きたか (読むとクリアされる)。
@@ -555,6 +883,9 @@ impl AudioPlayer {
     /// 位置は壁時計ではなく旧ストリームで **実際に鳴らせた位置** (rodio の `get_pos`) から
     /// 再開する。死んだストリームはデコーダを読み進めないので、差し替えを待つ間に
     /// 壁時計だけ進んで先から再開してしまうことがない (#203)。
+    /// まだ実音に反映されていないシーク (喪失中のシーク・応答待ちのシーク) があれば
+    /// その位置を優先する。新しい曲はデコーダを先にシークしてから鳴らすので、ここでも
+    /// オーディオスレッドの応答は待たない。
     pub fn replace_output(
         &mut self,
         opened: output::OpenedSink,
@@ -562,6 +893,7 @@ impl AudioPlayer {
     ) {
         // 再生中 / 一時停止中で、まだ鳴り終わっていない曲だけを引き継ぐ。
         // 鳴り終わった (empty) 曲は advance_worker の自動送りに任せる。
+        let resume_at = self.pending_seek_ms.or(self.rendered_position_ms());
         let carry = match (&self.sink, self.current_track_id, self.current_path.clone()) {
             (Some(sink), Some(tid), Some(path)) if !sink.empty() => Some((
                 path,
@@ -569,7 +901,7 @@ impl AudioPlayer {
                 self.duration_ms,
                 self.current_gain_db,
                 self.current_preview,
-                sink.get_pos().as_millis() as u64,
+                resume_at.unwrap_or(0),
                 !sink.is_paused(),
             )),
             _ => None,
@@ -584,17 +916,25 @@ impl AudioPlayer {
         self.active_device = opened.key;
         self.device_lost = opened.lost;
         self.output_device = requested;
+        self.output_held = false;
+        // 旧ストリームへのシークの結果は捨てる (位置は resume_at で引き継いだ)。
+        self.seek_gen += 1;
 
         let Some((path, tid, duration, gain_db, preview, position_ms, playing)) = carry else {
             return;
         };
         // 同じ曲なので差し替えの PlayReport は捨てる (統計を二重計上しない)。
-        if let Err(e) = self.play_inner(&path, tid, duration, gain_db, preview, true) {
+        if let Err(e) = self.play_inner(
+            &path,
+            tid,
+            duration,
+            gain_db,
+            preview,
+            true,
+            StartAt::Position(position_ms),
+        ) {
             crate::logging::write_line("warn", &format!("output switch: reload failed: {}", e));
             return;
-        }
-        if position_ms > 0 {
-            self.seek(position_ms);
         }
         if playing {
             self.resume();
@@ -1547,5 +1887,184 @@ mod external_tests {
         // 次の曲からは通常どおり返す。
         p.fake_loaded(2, "/b.mp3", 200_000, 150_000);
         assert_eq!(p.stop().map(|r| r.played_ms), Some(150_000));
+    }
+}
+
+/// #203: 出力が死んでいる間のシークで固まらないこと。オーディオ機器が無くても
+/// rodio の `Player::new()` (出力側を自分で読む) で「鳴っている / 死んだ」出力を再現する。
+#[cfg(all(test, feature = "desktop"))]
+mod seek_tests {
+    use super::*;
+    use rodio::source::SineWave;
+    use std::sync::atomic::AtomicBool;
+
+    /// 再生中の曲を持つプレイヤー。戻り値の `SourcesQueueOutput` を読まなければ死んだ出力。
+    fn loaded(p: &mut AudioPlayer) -> rodio::queue::SourcesQueueOutput {
+        let (player, out) = Player::new();
+        player.append(SineWave::new(440.0));
+        p.fake_sink(player, 1, 600_000);
+        out
+    }
+
+    /// 出力側を別スレッドで読み進める (= オーディオスレッドが動いている)。
+    fn pump(out: rodio::queue::SourcesQueueOutput) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            for _ in out {
+                if flag.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+        });
+        stop
+    }
+
+    #[test]
+    fn route_defers_while_output_is_lost() {
+        assert_eq!(seek_route(false, false), SeekRoute::Ignore);
+        assert_eq!(seek_route(false, true), SeekRoute::Ignore);
+        assert_eq!(seek_route(true, true), SeekRoute::Defer);
+        assert_eq!(seek_route(true, false), SeekRoute::Live);
+    }
+
+    #[test]
+    fn restore_start_falls_back_to_beginning_near_end() {
+        assert_eq!(StartAt::Beginning.resolve(10_000), 0);
+        assert_eq!(StartAt::Restore(5_000).resolve(10_000), 5_000);
+        assert_eq!(StartAt::Restore(9_500).resolve(10_000), 0);
+        assert_eq!(StartAt::Restore(20_000).resolve(10_000), 0);
+        // 長さ不明なら位置どおり。
+        assert_eq!(StartAt::Restore(5_000).resolve(0), 5_000);
+        // 開き直しは終端付近でもその位置から。
+        assert_eq!(StartAt::Position(9_500).resolve(10_000), 9_500);
+    }
+
+    #[test]
+    fn run_bounded_gives_up_on_a_stuck_call() {
+        assert_eq!(run_bounded(|| 7, Duration::from_secs(5)).unwrap(), Some(7));
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        let r = run_bounded(move || rx.recv().is_ok(), Duration::from_millis(50)).unwrap();
+        assert_eq!(r, None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// rodio 0.22 の `try_seek` は出力を読み進めないと返らない (この修正の前提)。
+    #[test]
+    fn rodio_try_seek_waits_for_audio_thread() {
+        let (player, _out) = Player::new();
+        player.append(SineWave::new(440.0));
+        let player = Arc::new(player);
+        let p2 = player.clone();
+        let r = run_bounded(
+            move || p2.try_seek(Duration::from_secs(1)).is_ok(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert_eq!(r, None, "dead output: try_seek must not have returned");
+    }
+
+    #[test]
+    fn live_seek_applies_off_lock() {
+        let mut p = AudioPlayer::new();
+        let stop = pump(loaded(&mut p));
+        let ticket = p.begin_seek(42_000).expect("live output seeks via rodio");
+        let outcome = ticket.run(SEEK_TIMEOUT);
+        assert_eq!(outcome.result, SeekResult::Done);
+        p.finish_seek(outcome);
+        let pos = p.get_state().position_ms;
+        assert!((42_000..43_000).contains(&pos), "{pos}");
+        assert!(!p.is_output_held());
+        assert!(!p.device_lost_flag());
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    /// 喪失が未検知の死んだ出力へのシーク: 上限で諦め、喪失扱いにして要求位置を保つ。
+    #[test]
+    fn seek_on_dead_output_times_out_and_marks_lost() {
+        let mut p = AudioPlayer::new();
+        let _out = loaded(&mut p);
+        let ticket = p.begin_seek(90_000).unwrap();
+        let started = Instant::now();
+        let outcome = ticket.run(Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(outcome.result, SeekResult::TimedOut);
+        p.finish_seek(outcome);
+        assert!(p.is_output_held());
+        assert!(p.device_lost_flag(), "monitor must reopen the output");
+        assert_eq!(p.get_state().position_ms, 90_000);
+        // 以後のシークは rodio を呼ばずに記録だけ (固まらない)。
+        assert!(p.begin_seek(120_000).is_none());
+        std::thread::sleep(Duration::from_millis(20));
+        // 開き直すまで位置は止まり、表示は要求した位置。
+        assert_eq!(p.get_state().position_ms, 120_000);
+        assert_eq!(p.pending_seek_ms, Some(120_000));
+        // 監視ワーカーが喪失を拾って時計を止めても、要求した位置が優先される。
+        assert!(p.take_device_lost());
+        p.hold_clock();
+        assert_eq!(p.get_state().position_ms, 120_000);
+    }
+
+    /// 喪失フラグが立った後 (監視ワーカーが拾う前を含む) のシークは rodio を呼ばない。
+    #[test]
+    fn seek_while_lost_is_recorded_without_rodio() {
+        let mut p = AudioPlayer::new();
+        let _out = loaded(&mut p); // 読まない = 死んだ出力
+        p.device_lost.store(true, Ordering::Relaxed);
+        assert!(p.begin_seek(30_000).is_none());
+        // フラグは監視ワーカーのために残す。
+        assert!(p.device_lost_flag());
+        assert!(p.is_output_held());
+        assert_eq!(p.get_state().position_ms, 30_000);
+        assert!(p.get_state().is_playing, "play/pause state is kept");
+        // 再生ボタンでも位置クロックは動かさない。
+        p.pause();
+        p.resume();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(p.get_state().position_ms, 30_000);
+    }
+
+    #[test]
+    fn stale_seek_result_is_ignored() {
+        let mut p = AudioPlayer::new();
+        let stop = pump(loaded(&mut p));
+        let first = p.begin_seek(10_000).unwrap();
+        let second = p.begin_seek(20_000).unwrap();
+        // 古い要求が後から返っても (時間切れでも) 新しい要求を上書きしない。
+        p.finish_seek(SeekOutcome {
+            result: SeekResult::TimedOut,
+            ..first.run(Duration::from_millis(1))
+        });
+        assert!(!p.is_output_held());
+        assert!(!p.device_lost_flag());
+        let outcome = second.run(SEEK_TIMEOUT);
+        p.finish_seek(outcome);
+        assert!((20_000..21_000).contains(&p.get_state().position_ms));
+        // 曲が替わった後の結果も捨てる。
+        let late = p.begin_seek(50_000).unwrap();
+        p.stop();
+        p.finish_seek(late.run(SEEK_TIMEOUT));
+        assert_eq!(p.get_state().current_track_id, None);
+        assert_eq!(p.pending_seek_ms, None);
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    /// #203: 監視ワーカーの開き直し中に Settings で選び直したら、新しい選択が勝つ。
+    #[test]
+    fn newer_output_selection_supersedes_monitor_reopen() {
+        let mut p = AudioPlayer::new();
+        let observed = p.output_seq();
+        assert!(output_request_is_current(observed, p.output_seq()));
+        let settings = p.begin_output_request();
+        assert!(!output_request_is_current(observed, p.output_seq()));
+        assert!(output_request_is_current(settings, p.output_seq()));
+        // 後から始まった選択があれば、先に始まった選択も反映しない。
+        let newer = p.begin_output_request();
+        assert!(!output_request_is_current(settings, p.output_seq()));
+        assert!(output_request_is_current(newer, p.output_seq()));
+        // 起動時の希望の記録も世代を進める。
+        p.set_output_preference(None);
+        assert!(!output_request_is_current(newer, p.output_seq()));
     }
 }
