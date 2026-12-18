@@ -303,6 +303,104 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # macOS 15 の上の Xcode 26 では、actool (AssetCatalogAgent) が落ちる (IBPlatformToolFailureException:
+  # The tool closed the connection)。そのため Liquid Glass アイコンの変換だけ macos-26 で行い、
+  # 本体のビルド (build-macos) は macos-15 のままにする。失敗しても build-macos は icns だけで続き、
+  # release の needs にも入れない。
+  # src-tauri/icons/Crateforge.icon (Icon Composer 形式、scripts/gen-icon-svg.mjs が生成) を actool で
+  # Assets.car にする。ここはどこで失敗しても ::warning:: を出して続ける。
+  # actool は Xcode 26 以上が要る。sudo xcode-select は使わない (過去に CI の sudo でハングした)。
+  # CFBundleIconName は bundler も assetutil で Assets.car から読むが、ランナーの assetutil が新しい
+  # 形式を読めないと入らないので、actool の partial plist から取ったものを icon-name.plist でも渡す
+  # (partial plist をそのまま渡さないのは、CFBundleIconFile を同梱しない icns の名前で上書きし得るため)。
+  liquid-glass-icon:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 15
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compile Liquid Glass icon (Assets.car)
+        timeout-minutes: 10
+        run: |
+          set -uo pipefail
+          wd() {
+            local secs="$1" rc=0; shift
+            echo "[$(date -u +%H:%M:%S)] $1 ${2:-} (limit ${secs}s)" >&2
+            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" || rc=$?
+            if [ "$rc" -eq 142 ]; then echo "::warning::$1 ${2:-} timed out after ${secs}s" >&2; fi
+            return "$rc"
+          }
+          skip() { echo "::warning::Liquid Glass icon skipped ($1); building with the icns only"; exit 0; }
+          echo "=== Xcode installs ==="; ls -d /Applications/Xcode*.app || true
+          # まずランナー既定の Xcode (xcrun のまま) の actool を使う。27 系は Tauri の既知のバグを踏むので、
+          # その場合だけ /Applications/Xcode_26*.app の最新を DEVELOPER_DIR で選ぶ。
+          actool_major() {
+            local out
+            out="$(wd 60 xcrun actool --version --output-format human-readable-text 2>&1)" || { echo "actool --version failed: $out" >&2; return 1; }
+            printf '%s\n' "$out" >&2
+            # 出力例: /* com.apple.actool.version */ ... short-bundle-version: 26.0
+            printf '%s\n' "$out" | awk -F': *' '/short-bundle-version/ { split($2, v, "."); print v[1]; exit }'
+          }
+          major="$(actool_major)" || major=""
+          if [ "$major" = 27 ] || [ "${major:-0}" -gt 27 ] 2>/dev/null; then
+            xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+            [ -n "$xcode" ] || skip "default actool is $major and no /Applications/Xcode_26*.app on this runner"
+            export DEVELOPER_DIR="$xcode/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+            major="$(actool_major)" || major=""
+          fi
+          case "$major" in ''|*[!0-9]*) skip "could not read the actool version" ;; esac
+          [ "$major" -ge 26 ] || skip "actool $major is older than 26"
+          # 古い macOS 向けの画像も入るよう、配布の最小バージョン (未指定なら Tauri の既定 10.13) で作る。
+          # その値で actool が失敗したら、Tauri の bundler と同じ 26.0 で作り直す。
+          min="$(jq -r '.bundle.macOS.minimumSystemVersion // "10.13"' src-tauri/tauri.conf.json)"
+          out="$RUNNER_TEMP/liquid-glass-icon"
+          ok=""
+          for target in "$min" 26.0; do
+            rm -rf "$out"; mkdir -p "$out"
+            echo "=== actool (minimum deployment target $target) ==="
+            if wd 300 xcrun actool src-tauri/icons/Crateforge.icon --compile "$out" \
+                --app-icon Crateforge --include-all-app-icons \
+                --platform macosx --target-device mac --minimum-deployment-target "$target" \
+                --enable-on-demand-resources NO --development-region en \
+                --output-partial-info-plist "$out/partial.plist" \
+                --output-format human-readable-text --notices --warnings --errors \
+              && [ -f "$out/Assets.car" ]; then
+              ok="$target"; break
+            fi
+            echo "::warning::actool failed with minimum deployment target $target"
+          done
+          [ -n "$ok" ] || skip "actool did not produce Assets.car"
+          echo "=== actool output ($ok) ==="; ls -la "$out"
+          echo "=== partial.plist ==="; plutil -p "$out/partial.plist" || true
+          echo "=== assetutil --info ==="; wd 60 xcrun assetutil --info "$out/Assets.car" || true
+          name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$out/partial.plist" 2>/dev/null || true)"
+          [ -n "$name" ] || name=Crateforge
+          plist="$out/icon-name.plist"
+          cat > "$plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>CFBundleIconName</key><string>${name}</string></dict></plist>
+          PLIST
+          plutil -lint "$plist" || skip "could not write the Info.plist fragment"
+          echo "Liquid Glass icon: $out/Assets.car (CFBundleIconName=$name, minimum deployment target $ok)"
+
+      # skip したときは Assets.car / icon-name.plist が無いので何もアップロードされない。
+      - name: Upload Liquid Glass icon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: liquid-glass-icon
+          path: |
+            ${{ runner.temp }}/liquid-glass-icon/Assets.car
+            ${{ runner.temp }}/liquid-glass-icon/icon-name.plist
+          retention-days: 1
+          if-no-files-found: ignore
+
+
   # === macOS: Apple Silicon (arm64) をネイティブビルド ===
   # 署名: Secret `APPLE_CERTIFICATE` があれば自己署名証明書、無ければ ad-hoc (`-`) で署名する。
   # 公証 (notarization) はしない (Apple Developer Program に入っていないため)。初回起動は
@@ -318,7 +416,8 @@ jobs:
   # ビルド) が片アーキのみのため。ネイティブビルドなら一致する libdiscid をリンクできる。
   # macos-14 ランナーは 2026-11-02 に廃止されたため、このジョブは macos-15 (arm64) を使う。
   build-macos:
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [liquid-glass-icon]
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -464,77 +563,28 @@ jobs:
           echo "CF_SIGN_IDENTITY=$sha1" >> "$GITHUB_ENV"
           echo "CF_SIGN_MODE=self-signed" >> "$GITHUB_ENV"
           echo "Signing with self-signed certificate \"$CERT_NAME\" ($sha1)"
-      # macOS 26 以降の Liquid Glass アイコン: src-tauri/icons/Crateforge.icon (Icon Composer 形式、
-      # scripts/gen-icon-svg.mjs が生成) を actool で Assets.car にする。成功したときだけ次の Tauri build が
-      # bundle.icon に Assets.car を足す (bundler は .car をそのまま Contents/Resources/Assets.car に
-      # コピーし、CFBundleIconFile の icns も残す)。.icon を bundle.icon に直接書かないのは、bundler の
-      # actool が失敗するとビルドごと落ちるため。ここはどこで失敗しても ::warning:: を出して続け、
-      # 従来の icns だけでビルドする。
-      # actool は Xcode 26 以上が要る。ランナーの既定の Xcode は変えず (sudo xcode-select は使わない。
-      # 過去に CI の sudo でハングした)、このステップだけ DEVELOPER_DIR で 26 系を選ぶ。27 系は
-      # Tauri の既知のバグを踏むので選ばない。
-      # CFBundleIconName は bundler も assetutil で Assets.car から読むが、ランナーの assetutil が新しい
-      # 形式を読めないと入らないので、actool の partial plist から取ったものを infoPlist でも渡す
-      # (partial plist をそのまま渡さないのは、CFBundleIconFile を同梱しない icns の名前で上書きし得るため)。
-      - name: Compile Liquid Glass icon (Assets.car)
-        timeout-minutes: 10
+      # macOS 26 以降の Liquid Glass アイコン: liquid-glass-icon ジョブ (macos-26) が actool で作った
+      # Assets.car を受け取る。成功したときだけ次の Tauri build が bundle.icon に Assets.car を足す
+      # (bundler は .car をそのまま Contents/Resources/Assets.car にコピーし、CFBundleIconFile の icns も
+      # 残す)。.icon を bundle.icon に直接書かないのは、bundler の actool が失敗するとビルドごと落ちるため。
+      # ジョブが失敗・skip・artifact 無しでも、警告を出して従来の icns だけでビルドする。
+      - name: Download Liquid Glass icon
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: liquid-glass-icon
+          path: ${{ runner.temp }}/liquid-glass-icon
+
+      - name: Use Liquid Glass icon if available
         run: |
-          set -uo pipefail
-          wd() {
-            local secs="$1" rc=0; shift
-            echo "[$(date -u +%H:%M:%S)] $1 ${2:-} (limit ${secs}s)" >&2
-            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" || rc=$?
-            if [ "$rc" -eq 142 ]; then echo "::warning::$1 ${2:-} timed out after ${secs}s" >&2; fi
-            return "$rc"
-          }
-          skip() { echo "::warning::Liquid Glass icon skipped ($1); building with the icns only"; exit 0; }
-          echo "=== Xcode installs ==="; ls -d /Applications/Xcode*.app || true
-          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
-          [ -n "$xcode" ] || skip "no /Applications/Xcode_26*.app on this runner"
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR"
-          ver_out="$(wd 60 xcrun actool --version --output-format human-readable-text 2>&1)" \
-            || skip "actool --version failed: $ver_out"
-          printf '%s\n' "$ver_out"
-          # 出力例: /* com.apple.actool.version */ ... short-bundle-version: 26.0
-          major="$(printf '%s\n' "$ver_out" | awk -F': *' '/short-bundle-version/ { split($2, v, "."); print v[1]; exit }')"
-          case "$major" in ''|*[!0-9]*) skip "could not read the actool version" ;; esac
-          [ "$major" -ge 26 ] || skip "actool $major is older than 26"
-          # 古い macOS 向けの画像も入るよう、配布の最小バージョン (未指定なら Tauri の既定 10.13) で作る。
-          # その値で actool が失敗したら、Tauri の bundler と同じ 26.0 で作り直す。
-          min="$(jq -r '.bundle.macOS.minimumSystemVersion // "10.13"' src-tauri/tauri.conf.json)"
-          out="$RUNNER_TEMP/liquid-glass-icon"
-          ok=""
-          for target in "$min" 26.0; do
-            rm -rf "$out"; mkdir -p "$out"
-            echo "=== actool (minimum deployment target $target) ==="
-            if wd 300 xcrun actool src-tauri/icons/Crateforge.icon --compile "$out" \
-                --app-icon Crateforge --include-all-app-icons \
-                --platform macosx --target-device mac --minimum-deployment-target "$target" \
-                --enable-on-demand-resources NO --development-region en \
-                --output-partial-info-plist "$out/partial.plist" \
-                --output-format human-readable-text --notices --warnings --errors \
-              && [ -f "$out/Assets.car" ]; then
-              ok="$target"; break
-            fi
-            echo "::warning::actool failed with minimum deployment target $target"
-          done
-          [ -n "$ok" ] || skip "actool did not produce Assets.car"
-          echo "=== actool output ($ok) ==="; ls -la "$out"
-          echo "=== partial.plist ==="; plutil -p "$out/partial.plist" || true
-          echo "=== assetutil --info ==="; wd 60 xcrun assetutil --info "$out/Assets.car" || true
-          name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$out/partial.plist" 2>/dev/null || true)"
-          [ -n "$name" ] || name=Crateforge
-          plist="$out/icon-name.plist"
-          cat > "$plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict><key>CFBundleIconName</key><string>${name}</string></dict></plist>
-          PLIST
-          plutil -lint "$plist" || skip "could not write the Info.plist fragment"
-          echo "CF_ASSETS_CAR=$out/Assets.car" >> "$GITHUB_ENV"
-          echo "CF_ICON_PLIST=$plist" >> "$GITHUB_ENV"
-          echo "Liquid Glass icon: $out/Assets.car (CFBundleIconName=$name, minimum deployment target $ok)"
+          d="$RUNNER_TEMP/liquid-glass-icon"
+          if [ -f "$d/Assets.car" ] && [ -f "$d/icon-name.plist" ]; then
+            echo "CF_ASSETS_CAR=$d/Assets.car" >> "$GITHUB_ENV"
+            echo "CF_ICON_PLIST=$d/icon-name.plist" >> "$GITHUB_ENV"
+            echo "Liquid Glass icon: $d/Assets.car"
+          else
+            echo "::warning::Liquid Glass icon not available (liquid-glass-icon job failed or skipped); building with the icns only"
+          fi
 
       # frameworks に dylib を渡すと tauri-build が rpath @executable_path/../Frameworks を
       # 付与し、bundler が Contents/Frameworks にコピーする。
