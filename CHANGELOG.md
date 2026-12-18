@@ -10,6 +10,8 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+- rbx-cli を新しいバージョンに更新したとき、古いバージョンの rbx-cli を自動で削除するようにしました
+
 ## [v0.26.0] - 2026-12-18
 
 ### 日本語
