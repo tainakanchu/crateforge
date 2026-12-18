@@ -126,6 +126,14 @@ to the library view, and the syntax above works exactly the same inside a playli
   If a restored playlist can no longer be found, it falls back to the library view.
 - Triage / Preview / Audition are session-only modes and are not carried over to the next launch.
 
+## Title bar on Windows
+
+On Windows, **the toolbar doubles as the title bar** in place of the OS title bar (macOS / Linux keep the OS title bar).
+
+- Drag any empty space (the toolbar, the logo at the top left, the strip above the right rail) to move the window. Double-click it to maximize / restore.
+- The Minimize, Maximize / Restore and Close buttons at the top right work like the OS buttons. Close follows the "Keep running in the tray when closed" setting.
+- You can resize the window from its edges, and snapping (`Win` + arrow keys) still works.
+
 ## Keep running in the tray when the window is closed
 
 While **閉じたときにトレイに残す** (keep running in the tray when closed; on by default) under Settings → "一般" (General) is on,

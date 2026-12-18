@@ -21,6 +21,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import type { SettingsSection } from "./components/SettingsDialog";
 import { PairingApprovalDialog } from "./components/PairingApprovalDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { WindowCaptionStrip, WindowControls } from "./components/WindowControls";
 import { DiscDetectedDialog } from "./components/DiscDetectedDialog";
 import { Toaster } from "./components/Toaster";
 import { RipStatusBar } from "./components/RipStatusBar";
@@ -76,6 +77,7 @@ import { loadSetWorkspacePersist } from "./lib/setWorkspacePersist";
 import { createAutoExportScheduler, type AutoExportScheduler } from "./lib/autoExportScheduler";
 import type { ConvertMode, DiscToc, PlaybackState, Playlist, RepeatMode, Track } from "./types";
 import { isTauri } from "./lib/env";
+import { customTitlebar } from "./lib/windowChrome";
 import { createCoalescer } from "./lib/coalesce";
 import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
@@ -1446,7 +1448,7 @@ export default function App() {
   return (
     <div
       ref={appRef}
-      className={"app" + (rightRailVisible ? "" : " no-rail")}
+      className={"app" + (rightRailVisible ? "" : " no-rail") + (customTitlebar ? " win-chrome" : "")}
       onContextMenu={(e) => {
         const t = e.target as HTMLElement;
         // 入力欄ではコピー&ペースト用のメニューを残す
@@ -1465,7 +1467,8 @@ export default function App() {
         reloadKey={reloadCount}
       />
       <div className="cb-main">
-        <UpdateBanner />
+        {/* Windows はツールバーがタイトルバーを兼ねるので、更新の帯はツールバーの下に出す。 */}
+        {!customTitlebar && <UpdateBanner />}
         <Toolbar
           onLibraryChanged={triggerReload}
           onOpenRipDialog={() => setRipOpen(true)}
@@ -1479,6 +1482,7 @@ export default function App() {
           onOpenSettings={(section) => setSettingsSection(section ?? "general")}
           onSaveSearch={() => void runCommand("saveSearchAsSmart", getCommandContextRef.current())}
         />
+        {customTitlebar && <UpdateBanner />}
         {viewMode === "inbox" && !triageMode && (
           <div className="inbox-banner">
             <span className="inbox-banner-text">
@@ -1537,6 +1541,9 @@ export default function App() {
           onOpenSettings={() => setSettingsSection("library")}
         />
       )}
+      {/* Windows の自前タイトルバー: 右ペインの上の帯 (ドラッグ領域) と右上のウィンドウボタン。 */}
+      {customTitlebar && rightRailVisible && <WindowCaptionStrip />}
+      {customTitlebar && <WindowControls />}
       <PlayerBar />
       <RipStatusBar onOpenLog={() => setRipOpen(true)} />
       <UsbExportStatusBar

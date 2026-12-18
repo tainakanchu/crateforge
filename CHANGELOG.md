@@ -11,6 +11,7 @@ Each release is documented in both Japanese and English.
 ## [Unreleased]
 
 - rbx-cli を新しいバージョンに更新したとき、古いバージョンの rbx-cli を自動で削除するようにしました
+- 仕様変更: Windows 版のメインウィンドウで OS のタイトルバーをなくし、ツールバーをタイトルバーとして使うようにしました（余白のドラッグで移動・ダブルクリックで最大化、右上に最小化 / 最大化 / 閉じる。macOS / Linux は変更なし）
 
 ## [v0.26.0] - 2026-12-18
 

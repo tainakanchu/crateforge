@@ -579,6 +579,14 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     {
         builder = builder.data_directory(dirs.data.join("webview"));
     }
+    // Windows は OS のタイトルバーを消し、ツールバーをタイトルバーとして使う
+    // (フロントの `src/lib/windowChrome.ts`・`WindowControls.tsx`。docs/ui-spec.md §2.3.2)。
+    // 枠なしでも影と端のリサイズが効くよう shadow は明示的にオン (既定もオン。Windows 11 では角も丸くなる)。
+    // macOS / Linux は OS の枠のまま。
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.decorations(false).shadow(true);
+    }
     builder.build().map_err(|e| e.to_string())
 }
 
