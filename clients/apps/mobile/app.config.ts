@@ -20,6 +20,7 @@ const config: ExpoConfig = {
     },
   },
   orientation: "portrait",
+  // アイコンの PNG と crateforge.icon は scripts/gen-icon-svg.mjs が作る（`pnpm gen:icons` / `pnpm gen:mobile-icons`）。
   icon: "./assets/images/icon.png",
   scheme: "crateforge",
   userInterfaceStyle: "dark",
@@ -36,7 +37,8 @@ const config: ExpoConfig = {
   ios: {
     bundleIdentifier: "com.tainakanchu.crateforge",
     supportsTablet: true,
-    icon: "./assets/expo.icon",
+    // Icon Composer 形式（iOS 26 の Liquid Glass）。
+    icon: "./assets/crateforge.icon",
     infoPlist: {
       // 背景再生（ロック中も継続）。
       UIBackgroundModes: ["audio"],
@@ -53,8 +55,8 @@ const config: ExpoConfig = {
     // CHANGE_WIFI_MULTICAST_STATE が必要。モバイルには app.plugin.js が無いためここで付与。
     permissions: ["android.permission.CHANGE_WIFI_MULTICAST_STATE"],
     adaptiveIcon: {
-      // 背景は単色（teal-dark）、前景は Crateforge のダイヤモンドマーク。
-      backgroundColor: "#0E1416",
+      // 背景はデスクトップのアイコンのタイルと同じ単色、前景は Camelot の輪（セーフゾーン内）。
+      backgroundColor: "#111113",
       foregroundImage: "./assets/images/android-icon-foreground.png",
       monochromeImage: "./assets/images/android-icon-monochrome.png",
     },

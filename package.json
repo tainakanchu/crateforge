@@ -20,6 +20,7 @@
     "check:docs": "node scripts/check-docs.mjs",
     "gen:icons": "node scripts/gen-icon-svg.mjs",
     "gen:og": "node scripts/gen-icon-svg.mjs && rsvg-convert -w 1200 -h 630 site/assets/og-card.svg -o site/assets/og.png",
+    "gen:mobile-icons": "node scripts/gen-icon-svg.mjs --mobile-png",
     "tauri": "tauri"
   },
   "dependencies": {

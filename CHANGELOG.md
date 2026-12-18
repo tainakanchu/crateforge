@@ -11,6 +11,8 @@ Each release is documented in both Japanese and English.
 ## [Unreleased]
 
 - rbx-cli を新しいバージョンに更新したとき、古いバージョンの rbx-cli を自動で削除するようにしました
+- macOS 26 以降で Liquid Glass のアプリアイコンを表示するようにしました（古い macOS は従来のアイコン）
+- スマホアプリのアイコンを新しいロゴにしました
 
 ## [v0.26.0] - 2026-12-18
 
