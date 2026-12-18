@@ -117,6 +117,9 @@ const DOWNLOAD_LOCK: &str = ".download.lock";
 /// これより古いロックファイルは、異常終了したインスタンスの残骸とみなして取り直す。
 const STALE_LOCK: Duration = Duration::from_secs(15 * 60);
 
+/// `resolve` でのキャッシュ掃除をプロセスごとに 1 回にする。
+static PRUNED_ON_RESOLVE: AtomicBool = AtomicBool::new(false);
+
 /// 同時に 1 つだけダウンロードする。
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
@@ -324,6 +327,79 @@ pub fn override_path(app: &AppHandle) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `数字.数字.数字` に任意で `-xxx` が付く形か (バージョン名のフォルダだけを掃除対象にする)。
+fn is_version_dir_name(name: &str) -> bool {
+    let (core, suffix) = match name.split_once('-') {
+        Some((c, s)) => (c, Some(s)),
+        None => (name, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && suffix.is_none_or(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        })
+}
+
+/// `root` (`bin/rbx-cli`) 直下の古いバージョンのフォルダを削除し、消したパスを返す。
+/// `keep` と同名のフォルダ、ファイル、シンボリックリンク、バージョン形式でない名前、
+/// `protect` (設定で指定した rbx-cli) を含むフォルダには触れない。削除に失敗しても警告だけ。
+pub fn prune_old_versions(root: &Path, keep: &str, protect: Option<&Path>) -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return removed;
+    };
+    let protect_raw = protect.map(Path::to_path_buf);
+    let protect_canon = protect.and_then(|p| std::fs::canonicalize(p).ok());
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name == keep || !is_version_dir_name(name) {
+            continue;
+        }
+        let path = entry.path();
+        // symlink_metadata なのでリンクは辿らない (リンク自体は対象外)。
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => {}
+            _ => continue,
+        }
+        let protected = {
+            let canon_dir = std::fs::canonicalize(&path).ok();
+            match (&protect_canon, &canon_dir) {
+                (Some(p), Some(d)) => p.starts_with(d),
+                _ => protect_raw.as_ref().is_some_and(|p| p.starts_with(&path)),
+            }
+        };
+        if protected {
+            continue;
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => removed.push(path),
+            Err(e) => eprintln!(
+                "rbx-cli: 古いバージョンのフォルダを削除できませんでした ({}): {e}",
+                path.display()
+            ),
+        }
+    }
+    removed
+}
+
+/// キャッシュ先 (`.../bin/rbx-cli/<version>/rbx-cli`) から古いバージョンを掃除する。
+fn prune_for_cache_path(app: &AppHandle, exe: &Path) {
+    let Some(root) = exe.parent().and_then(Path::parent) else {
+        return;
+    };
+    let root = root.to_path_buf();
+    let protect = override_path(app);
+    drop(tokio::task::spawn_blocking(move || {
+        prune_old_versions(&root, RBX_CLI_VERSION, protect.as_deref());
+    }));
+}
+
 /// ユーザー指定のパスを保存 / 解除する。
 pub fn set_override_path(app: &AppHandle, path: Option<&str>) -> Result<(), String> {
     let db = crate::commands::library::open_db(app)?;
@@ -391,11 +467,15 @@ pub async fn resolve(app: &AppHandle) -> Result<Resolved, (Option<PathBuf>, &'st
             .and_then(|info| check_compatible(&info).map(|_| info))
         {
             Ok(info) => {
+                // 新しいバージョンを取得済みのユーザーの古い残骸も、プロセスごとに 1 回だけ掃除する。
+                if !PRUNED_ON_RESOLVE.swap(true, Ordering::SeqCst) {
+                    prune_for_cache_path(app, &p);
+                }
                 return Ok(Resolved {
                     path: p,
                     source: "cache",
                     info,
-                })
+                });
             }
             Err(e) => last_err = Some((Some(p), "cache", e)),
         }
@@ -532,6 +612,7 @@ async fn download_inner(app: &AppHandle) -> Result<PathBuf, String> {
         .build()
         .map_err(|e| e.to_string())?;
     download_to(&client, target, &dest, None, &emit).await?;
+    prune_for_cache_path(app, &dest);
     Ok(dest)
 }
 
@@ -1071,5 +1152,60 @@ mod tests {
             0,
             "the .part archive is removed"
         );
+    }
+
+    #[test]
+    fn prune_removes_only_old_version_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for d in ["0.1.0", "0.2.0-beta.1", "1.0.0", "tmp", "v1.0.0"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+            std::fs::write(root.join(d).join("rbx-cli"), "x").unwrap();
+        }
+        std::fs::write(root.join(".download.lock"), "1").unwrap();
+        std::fs::write(root.join("0.0.9"), "file").unwrap();
+        let mut removed = prune_old_versions(root, "1.0.0", None);
+        removed.sort();
+        assert_eq!(removed, vec![root.join("0.1.0"), root.join("0.2.0-beta.1")]);
+        assert!(!root.join("0.1.0").exists());
+        assert!(!root.join("0.2.0-beta.1").exists());
+        for kept in ["1.0.0", "tmp", "v1.0.0", ".download.lock", "0.0.9"] {
+            assert!(root.join(kept).exists(), "{kept}");
+        }
+    }
+
+    #[test]
+    fn prune_keeps_the_dir_holding_the_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("0.1.0")).unwrap();
+        std::fs::create_dir_all(root.join("0.2.0")).unwrap();
+        let exe = root.join("0.1.0").join("rbx-cli");
+        std::fs::write(&exe, "x").unwrap();
+        let removed = prune_old_versions(root, "1.0.0", Some(&exe));
+        assert_eq!(removed, vec![root.join("0.2.0")]);
+        assert!(exe.exists());
+    }
+
+    #[test]
+    fn prune_tolerates_a_missing_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(prune_old_versions(&tmp.path().join("nope"), "1.0.0", None).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_does_not_follow_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let target = tmp.path().join("target");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&target, root.join("0.1.0")).unwrap();
+        let removed = prune_old_versions(&root, "1.0.0", None);
+        assert!(removed.is_empty());
+        assert!(root.join("0.1.0").symlink_metadata().is_ok());
+        assert!(target.join("keep.txt").exists());
     }
 }
