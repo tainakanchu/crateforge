@@ -7583,3 +7583,92 @@ div.activity-detail--note {
   color: var(--mut);
   font-size: 12.5px;
 }
+
+/* ============================================================
+   Windows: 自前のタイトルバー (OS の枠なし。lib/windowChrome.ts)
+   ツールバーの行をウィンドウの上端の帯にし、右上に最小化 / 最大化 / 閉じる を置く。
+   帯の高さはサイドバーのロゴ・ツールバー・右ペインの上の帯でそろえる。
+   ============================================================ */
+.app.win-chrome {
+  --cf-titlebar-h: 56px;
+  --cf-winbtn-w: 46px;
+  --cf-winctl-w: calc(var(--cf-winbtn-w) * 3);
+}
+.app.win-chrome .cb-tb {
+  height: var(--cf-titlebar-h);
+  flex-shrink: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+/* 右ペインを隠しているときはウィンドウボタンがツールバーの右端に来るので、その分を空ける
+   (畳み段階 fitLevel はこの幅で測るので、項目とボタンは重ならない)。 */
+.app.win-chrome.no-rail .cb-tb {
+  padding-right: calc(var(--cf-winctl-w) + 8px);
+}
+.app.win-chrome .cb-brand {
+  height: var(--cf-titlebar-h);
+  padding-top: 0;
+  padding-bottom: 0;
+}
+/* 右ペインの上端はタイトルバーの帯 (.cb-wincaption) の下から始める。 */
+.app.win-chrome .cb-rail {
+  padding-top: var(--cf-titlebar-h);
+}
+.cb-wincaption {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: var(--rail-w, 348px);
+  height: var(--cf-titlebar-h);
+  background: var(--bg-side);
+  border-left: 1px solid var(--bd);
+  border-bottom: 1px solid var(--bd);
+  z-index: 6;
+}
+/* ダイアログの背景より上に置く (OS のタイトルバーと同じく、いつでも最小化・閉じるができる)。 */
+.cb-winctl {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: var(--cf-titlebar-h);
+  display: flex;
+  z-index: 2100;
+}
+.cb-winbtn {
+  width: var(--cf-winbtn-w);
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--tx2);
+  cursor: default;
+  transition: background-color 0.08s linear, color 0.08s linear;
+}
+.cb-winbtn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tx-strong);
+}
+.cb-winbtn:active {
+  background: rgba(255, 255, 255, 0.05);
+}
+.cb-winbtn-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+.cb-winbtn-close:active {
+  background: #b22a1b;
+  color: rgba(255, 255, 255, 0.85);
+}
+.cb-winbtn:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: -2px;
+}
+.cb-winbtn svg {
+  shape-rendering: crispEdges;
+}

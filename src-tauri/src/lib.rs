@@ -117,10 +117,15 @@ fn run_desktop(launch: cli::DesktopLaunch) {
     // ウィンドウを閉じたときに残るか・転送されてきた起動の受け付け (#324)。
     let lifecycle = desktop_mode::Lifecycle::new(tray);
     // `--data-dir` で起動したときは、ウィンドウの位置・大きさもその下に保存する。
+    // 装飾 (タイトルバーの有無) は保存・復元しない。Windows はメインウィンドウを枠なしで作り
+    // 自前のタイトルバーを使うので、以前の版で保存された `decorated=true` を戻すと OS のバーと二重になる。
+    let window_state_flags = tauri_plugin_window_state::StateFlags::all()
+        - tauri_plugin_window_state::StateFlags::DECORATIONS;
     let window_state = match launch_state.window_state_file() {
         Some(f) => tauri_plugin_window_state::Builder::default()
+            .with_state_flags(window_state_flags)
             .with_filename(f.to_string_lossy().into_owned()),
-        None => tauri_plugin_window_state::Builder::default(),
+        None => tauri_plugin_window_state::Builder::default().with_state_flags(window_state_flags),
     };
 
     let audio_player = Mutex::new(audio::AudioPlayer::new());
