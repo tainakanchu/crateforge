@@ -43,6 +43,7 @@
 | 種類 | 中身 | Undo |
 | --- | --- | --- |
 | `TrackLocation` | `from` / `to` / `moved` (実ファイルを動かしたか) / `size` / `mtime` (移動後のファイルの指紋) | 条件付き |
+| `PathRemap` | パスの一括付け替え (#88): `from` / `to` (正規化した先頭) / `tracks` (書き換えた track_id) / `library_root` (整理先フォルダも書き換えたときの前後) | 条件付き |
 | `MasterTrackField` | writeback で母艦へ送った曲の項目 (送る前の母艦の値 → 送った値) | しない (衝突 `sent`) |
 | `MasterPlaylist` | writeback で母艦へ送ったプレイリスト操作 (作成 / 名前 / 曲順) | しない (衝突 `sent`) |
 | `TrackEvent` | 曲単位の出来事 (`deleted` / `removed` / `evicted` / `pushed` / `analysisPushed`) | しない |
@@ -156,6 +157,11 @@ persistent ID のある曲はそれで識別し、persistent ID の無い曲だ�
 - 「ファイルの場所を指定…」(`relocate_track_file`) は `TrackLocation { moved: false }` (kind `track_location`)。
   記録時に `from` のファイルが無ければ (切れた参照の付け直し) 戻せない記録にする (戻すと必ず衝突するため)。
   ファイルは動かさず、今の参照先が `to` のままで `from` にファイルがあるときだけ参照先を戻す (技術情報も元のファイルから読み直す)。
+
+- パスの一括付け替え (`relocate_paths` / `POST /api/admin/library/relocate`) は 1 回 = 1 件の `PathRemap` (kind `track_location`)。
+  曲ごとの前後のパスは持たないので、件数は `tracks` の数で数え、5000 件の上限に掛からない (何万曲でも戻せる)。
+  戻すときは、今も `to` の下にある曲だけを `to` → `from` で付け替え直す (区切りは `from` の形式。戻す先を別の曲が使っている曲は飛ばす)。
+  戻せる曲が 1 曲も無く、整理先フォルダも書き換えたままでなければ衝突 (`changed`)。
 
 ### federation
 

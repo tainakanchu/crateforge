@@ -154,6 +154,31 @@ curl -X POST -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
 
 Coming from this PC is not enough on its own, and the secret is required as well, because tunnels that forward outside connections to localhost, such as `tailscale serve` or cloudflared, make outside requests look like connections from this PC itself. Only someone who can read files as a user on this PC can read the secret file.
 
+### Relocating file paths
+
+When you move a library built on a Windows desktop (`D:\Music\...`) to a headless Linux server (`/srv/music/...`), or the drive letter / mount point of your music drive changes, rewrite the beginning of the tracks' file paths in one go. Files are not moved (only the library's references are rewritten).
+
+- Desktop: **Settings → "ライブラリ" (Library) → "パスの付け替え…" (Relocate paths)**. Enter the old and new prefixes, press "プレビュー" (Preview), check the number of matching tracks, how many of them have a file at the new path and some examples, then apply. Folders that hold many missing tracks are offered as suggestions; click one to fill in the old prefix.
+- A track matches only when its location equals the old prefix or is inside that folder (`D:\Music` does not match `D:\Musicals`). Trailing separators are ignored.
+- Windows paths (`D:\…`, `\\NAS\share`) are matched case-insensitively and accept both `\` and `/`. When relocating between Windows and Linux / macOS, the separators of the rest of the path are converted to the new style.
+- A track whose new path is already used by another track is skipped. If the organize folder is under the old prefix, it is rewritten too.
+- It is recorded as one entry in the activity history and can be undone (only tracks still at the new paths are moved back).
+
+On a server without a screen, use the CLI or the admin API (they act on the running server; port and `--data-dir` work as for `crateforge pair`).
+
+```bash
+crateforge relocate suggest                                   # folders with many missing tracks (old-prefix candidates)
+crateforge relocate --from 'D:\Music' --to /srv/music --dry-run # preview (changes nothing)
+crateforge relocate --from 'D:\Music' --to /srv/music           # rewrite
+```
+
+Exit codes: 0 = ok, 3 = cannot connect to the server, 1 = other errors (e.g. a relative prefix).
+
+- `POST /api/admin/library/relocate` — `{ "from": "...", "to": "...", "dryRun": true }`. Without `dryRun` it is a preview (pass `false` to rewrite). The response has `matched` (matching tracks) / `exists` / `missing` (tracks with / without a file at the new path) / `conflicts` (skipped tracks) / `updated` (rewritten tracks) / `samples` and `conflictSamples` (up to 20 `{trackId, from, to, exists}`) / `libraryRoot` (`{from, to}` when the organize folder is rewritten too). Invalid input gives `400`.
+- `GET /api/admin/library/relocate/suggestions` — old-prefix candidates `[{ "prefix": "...", "count": 12 }]`
+
+Because it rewrites the whole library, it sits behind the admin API (the conditions under "Admin API" above), like pairing approval.
+
 ### Keeping it running with systemd
 
 `~/.config/systemd/user/crateforge.service`:

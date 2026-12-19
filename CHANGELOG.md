@@ -10,6 +10,11 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### デスクトップ
+- **曲のファイルパスの先頭をまとめて書き換える「パスの付け替え」を追加した**: 設定 › ライブラリの「パスの付け替え…」で、付け替え元（例 `D:\Music`）と付け替え先（例 `/srv/music`）を入れてプレビューし、一致した曲数・付け替え先にファイルがある曲数・付け替え例を確かめてから適用する。フォルダ名の途中では一致せず、Windows のパスは大文字小文字を区別しない。Windows ↔ Linux / macOS の付け替えでは区切り文字も変換する。付け替え先を別の曲が使っている曲は飛ばし、整理先フォルダが付け替え元の下にあれば一緒に書き換える。ファイルは動かさない。操作履歴に 1 件残り、元に戻せる。リンク切れの曲が多いフォルダを候補として出す。ヘッドレスのサーバーでは `crateforge relocate --from <元> --to <先> [--dry-run]`（候補は `crateforge relocate suggest`）と管理 API `POST /api/admin/library/relocate` で同じことができる。 (#88)
+
 ## [v0.27.0] - 2026-12-19
 
 ### 日本語

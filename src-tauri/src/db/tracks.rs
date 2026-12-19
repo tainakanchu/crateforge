@@ -1691,6 +1691,35 @@ impl Database {
         Ok(n > 0)
     }
 
+    /// パスの一括付け替え (#88、[`crate::library::relocate`])。
+    /// `(track_id, 今の location_path, 新しい location_path, 新しい location_raw, ファイルの有無)` の組で
+    /// 場所と `file_exists` を 1 トランザクションで書き換える。今の場所が記録と違う行 (確認の後で
+    /// 別の操作が場所を変えた) は書かない。書き換えた track_id を返す。
+    /// 場所はメタデータではないので date_modified は進めない ([`Self::relink_track_location`] と同じ)。
+    pub fn remap_track_locations(
+        &self,
+        updates: &[(i64, String, String, String, bool)],
+    ) -> Result<Vec<i64>> {
+        if updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self.nested_txn(true)?;
+        let mut done = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE tracks SET location_path = ?1, location_raw = ?2, file_exists = ?3
+                 WHERE track_id = ?4 AND location_path IS ?5",
+            )?;
+            for (track_id, old, new, url, exists) in updates {
+                if stmt.execute(params![new, url, *exists as i32, track_id, old])? > 0 {
+                    done.push(*track_id);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(done)
+    }
+
     /// リンク切れ再チェック用に、全曲の `(track_id, location_path, file_exists)` を返す。
     /// file_exists が NULL の行 (直 SQL 挿入など) は `None` にして、必ず書き直させる。
     pub fn track_locations_for_file_check(
