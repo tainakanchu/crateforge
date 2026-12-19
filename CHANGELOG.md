@@ -14,11 +14,13 @@ Each release is documented in both Japanese and English.
 
 #### デスクトップ
 - **USB 書き出しで「対象のプレーヤー」を選べるようにした**: 「古い機種」（CDJ-350・XDJ-RX・CDJ-900/2000・XDJ-700 など）を選ぶと、FLAC・ALAC・AAC などを AIFF に変換して書き出す（元のファイルは変えない）。選択は USB ごとに記憶する。古い機種のときは、exFAT / NTFS の USB、変換する曲数と増える容量の目安、曲数が 10,000（XDJ-RX の上限）を超えることを、当てはまるときだけ 1 行で知らせる（書き出しは止めない）。既定は「最近の機種」で、従来どおり変換しない。 (#283)
+- 同じアートワークのサムネイルを同時に要求されたとき、作るのを 1 回にまとめるようにしました (#298)
 
 ### English
 
 #### Desktop
 - **USB export now lets you choose the target players**: with "Older models" (CDJ-350, XDJ-RX, CDJ-900/2000, XDJ-700 and so on), FLAC, ALAC, AAC and similar tracks are converted to AIFF on the stick (original files are not changed). The choice is remembered per stick. For older models, one-line notes appear only when they apply: an exFAT / NTFS stick, how many tracks will be converted and roughly how much space that adds, and more than 10,000 tracks (the XDJ-RX limit); none of them block the export. The default, "Recent models", converts nothing, as before. (#283)
+- Concurrent requests for the same artwork thumbnail are now coalesced into a single generation (#298)
 
 ## [v0.27.0] - 2026-12-19
 
