@@ -82,6 +82,26 @@ pub fn list_cd_drives() -> Vec<String> {
     }
 }
 
+/// デバイスの指定が無いときに使う既定のドライブ (従来の取り込みダイアログと同じ)。
+pub fn default_device() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        "/dev/cdrom".to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "disk1".to_string()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "D:".to_string()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::drive_letters_from_mask;

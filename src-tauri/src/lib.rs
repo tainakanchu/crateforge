@@ -50,6 +50,7 @@ mod rating;
 #[cfg(feature = "desktop")]
 mod rbx_cli;
 mod relaunch;
+mod rip_job;
 mod rt;
 mod search_query;
 mod server_identity;

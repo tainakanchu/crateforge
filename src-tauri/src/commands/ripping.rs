@@ -1,6 +1,7 @@
 use tauri::AppHandle;
 
 use crate::cd_ripper;
+use crate::cd_ripper::default_device;
 use crate::commands::library::open_db;
 use crate::metadata::{disc_id::calculate_musicbrainz_id, musicbrainz};
 use crate::models::{DiscToc, ReleaseCandidate, RipRequest};
@@ -45,7 +46,7 @@ pub async fn lookup_release_by_toc(
     leadout: u32,
     offsets: Vec<u32>,
 ) -> Result<Vec<ReleaseCandidate>, String> {
-    musicbrainz::lookup_by_toc(track_count, leadout, &offsets).await
+    musicbrainz::lookup_by_toc(1, track_count, leadout, &offsets).await
 }
 
 /// disc_id を再計算するヘルパー (UI 側で TOC を編集後に使う想定)。
@@ -56,23 +57,39 @@ pub fn compute_disc_id(first_track: u8, last_track: u8, leadout: u32, offsets: V
 
 #[tauri::command]
 pub async fn rip_cd(app: AppHandle, request: RipRequest) -> Result<(), String> {
+    let ctx = crate::app_ctx::AppCtx::of(&app)?;
+    // API (`POST /api/rip`) から始めた取り込みとも同じガードを使う (同時に 1 件だけ)。
+    let job = ctx
+        .rip_jobs
+        .try_begin(
+            crate::rip_job::RipJobSource::Desktop,
+            &request,
+            ctx.events.clone(),
+        )
+        .map_err(|_| "別の CD 取り込みが進行中です".to_string())?;
+
     // Windows は flac/lame CLI が無いので、エンコード用に ffmpeg を先に用意する
     // （未取得なら自動 DL）。Unix は None のまま flac/lame を PATH から使う。
     #[cfg(target_os = "windows")]
-    let ffmpeg = Some(
-        crate::ffmpeg::ensure(&app)
-            .await
-            .map_err(|e| format!("ffmpeg を準備できませんでした: {}", e))?,
-    );
+    let ffmpeg = match crate::ffmpeg::ensure(&app).await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            let err = Err(format!("ffmpeg を準備できませんでした: {}", e));
+            job.finish(&err);
+            return err;
+        }
+    };
     #[cfg(not(target_os = "windows"))]
     let ffmpeg: Option<std::path::PathBuf> = None;
 
     // CD reading + encoding are blocking. Run in a worker so async commands stay responsive.
     let app2 = app.clone();
-    let events = crate::app_ctx::AppCtx::of(&app)?.events.clone();
+    let events = ctx.events.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let db = open_db(&app2)?;
-        cd_ripper::rip_cd(&events, &db, request, ffmpeg)
+        let result =
+            open_db(&app2).and_then(|db| cd_ripper::rip_cd(&events, &db, request, ffmpeg, &job));
+        job.finish(&result);
+        result
     })
     .await
     .map_err(|e| format!("rip task panicked: {}", e))?
@@ -82,23 +99,4 @@ pub async fn rip_cd(app: AppHandle, request: RipRequest) -> Result<(), String> {
 pub fn organize_active(app: AppHandle) -> Result<bool, String> {
     let db = open_db(&app)?;
     Ok(db.organize_root().is_some())
-}
-
-fn default_device() -> String {
-    #[cfg(target_os = "linux")]
-    {
-        "/dev/cdrom".to_string()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        "disk1".to_string()
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "D:".to_string()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
-        String::new()
-    }
 }

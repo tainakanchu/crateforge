@@ -20,6 +20,7 @@ pub(crate) mod handlers;
 pub(crate) mod notify;
 #[cfg(feature = "desktop")]
 pub(crate) mod remote;
+pub(crate) mod rip;
 
 /// サーバー専用ビルド (`--no-default-features`、#88) の `/api/remote/*`。再生エンジンが無いので、
 /// デスクトップ版と同じ名前のハンドラがすべて [`ApiState::desktop`] の 503 を返す
@@ -486,6 +487,9 @@ fn is_sync_write(method: &axum::http::Method, path: &str) -> bool {
                 | "/api/tracks/upload"
                 | "/api/analysis"
                 | "/api/playlists"
+                // CD 取り込みはライブラリへファイルと曲を足すので、ライブラリの書き込みと同じ扱い。
+                | "/api/rip"
+                | "/api/rip/cancel"
         )
     {
         return true;
@@ -1065,6 +1069,12 @@ pub fn router(state: ApiState) -> Router {
         // auth_guard でループバック専用にしている (LAN はロール・トークンに関係なく 403)。
         .route("/api/import/plan", post(handlers::plan_import))
         .route("/api/import", post(handlers::import_tracks))
+        // CD 取り込み (#88)。POST は LAN からは sync ロールだけ (is_sync_write)。
+        .route("/api/disc/drives", get(rip::list_drives))
+        .route("/api/disc", get(rip::get_disc))
+        .route("/api/disc/lookup", get(rip::lookup_disc))
+        .route("/api/rip", get(rip::get_rip).post(rip::start_rip))
+        .route("/api/rip/cancel", post(rip::cancel_rip))
         // Cast Receiver 向け音源配信 (Media Ticket で認可。GET は HEAD も受ける)
         .route("/api/cast/media/{ticket}", get(handlers::cast_media))
         // 認証ミドルウェアを全ルートに適用 (with_state の前に route_layer)。
@@ -1394,6 +1404,9 @@ async fn bind_reuse(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener
 
 #[cfg(test)]
 mod activity_tests;
+
+#[cfg(test)]
+mod rip_tests;
 
 #[cfg(test)]
 mod tests {
