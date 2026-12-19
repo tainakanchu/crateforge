@@ -132,6 +132,9 @@ pub struct AppCtxInner {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub resource_dir: Option<PathBuf>,
     pub events: EventSink,
+    /// CD 取り込みのジョブ状態と「同時に 1 件だけ」のガード。デスクトップの `rip_cd` と
+    /// `POST /api/rip` で共有する (#88)。
+    pub rip_jobs: crate::rip_job::RipJobs,
     /// 起動モード ([`AppCtx::mode`] で読む)。通常のデスクトップ起動のプロセスへ `crateforge --server` が
     /// 転送されたときだけ、`Desktop` から `Server` へ切り替わる (#324。[`AppCtx::set_mode`])。
     server_mode: AtomicBool,
@@ -249,6 +252,7 @@ impl AppCtx {
                 app_cache_dir,
                 resource_dir,
                 events,
+                rip_jobs: Default::default(),
                 server_mode: AtomicBool::new(mode == RunMode::Server),
             }),
         }

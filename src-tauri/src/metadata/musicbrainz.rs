@@ -26,20 +26,30 @@ pub async fn lookup_by_disc_id(mb_id: &str) -> Result<Vec<ReleaseCandidate>, Str
 }
 
 /// TOC で検索する (disc id が登録されていない CD のフォールバック)。
+/// `offsets` は各トラックの開始セクタ (リードイン 150 込み)、`leadout` はリードアウトのセクタ。
 pub async fn lookup_by_toc(
+    first_track: u32,
     track_count: usize,
     leadout: u32,
     offsets: &[u32],
 ) -> Result<Vec<ReleaseCandidate>, String> {
-    let mut toc_param = format!("{}+{}", track_count, leadout);
-    for o in offsets {
-        toc_param.push_str(&format!("+{}", o));
-    }
     let url = format!(
         "{}/discid/-?toc={}&inc=artist-credits+recordings&fmt=json",
-        MB_BASE, toc_param
+        MB_BASE,
+        toc_param(first_track, track_count, leadout, offsets)
     );
     fetch_and_parse(&url).await
+}
+
+/// MusicBrainz の `toc` パラメータ: `最初のトラック+最後のトラック+リードアウト+各オフセット`。
+/// (以前は最初のトラック番号が抜けていて、照会が常に外れていた。)
+fn toc_param(first_track: u32, track_count: usize, leadout: u32, offsets: &[u32]) -> String {
+    let last_track = first_track as usize + track_count.saturating_sub(1);
+    let mut toc = format!("{}+{}+{}", first_track, last_track, leadout);
+    for o in offsets {
+        toc.push_str(&format!("+{}", o));
+    }
+    toc
 }
 
 async fn fetch_and_parse(url: &str) -> Result<Vec<ReleaseCandidate>, String> {
@@ -167,4 +177,18 @@ fn extract_tracks(release: &serde_json::Value) -> Vec<ReleaseTrack> {
         }
     }
     tracks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toc_param;
+
+    #[test]
+    fn toc_param_starts_with_first_and_last_track() {
+        assert_eq!(
+            toc_param(1, 3, 20000, &[150, 5000, 12000]),
+            "1+3+20000+150+5000+12000"
+        );
+        assert_eq!(toc_param(2, 2, 900, &[150, 400]), "2+3+900+150+400");
+    }
 }

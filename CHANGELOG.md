@@ -12,12 +12,18 @@ Each release is documented in both Japanese and English.
 
 ### 日本語
 
+#### API
+- **CD 取り込みの API を追加**: `GET /api/disc/drives`（ドライブの一覧）・`GET /api/disc`（ディスクの有無と TOC）・`GET /api/disc/lookup`（MusicBrainz の候補。disc id で見つからなければ TOC で照会）・`POST /api/rip`（取り込みの開始、`202` + `jobId`）・`GET /api/rip`（状態・トラックごとの進捗・取り込んだ曲の ID）・`POST /api/rip/cancel`（中止）。画面の無いサーバー（`--server --headless`）やスマホからも CD を取り込める。取り込みはデスクトップの画面からのものと合わせて同時に 1 つだけ（取り込み中は `409`）。進捗は `GET /api/events` の `rip-progress` でも届く。LAN から開始・中止できるのは sync ロールのトークンだけ。サーバー専用ビルドでは `501`。あわせて、MusicBrainz の TOC 照会で最初のトラック番号が抜けていて照会が外れていたのを直した。 (#88)
+
 #### デスクトップ
 - **曲のファイルパスの先頭をまとめて書き換える「パスの付け替え」を追加した**: 設定 › ライブラリの「パスの付け替え…」で、付け替え元（例 `D:\Music`）と付け替え先（例 `/srv/music`）を入れてプレビューし、一致した曲数・付け替え先にファイルがある曲数・付け替え例を確かめてから適用する。フォルダ名の途中では一致せず、Windows のパスは大文字小文字を区別しない。Windows ↔ Linux / macOS の付け替えでは区切り文字も変換する。付け替え先を別の曲が使っている曲は飛ばし、整理先フォルダが付け替え元の下にあれば一緒に書き換える。ファイルは動かさない。操作履歴に 1 件残り、元に戻せる。リンク切れの曲が多いフォルダを候補として出す。ヘッドレスのサーバーでは `crateforge relocate --from <元> --to <先> [--dry-run]`（候補は `crateforge relocate suggest`）と管理 API `POST /api/admin/library/relocate` で同じことができる。 (#88)
 - **USB 書き出しで「対象のプレーヤー」を選べるようにした**: 「古い機種」（CDJ-350・XDJ-RX・CDJ-900/2000・XDJ-700 など）を選ぶと、FLAC・ALAC・AAC などを AIFF に変換して書き出す（元のファイルは変えない）。選択は USB ごとに記憶する。古い機種のときは、exFAT / NTFS の USB、変換する曲数と増える容量の目安、曲数が 10,000（XDJ-RX の上限）を超えることを、当てはまるときだけ 1 行で知らせる（書き出しは止めない）。既定は「最近の機種」で、従来どおり変換しない。 (#283)
 - 同じアートワークのサムネイルを同時に要求されたとき、作るのを 1 回にまとめるようにしました (#298)
 
 ### English
+
+#### API
+- **Added a CD ripping API**: `GET /api/disc/drives` (drive list), `GET /api/disc` (disc presence and TOC), `GET /api/disc/lookup` (MusicBrainz candidates; falls back to a TOC lookup when the disc ID has no match), `POST /api/rip` (start a rip, `202` + `jobId`), `GET /api/rip` (status, per-track progress, ripped track IDs) and `POST /api/rip/cancel`. CDs can now be ripped from a headless server (`--server --headless`) or from a phone. Only one rip runs at a time, shared with the desktop UI (`409` while busy). Progress is also delivered as `rip-progress` on `GET /api/events`. Only sync-role tokens can start or cancel over the LAN. Server-only builds return `501`. Also fixed the MusicBrainz TOC lookup, which omitted the first track number and so never matched. (#88)
 
 #### Desktop
 - **USB export now lets you choose the target players**: with "Older models" (CDJ-350, XDJ-RX, CDJ-900/2000, XDJ-700 and so on), FLAC, ALAC, AAC and similar tracks are converted to AIFF on the stick (original files are not changed). The choice is remembered per stick. For older models, one-line notes appear only when they apply: an exFAT / NTFS stick, how many tracks will be converted and roughly how much space that adds, and more than 10,000 tracks (the XDJ-RX limit); none of them block the export. The default, "Recent models", converts nothing, as before. (#283)

@@ -225,7 +225,7 @@
 - GTK 無しビルド（`--no-default-features` のサーバー専用ビルド）と aarch64 の配布は #320 で入れた
   （`release.yml` の `build-linux-server` が x86_64 / aarch64 の tarball を systemd ユニット付きで作る）。
 - ~~**パスの付け替え**~~: 入れた（§8）。
-- **CD 取り込み API**: 画面なしで CD を取り込む API（CD 取り込みの `AppCtx` / `EventSink` への切り離しは P0 で済んでいる）。
+- CD 取り込み API（画面なしで CD を取り込む）は入れた（§9）。
 
 ## 8. パスの付け替え（`library/relocate.rs`）
 
@@ -248,3 +248,85 @@ Windows のデスクトップで作ったライブラリ（`D:\Music\...`）を�
 - CLI: `crateforge relocate --from <元> --to <先> [--dry-run] [--port N] [--data-dir P]`、`crateforge relocate suggest`。
   `pair` と同じく起動中のサーバーの管理 API を叩く（DB を直接書き換えない。接続先・`admin-token` の探し方は §6）。
   終了コードは 0 = 成功、3 = サーバーに繋がらない、1 = それ以外（入力の誤りを含む）。
+
+## 9. CD 取り込み API（`src-tauri/src/api/rip.rs` / `src-tauri/src/rip_job.rs`）
+
+画面の無いサーバーや、スマホなど別の端末から CD を取り込むための API。取り込み本体はデスクトップの取り込みダイアログと同じ
+`cd_ripper::rip_cd`（P0 で `AppCtx` / `EventSink` に切り離したもの）をそのまま使う。
+
+| エンドポイント | 内容 |
+| --- | --- |
+| `GET /api/disc/drives` | `{ drives, default }`。`drives` は見つかった CD ドライブ（Windows `E:`、Linux `/dev/sr0` など）、`default` はダイアログの既定のドライブ |
+| `GET /api/disc?device=` | `{ device, present, toc, error }`。ディスクが入っていれば `toc`（`DiscToc`: `musicbrainzId`・`freedbId`・`trackCount`・`trackLengthsSec`・`totalSectors`・`firstTrack`・`offsets`） |
+| `GET /api/disc/lookup?device=` | `{ device, toc, source, candidates }`。MusicBrainz を disc id で照会し、何も見つからなければ（disc id が無ければ）TOC で照会する。`source` は `discId` / `toc` / `null`。ディスクが読めなければ 404、MusicBrainz に届かなければ 502 |
+| `POST /api/rip` | 取り込みを始める。`202` `{ jobId, job }` |
+| `GET /api/rip` | 今の（無ければ最後の）ジョブの状態。起動後まだ取り込んでいなければ `state: "idle"` |
+| `POST /api/rip/cancel` | 中止を要求する。`202` で今の状態（`cancelRequested: true`）。走っていなければ 409 |
+
+`device` を省略すると先頭のドライブ（無ければ既定のドライブ）。見つかったドライブと既定のドライブ以外は 400
+（任意のパスを libdiscid / cdparanoia へ渡さない）。
+
+### `POST /api/rip` の本文
+
+ダイアログが `rip_cd` に渡す `RipRequest` と同じ形で、省略できる項目に既定値がある。
+
+- `device?`、`format?`（`flac` 既定 / `mp3` / `alac` / `wav`）、`tracks?`（1 始まりのトラック番号。空ならリリースの全トラック）、
+  `release?`（`GET /api/disc/lookup` の候補をそのまま。無ければ「Track NN」で命名）、
+  `trackActions?`（`{ position, action: "import" | "skip" | "replace", replaceTrackId? }`）、`outputDir?`、`addToLibrary?`。
+- 検証（400）: トラック番号は 1〜99 で重複なし、`tracks` が空ならリリースが要る、`replace` には `replaceTrackId` が要る、
+  スキップを除いて 1 曲以上、`outputDir` は絶対パス。`outputDir` が無いときはライブラリのルート（整理先）が要る。
+- `outputDir` を省くとダイアログと同じくライブラリのルート配下へ整理して置き、ライブラリに追加する（`addToLibrary` は
+  `outputDir` を指定したときだけ効く。既定 true）。
+
+### 同時に 1 件だけ
+
+`AppCtx` が `RipJobs`（ジョブの状態 + ガード）を持ち、デスクトップの `rip_cd` コマンドと `POST /api/rip` の両方が
+`RipJobs::try_begin` で始める。走っている間はどちらから始めても 2 件目は断る（API は 409 `{ error, job }`、
+ダイアログは「別の CD 取り込みが進行中です」のエラー）。ジョブのハンドルを閉じずに落ちても（panic）`Drop` で失敗として閉じる。
+
+### 状態（`GET /api/rip`）
+
+`{ jobId, state, source, device, format, startedAt, finishedAt, total, current, tracks, cancelRequested, error,
+writtenFiles, addedTracks, replacedTracks, movedOldFiles, replaceErrors, importedTrackIds }`。
+
+- `state`: `idle` / `running` / `done` / `failed` / `cancelled`。`source`: `desktop` / `api`（デスクトップから始めた取り込みも見える）。
+- `tracks[]`: `{ position, label, state, percent, stage, outputPath }`。`state` は `pending` / `ripping` / `done` / `failed` / `cancelled`、
+  `percent` はトラック全体の 0〜100（読み取り 0〜90・エンコード開始で 90）、`stage` は `reading` / `encoding`。
+- `importedTrackIds`: ライブラリへ足した（置き換えた）曲の trackId。
+- 状態はプロセス内だけに持つ（再起動で `idle` に戻る）。
+
+### 進捗のイベント
+
+デスクトップが受け取っているのと同じ `rip-progress` を `EventSink` へ流す（`GET /api/events` で読める）。ペイロードは
+`kind` で分かれる: `start { total }` / `trackStart { index, total, label }` / `trackProgress { index, percent, stage }` /
+`trackDone { index, outputPath }` / `done { writtenFiles, addedTracks, replacedTracks, movedOldFiles, replaceErrors }`。
+`index` は読み取るトラック（スキップを除く）の 0 始まりの位置。
+
+API から始めた取り込みが失敗・中止で終わったときは `error { message }` も送る（デスクトップの画面もこれで失敗を表示する）。
+デスクトップから始めた取り込みの失敗は従来どおり `rip_cd` の戻り値で受け取るので、`error` は送らない（二重にしない）。
+API から始めた取り込みで曲が増えた・置き換わったときは `library-changed` も送る（画面の無いサーバーでは誰も読み直さないため）。
+
+### 中止
+
+`POST /api/rip/cancel` は旗を立てるだけで、リッパーがトラックの区切りで旗を見て止まる。Unix は読み取り中の cdparanoia も
+止める（`spawn` して 100 ms ごとに旗を見る）。Windows は IOCTL の読み取りを途中で止めないので、読み取り中のトラックを
+読み終えたところで止まる。中止までに取り込み終えたトラックはライブラリに残す。デスクトップの画面に中止ボタンは無い。
+
+### 認証
+
+- GET（ドライブ・ディスク・照会・状態）は `auth_guard` の既定どおり（LAN はトークンがあれば読める）。
+- `POST /api/rip` と `POST /api/rip/cancel` はライブラリへファイルと曲を足すので、LAN からは曲メタデータ・プレイリストの
+  書き込みと同じく **sync ロールの端末だけ**（`is_sync_write`。remote ロールは 403）。ループバックは従来どおり通る。
+- 任意の出力先 `outputDir` はこの PC のパスに書き込むので、この PC 自身からのリクエスト（接続元に加えて Host / Origin も
+  ループバック）でだけ受け付ける（LAN からは 403）。LAN からはライブラリのルートへの整理だけ。
+
+### ビルド
+
+CD 取り込み本体（`cd_ripper`、libdiscid）はデスクトップのビルドにしか無い。サーバー専用ビルド（`--no-default-features`）では
+`GET /api/disc*` と `POST /api/rip` は 501 を返す（本文の検証と 409 はそれより前に返す）。`GET /api/rip` は `idle`、
+`POST /api/rip/cancel` は 409。デスクトップのビルドを `--server --headless` で動かせば画面なしで取り込める。
+
+### MusicBrainz の TOC 照会
+
+`lookup_by_toc` が送る `toc` パラメータは `最初のトラック+最後のトラック+リードアウト+各オフセット`。以前は最初のトラック番号が
+抜けていて照会が外れていた（画面からは使っていなかった）。`DiscToc` に `firstTrack` と `offsets` を足して、TOC から照会できるようにした。

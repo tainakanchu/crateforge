@@ -5,6 +5,10 @@ export interface DiscToc {
   trackCount: number;
   trackLengthsSec: number[];
   totalSectors: number;
+  /** 最初のトラック番号 (通常 1)。MusicBrainz の TOC 照会用。 */
+  firstTrack?: number;
+  /** 各トラックの開始セクタ (リードイン 150 込み)。MusicBrainz の TOC 照会用。 */
+  offsets?: number[];
 }
 
 export interface ReleaseTrack {
@@ -94,4 +98,6 @@ export type RipProgress =
       movedOldFiles: string[];
       replaceErrors: string[];
     }
+  // API (`POST /api/rip`) から始めた取り込みが失敗・中止で終わったとき。
+  // デスクトップから始めた取り込みのエラーは `rip_cd` の戻り値で受け取る (このイベントは来ない)。
   | { kind: "error"; message: string };

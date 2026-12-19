@@ -5,7 +5,7 @@ pub mod toc;
 #[cfg(windows)]
 pub mod win_cd;
 
-pub use drives::list_cd_drives;
+pub use drives::{default_device, list_cd_drives};
 pub use ripper::rip_cd;
 pub use toc::{detect_disc, disc_present};
 

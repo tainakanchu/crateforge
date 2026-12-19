@@ -25,8 +25,10 @@ pub fn detect_disc(device: &str) -> Result<DiscToc, String> {
     let total_sectors = disc.sectors();
 
     let mut track_lengths_sec = Vec::with_capacity((last - first + 1) as usize);
+    let mut offsets = Vec::with_capacity((last - first + 1) as usize);
     for t in disc.tracks() {
         track_lengths_sec.push((t.sectors as u32) / 75);
+        offsets.push(t.offset as u32);
     }
 
     Ok(DiscToc {
@@ -36,6 +38,8 @@ pub fn detect_disc(device: &str) -> Result<DiscToc, String> {
         track_count: (last - first + 1) as usize,
         track_lengths_sec,
         total_sectors: total_sectors as u32,
+        first_track: first as u32,
+        offsets,
     })
 }
 
@@ -72,6 +76,8 @@ pub fn detect_disc(device: &str) -> Result<DiscToc, String> {
         track_count: count,
         track_lengths_sec,
         total_sectors: toc.leadout,
+        first_track: toc.first_track as u32,
+        offsets: toc.offsets.clone(),
     })
 }
 

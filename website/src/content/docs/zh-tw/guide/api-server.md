@@ -319,6 +319,24 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 - 請求在匯入完成前不會回應。大量匯入時請依資料夾分批。
 - 僅限 loopback 的端點（匯入與「轉換並取代」）在 `Host` 不是 `localhost` / `127.0.0.1` / `[::1]`，或帶有非 loopback 的 `Origin` 時，同樣回 `403`。請以 `http://127.0.0.1:<連接埠>` 或 `http://localhost:<連接埠>` 呼叫。
 
+### CD 擷取
+
+從這台 PC（伺服器）的 CD 光碟機，在沒有畫面的情況下擷取 CD。與桌面版「擷取 CD」使用相同的處理。
+
+- `GET /api/disc/drives` — CD 光碟機清單 `{ drives, default }`。
+- `GET /api/disc?device=` — 是否放入光碟（`present`），放入時回傳 TOC（`toc`：`musicbrainzId`、`trackCount`、`trackLengthsSec`、`offsets` 等）。
+- `GET /api/disc/lookup?device=` — MusicBrainz 的發行候選 `{ toc, source, candidates }`。先以 disc id 查詢，找不到時改以 TOC 查詢（`source` 為 `discId` / `toc` / `null`）。無法讀取光碟時為 `404`，無法連上 MusicBrainz 時為 `502`。
+- `POST /api/rip`（`{device?, format?, tracks?, release?, trackActions?, outputDir?, addToLibrary?}`） — 開始擷取，以 `202` 回傳 `{jobId, job}`。`format` 為 `flac`（預設）/ `mp3` / `alac` / `wav`，`tracks` 為從 1 起算的音軌編號（空白則為發行的全部音軌），`release` 直接傳入 `/api/disc/lookup` 的候選（沒有時檔名會像「Track 01」）。`trackActions` 為已匯入歌曲的處理方式：`{position, action: "import" | "skip" | "replace", replaceTrackId?}`。
+- `GET /api/rip` — 擷取狀態。`state`（`idle` / `running` / `done` / `failed` / `cancelled`）、`source`（`desktop` / `api`）、每個音軌的 `tracks`（`position`、`label`、`state`、`percent`、`stage`、`outputPath`）、`error`、`addedTracks` / `replacedTracks`、加入資料庫的歌曲 `importedTrackIds` 等。
+- `POST /api/rip/cancel` — 要求中止擷取（`202`）。會在下一個音軌之前停止（Linux / macOS 也會停止正在讀取的音軌）。已擷取的音軌會保留。未在擷取時為 `409`。
+
+- 省略 `device` 時使用第一台光碟機。`/api/disc/drives` 未列出的光碟機為 `400`。
+- 省略輸出位置 `outputDir` 時，會整理到資料庫根目錄（整理資料夾）下並加入資料庫。未設定整理資料夾時為 `400`。只有從這台 PC 呼叫時才能指定 `outputDir`（絕對路徑）（從 LAN 為 `403`）。
+- 同一時間只能擷取一張。擷取中（包含從桌面畫面開始的擷取）呼叫 `POST /api/rip` 會回傳 `409`（`job` 為目前狀態）。
+- 進度也會透過 `GET /api/events` 的 `rip-progress`（`start` / `trackStart` / `trackProgress` / `trackDone` / `done`）送出。從 API 開始的擷取失敗或中止時會送出 `error`。
+- 從 LAN 只有 sync 角色的權杖可以開始或中止（remote 角色為 `403`，狀態與光碟資訊可以讀取）。
+- 不含 GTK 的伺服器專用版本無法擷取 CD（`/api/disc*` 與 `POST /api/rip` 為 `501`）。
+
 ### 播放清單
 
 - `POST /api/playlists` — 新增建立
