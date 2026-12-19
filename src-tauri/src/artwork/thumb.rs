@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -507,25 +507,97 @@ pub async fn load(
     let fast = crate::rt::spawn_blocking(move || lookup(&p, bucket, d.as_deref()))
         .await
         .ok()?;
-    match fast {
-        Lookup::Hit(bytes, mime) => return Some((bytes, mime.to_string())),
-        Lookup::NoArt => return None,
-        Lookup::Miss(_) => {}
+    if let Lookup::Hit(bytes, mime) = fast {
+        return Some((bytes, mime.to_string()));
     }
-    let _permit = heavy_permits().acquire().await.ok()?;
-    crate::rt::spawn_blocking(move || {
-        // 枠を待っている間に、同じ曲/サイズの先行リクエストがキャッシュを書いた
-        // (or カバー無しと分かった) かもしれないので、重い処理の前にもう一度だけ見る。
-        // 一覧の同じジャケットが一斉に要求されたとき、抽出・縮小の重複を枠の数までに抑える。
-        let stamp = match lookup(&path, bucket, cache_dir.as_deref()) {
-            Lookup::Hit(bytes, mime) => return Some((bytes, mime.to_string())),
-            Lookup::NoArt => return None,
-            Lookup::Miss(stamp) => stamp,
+    let Lookup::Miss(stamp) = fast else {
+        return None;
+    };
+    // 同じ (曲, サイズ) の生成が進行中なら、その結果を待つ (singleflight)。
+    let key = cache_key(&path, stamp, bucket.unwrap_or(0));
+    in_flight()
+        .run(key, || async move {
+            let _permit = heavy_permits().acquire().await.ok()?;
+            crate::rt::spawn_blocking(move || {
+                // 枠を待っている間に、先行リクエストがキャッシュを書いた
+                // (or カバー無しと分かった) 場合に備えて、重い処理の前にもう一度だけ見る。
+                let stamp = match lookup(&path, bucket, cache_dir.as_deref()) {
+                    Lookup::Hit(bytes, mime) => return Some((bytes, mime.to_string())),
+                    Lookup::NoArt => return None,
+                    Lookup::Miss(stamp) => stamp,
+                };
+                produce(&path, stamp, bucket, cache_dir.as_deref())
+            })
+            .await
+            .ok()?
+        })
+        .await
+}
+
+/// 同じキーの処理が同時に走らないよう 1 回にまとめる (singleflight)。
+/// 最初の呼び出しが `f` を実行し、同じキーの他の呼び出しはその結果 (成功・失敗とも) を待って受け取る。
+/// 実行中の呼び出しがキャンセルされたら、待っていた呼び出しのどれかが代わりに実行する。
+/// 進行中エントリは最後の呼び出しが抜けるとき (パニック・キャンセル含む) に Drop で必ず外れる。
+struct SingleFlight<T> {
+    map: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::OnceCell<T>>>>,
+}
+
+struct FlightGuard<'a, T> {
+    owner: &'a SingleFlight<T>,
+    key: String,
+    cell: Option<Arc<tokio::sync::OnceCell<T>>>,
+}
+
+impl<T> Drop for FlightGuard<'_, T> {
+    fn drop(&mut self) {
+        let mut map = self.owner.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cell) = self.cell.take() {
+            // 参照が「マップ + この呼び出し」だけなら、最後の 1 人なので外す。
+            // 参加はマップのロック下で clone するので、ここでの判定は競合しない。
+            if Arc::strong_count(&cell) <= 2 {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl<T: Clone> SingleFlight<T> {
+    fn new() -> Self {
+        Self {
+            map: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    async fn run<F, Fut>(&self, key: String, f: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let cell = {
+            let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(key.clone()).or_default().clone()
         };
-        produce(&path, stamp, bucket, cache_dir.as_deref())
-    })
-    .await
-    .ok()?
+        let guard = FlightGuard {
+            owner: self,
+            key,
+            cell: Some(cell),
+        };
+        // ローカルに Arc を残さない (残すと Drop 側の参照数判定がずれる)。
+        let cell = guard.cell.as_ref().expect("set above");
+        cell.get_or_init(f).await.clone()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+type ThumbResult = Option<(Vec<u8>, String)>;
+
+fn in_flight() -> &'static SingleFlight<ThumbResult> {
+    static F: OnceLock<SingleFlight<ThumbResult>> = OnceLock::new();
+    F.get_or_init(SingleFlight::new)
 }
 
 #[cfg(test)]
@@ -837,5 +909,102 @@ mod tests {
             older_than(mtime(&recent), now, HOUR / 2),
             "1 日以内なら書かない"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn singleflight_runs_generator_once_for_same_key() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sf = Arc::new(SingleFlight::<Option<u32>>::new());
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let (sf, count) = (sf.clone(), count.clone());
+            handles.push(tokio::spawn(async move {
+                sf.run("k".into(), || async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Some(7)
+                })
+                .await
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.unwrap(), Some(7));
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(sf.len(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn singleflight_different_keys_both_generate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sf = Arc::new(SingleFlight::<Option<u32>>::new());
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for k in ["a", "b"] {
+            let (sf, count) = (sf.clone(), count.clone());
+            handles.push(tokio::spawn(async move {
+                sf.run(k.into(), || async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Some(1)
+                })
+                .await
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(sf.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn singleflight_error_result_is_shared_and_cleaned_up() {
+        let sf = SingleFlight::<Result<u32, String>>::new();
+        let r = sf
+            .run("k".into(), || async { Err("boom".to_string()) })
+            .await;
+        assert_eq!(r, Err("boom".to_string()));
+        assert_eq!(sf.len(), 0);
+        // 失敗後の次の呼び出しは改めて実行される。
+        let r = sf.run("k".into(), || async { Ok(1) }).await;
+        assert_eq!(r, Ok(1));
+        assert_eq!(sf.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn singleflight_cleans_up_on_cancel_and_waiter_takes_over() {
+        let sf = Arc::new(SingleFlight::<u32>::new());
+        // 先頭がキャンセルされたら掃除される。
+        let sf2 = sf.clone();
+        let leader = tokio::spawn(async move {
+            sf2.run("k".into(), || async {
+                std::future::pending::<()>().await;
+                0
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // 待機側が引き継いで実行する。
+        let sf3 = sf.clone();
+        let waiter = tokio::spawn(async move { sf3.run("k".into(), || async { 9 }).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        leader.abort();
+        assert_eq!(waiter.await.unwrap(), 9);
+        assert_eq!(sf.len(), 0);
+        // キャンセルのみのケース。
+        let sf4 = sf.clone();
+        let only = tokio::spawn(async move {
+            sf4.run("z".into(), || async {
+                std::future::pending::<()>().await;
+                0
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        only.abort();
+        let _ = only.await;
+        assert_eq!(sf.len(), 0);
     }
 }
