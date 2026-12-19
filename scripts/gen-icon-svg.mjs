@@ -16,7 +16,16 @@
 //                                 広げたホイール + ワードマーク + LP の hero の文言。PNG は
 //                                 `pnpm gen:og` (= このスクリプト → rsvg-convert) で site/assets/og.png に。
 //                                 文字は Noto Sans CJK JP (flake の devShell / fontconfig で入るもの) で描く。
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+//   src-tauri/icons/Crateforge.icon/            macOS 26 以降の Liquid Glass アイコン (Icon Composer 形式。
+//   clients/apps/mobile/assets/crateforge.icon/ icon.json + Assets/ring.svg)。背景のタイルは描かず fill で指定し、
+//                                 角丸の形と光沢・影は OS が付ける。macOS 版は CI (release.yml の build-macos) で
+//                                 actool により Assets.car にしてから同梱する。モバイル版は iOS の ios.icon。
+//
+//   node scripts/gen-icon-svg.mjs --mobile-png   (= `pnpm gen:mobile-icons`)
+//     上に加えて、clients/apps/mobile/assets/images/ のアイコン PNG を rsvg-convert で書き出す
+//     (icon.png / android-icon-{foreground,background,monochrome}.png / favicon.png / splash-icon.png)。
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -155,3 +164,68 @@ ${iconAt(72, 72)}
 </svg>
 `;
 out("site/assets/og-card.svg", og);
+
+// ---- Liquid Glass (Icon Composer 形式の .icon) ----
+// .icon は icon.json + Assets/ のフォルダ。icon.json の書式は Apple が公開していないので、Icon Composer が
+// 書き出す形に合わせている。groups / layers は配列の先頭が一番手前。層は平らな単色にする (影・光沢は OS)。
+// 背景 fill はライトもダークも今のタイルの色 (--cm-bg-2)。ライト用の色は Icon Composer で決める想定。
+// icon.json は JSON なので「手で編集しないで」のコメントは ring.svg にだけ入れる。
+const ringSvg = `${header}
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${S} ${S}" width="${S}" height="${S}">
+${ring}
+</svg>
+`;
+/** "#rrggbb" → Icon Composer の "srgb:r,g,b,1.0"。 */
+const srgb = (hex) =>
+  "srgb:" +
+  [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(5)).join(",") +
+  ",1.00000";
+const iconJson =
+  JSON.stringify(
+    {
+      fill: { solid: srgb(bg) },
+      "fill-specializations": [{ appearance: "dark", value: { solid: srgb(bg) } }],
+      groups: [
+        {
+          name: "ring",
+          layers: [{ "image-name": "ring.svg", name: "ring" }],
+          shadow: { kind: "neutral", opacity: 0.5 },
+          translucency: { enabled: true, value: 0.3 },
+        },
+      ],
+      "supported-platforms": { squares: "shared" },
+    },
+    null,
+    2,
+  ) + "\n";
+for (const dir of ["src-tauri/icons/Crateforge.icon", "clients/apps/mobile/assets/crateforge.icon"]) {
+  // 古い層の画像が残らないよう、Assets/ は作り直す。
+  rmSync(root + dir + "/Assets", { recursive: true, force: true });
+  out(`${dir}/icon.json`, iconJson);
+  out(`${dir}/Assets/ring.svg`, ringSvg);
+}
+
+// ---- モバイル (Expo) のアイコン PNG ----
+if (process.argv.includes("--mobile-png")) {
+  const img = "clients/apps/mobile/assets/images/";
+  const png = (p, svg, px) => {
+    execFileSync("rsvg-convert", ["-w", String(px), "-h", String(px), "-o", root + p], { input: svg });
+    console.log("wrote", p);
+  };
+  const svgDoc = (body, viewBox = `0 0 ${S} ${S}`) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" width="${S}" height="${S}">\n${body}\n</svg>\n`;
+  // Android のアダプティブアイコン: 108dp のキャンバスのうち、どの形のマスクでも切れないのは
+  // 中央の直径 66dp の円。輪の外径 (2 × r1) をそこに収める。
+  const k = (S * 66) / 108 / (2 * r1);
+  const fitted = (body) => `  <g transform="translate(${c0} ${c0}) scale(${k.toFixed(5)}) translate(${-c0} ${-c0})">\n${body}\n  </g>`;
+  const whiteRing = hues.map((_, i) => `  <path d="${seg(i + 1)}" fill="#ffffff"/>`).join("\n");
+  // icon.png は背景いっぱいの正方形 (角丸は iOS / ランチャーが付ける。iOS は透明・角丸の描き込みを嫌う)。
+  png(img + "icon.png", svgDoc(`  <rect width="${S}" height="${S}" fill="${bg}"/>\n${ring}`), S);
+  png(img + "android-icon-foreground.png", svgDoc(fitted(ring)), S);
+  png(img + "android-icon-background.png", svgDoc(`  <rect width="${S}" height="${S}" fill="${bg}"/>`), S);
+  png(img + "android-icon-monochrome.png", svgDoc(fitted(whiteRing)), S);
+  // favicon / splash は輪だけ (透明の背景、どちらも従来どおり 1024px)。下地なしのマーク (logo.svg) と同じ切り取り。
+  const markVB = `${c0 - r1 - 8} ${c0 - r1 - 8} ${2 * r1 + 16} ${2 * r1 + 16}`;
+  png(img + "favicon.png", svgDoc(ring, markVB), S);
+  png(img + "splash-icon.png", svgDoc(ring, markVB), S);
+}
