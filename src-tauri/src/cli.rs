@@ -30,6 +30,10 @@ Usage:
   crateforge pair list [OPTIONS]       List pending pairing requests of the running instance
   crateforge pair approve <CODE> [--role remote|sync] [OPTIONS]
                                        Approve a pairing request of the running instance
+  crateforge relocate --from <PREFIX> --to <PREFIX> [--dry-run] [OPTIONS]
+                                       Rewrite the file paths of tracks under PREFIX (files are not moved)
+  crateforge relocate suggest [OPTIONS]
+                                       List folders that hold many missing tracks (candidates for --from)
   crateforge autostart enable|disable|status
                                        Start `crateforge --server` at login (or stop doing so)
   crateforge --help | --version
@@ -40,11 +44,12 @@ Server options:
   --lan | --no-lan     Expose to the LAN or not (default: the saved setting)
   --data-dir <PATH>    Use PATH for the library database, cache and logs
 
-Pair options:
+Pair / relocate options:
   --port <N>           Port of the running instance (default: the running server's port)
   --data-dir <PATH>    Data directory of the running instance
 
 Exit codes (pair): 0 = ok, 2 = code not found, 3 = cannot connect to the server, 1 = other errors
+Exit codes (relocate): 0 = ok, 3 = cannot connect to the server, 1 = other errors (e.g. invalid prefix)
 Exit codes (autostart): 0 = ok, 1 = error
 ";
 
@@ -57,6 +62,10 @@ Usage:
   crateforge pair list [OPTIONS]       List pending pairing requests of the running instance
   crateforge pair approve <CODE> [--role remote|sync] [OPTIONS]
                                        Approve a pairing request of the running instance
+  crateforge relocate --from <PREFIX> --to <PREFIX> [--dry-run] [OPTIONS]
+                                       Rewrite the file paths of tracks under PREFIX (files are not moved)
+  crateforge relocate suggest [OPTIONS]
+                                       List folders that hold many missing tracks (candidates for --from)
   crateforge --help | --version
 
 Server options:
@@ -65,11 +74,12 @@ Server options:
   --lan | --no-lan     Expose to the LAN or not (default: the saved setting)
   --data-dir <PATH>    Use PATH for the library database, cache and logs
 
-Pair options:
+Pair / relocate options:
   --port <N>           Port of the running instance (default: the running server's port)
   --data-dir <PATH>    Data directory of the running instance
 
 Exit codes (pair): 0 = ok, 2 = code not found, 3 = cannot connect to the server, 1 = other errors
+Exit codes (relocate): 0 = ok, 3 = cannot connect to the server, 1 = other errors (e.g. invalid prefix)
 ";
 
 /// 使い方の誤りの終了コード (sysexits の EX_USAGE)。`pair` の 2 / 3 と区別するため。
@@ -131,6 +141,15 @@ pub enum Command {
         args: PairArgs,
     },
     Autostart(AutostartAction),
+    /// `relocate --from <p> --to <p> [--dry-run]`: 起動中のインスタンスでパスを一括で付け替える。
+    Relocate {
+        from: String,
+        to: String,
+        dry_run: bool,
+        args: PairArgs,
+    },
+    /// `relocate suggest`: 付け替え元の候補を出す。
+    RelocateSuggest(PairArgs),
 }
 
 /// `--name value` / `--name=value` の値を取り出す。`it` は `--name` の次の位置を指す。
@@ -159,6 +178,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--version") | Some("-V") => return Ok(Command::Version),
         Some("pair") => return parse_pair(&rest[1..]),
         Some("autostart") => return parse_autostart(&rest[1..]),
+        Some("relocate") => return parse_relocate(&rest[1..]),
         _ => {}
     }
     // `--server` (または `--server` 専用の `--headless`) があるときだけサーバー起動として厳密に解析する。
@@ -272,6 +292,46 @@ fn parse_pair(rest: &[String]) -> Result<Command, String> {
             args,
         }),
         other => Err(format!("unknown pair subcommand: {other} (list | approve)")),
+    }
+}
+
+fn parse_relocate(rest: &[String]) -> Result<Command, String> {
+    let suggest = rest.first().map(String::as_str) == Some("suggest");
+    let mut args = PairArgs::default();
+    let mut from: Option<String> = None;
+    let mut to: Option<String> = None;
+    let mut dry_run = false;
+    let mut it = rest[usize::from(suggest)..].iter();
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (arg.as_str(), None),
+        };
+        match name {
+            "--port" => args.port = Some(parse_port(take_value(name, inline, &mut it)?)?),
+            "--data-dir" => args.data_dir = Some(PathBuf::from(take_value(name, inline, &mut it)?)),
+            "--from" if !suggest => from = Some(take_value(name, inline, &mut it)?.to_string()),
+            "--to" if !suggest => to = Some(take_value(name, inline, &mut it)?.to_string()),
+            "--dry-run" if !suggest && inline.is_none() => dry_run = true,
+            flag if flag.starts_with('-') => return Err(format!("unknown argument: {flag}")),
+            extra => return Err(format!("unexpected argument: {extra}")),
+        }
+    }
+    if suggest {
+        return Ok(Command::RelocateSuggest(args));
+    }
+    match (from, to) {
+        (Some(from), Some(to)) if !from.trim().is_empty() && !to.trim().is_empty() => {
+            Ok(Command::Relocate {
+                from,
+                to,
+                dry_run,
+                args,
+            })
+        }
+        _ => {
+            Err("relocate requires --from <PREFIX> and --to <PREFIX> (or: relocate suggest)".into())
+        }
     }
 }
 
@@ -485,6 +545,13 @@ pub fn dispatch() -> Dispatch {
         }
         Command::PairList(args) => pair_list(&args),
         Command::PairApprove { code, role, args } => pair_approve(&code, role, &args),
+        Command::Relocate {
+            from,
+            to,
+            dry_run,
+            args,
+        } => relocate(&from, &to, dry_run, &args),
+        Command::RelocateSuggest(args) => relocate_suggest(&args),
     })
 }
 
@@ -770,6 +837,118 @@ fn pair_approve(code: &str, role: DeviceRole, args: &PairArgs) -> i32 {
     }
 }
 
+// ───────────────────────── relocate (パスの一括付け替え) ─────────────────────────
+
+/// `relocate`: 起動中のサーバーの `POST /api/admin/library/relocate` を叩く。
+/// DB を直接書き換えない (起動中のサーバーが同じ DB を開いているので、書き込みと通知・操作履歴を
+/// サーバー側の 1 か所に集める)。
+fn relocate(from: &str, to: &str, dry_run: bool, args: &PairArgs) -> i32 {
+    let client = match AdminClient::new(args) {
+        Ok(c) => c,
+        Err(e) => return report(e, Path::new("")),
+    };
+    let body = serde_json::json!({ "from": from, "to": to, "dryRun": dry_run });
+    match client.send(
+        reqwest::Method::POST,
+        "/api/admin/library/relocate",
+        Some(body),
+    ) {
+        Ok((200, r)) => {
+            print!("{}", format_relocate_report(&r));
+            0
+        }
+        Ok((400, r)) => {
+            crate::elog!(
+                "crateforge: {}",
+                r["error"].as_str().unwrap_or("invalid request")
+            );
+            1
+        }
+        Ok((status, body)) => report(AdminError::Http(status, body.to_string()), &client.data_dir),
+        Err(e) => report(e, &client.data_dir),
+    }
+}
+
+/// `relocate` の応答を人が読む形にする。
+fn format_relocate_report(r: &serde_json::Value) -> String {
+    let n = |k: &str| r[k].as_u64().unwrap_or(0);
+    let s = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+    let mut out = String::new();
+    let dry = r["dryRun"].as_bool().unwrap_or(true);
+    out.push_str(&format!("{} -> {}\n", s(&r["from"]), s(&r["to"])));
+    out.push_str(&format!(
+        "matched: {}  exists: {}  missing: {}  conflicts: {}\n",
+        n("matched"),
+        n("exists"),
+        n("missing"),
+        n("conflicts")
+    ));
+    for p in r["samples"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {} {} -> {}\n",
+            if p["exists"].as_bool() == Some(true) {
+                "ok "
+            } else {
+                "-- "
+            },
+            s(&p["from"]),
+            s(&p["to"])
+        ));
+    }
+    for p in r["conflictSamples"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  skip {} (in use: {})\n",
+            s(&p["from"]),
+            s(&p["to"])
+        ));
+    }
+    if let Some(root) = r["libraryRoot"].as_object() {
+        out.push_str(&format!(
+            "library root: {} -> {}\n",
+            s(&root["from"]),
+            s(&root["to"])
+        ));
+    }
+    if dry {
+        out.push_str("dry run: nothing was changed\n");
+    } else {
+        out.push_str(&format!("updated: {}\n", n("updated")));
+    }
+    out
+}
+
+/// `relocate suggest`: 付け替え元の候補を出す。
+fn relocate_suggest(args: &PairArgs) -> i32 {
+    let client = match AdminClient::new(args) {
+        Ok(c) => c,
+        Err(e) => return report(e, Path::new("")),
+    };
+    match client.send(
+        reqwest::Method::GET,
+        "/api/admin/library/relocate/suggestions",
+        None,
+    ) {
+        Ok((200, body)) => {
+            let items = body.as_array().cloned().unwrap_or_default();
+            if items.is_empty() {
+                println!("no missing tracks");
+                return 0;
+            }
+            println!("{:>7}  PREFIX", "MISSING");
+            for it in items {
+                println!(
+                    "{:>7}  {}",
+                    it["count"].as_u64().unwrap_or(0),
+                    it["prefix"].as_str().unwrap_or("")
+                );
+            }
+            0
+        }
+        Ok((status, body)) => report(AdminError::Http(status, body.to_string()), &client.data_dir),
+        Err(e) => report(e, &client.data_dir),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -964,6 +1143,95 @@ mod tests {
                 },
             })
         );
+    }
+
+    #[test]
+    fn relocate_commands() {
+        assert_eq!(
+            parse(&argv(&[
+                "relocate",
+                "--from",
+                "D:\\Music",
+                "--to=/srv/music"
+            ])),
+            Ok(Command::Relocate {
+                from: "D:\\Music".into(),
+                to: "/srv/music".into(),
+                dry_run: false,
+                args: PairArgs::default(),
+            })
+        );
+        assert_eq!(
+            parse(&argv(&[
+                "relocate",
+                "--dry-run",
+                "--to",
+                "/b",
+                "--from",
+                "/a",
+                "--port",
+                "8788",
+                "--data-dir",
+                "/d"
+            ])),
+            Ok(Command::Relocate {
+                from: "/a".into(),
+                to: "/b".into(),
+                dry_run: true,
+                args: PairArgs {
+                    port: Some(8788),
+                    data_dir: Some(PathBuf::from("/d")),
+                },
+            })
+        );
+        assert_eq!(
+            parse(&argv(&["relocate", "suggest", "--port=9000"])),
+            Ok(Command::RelocateSuggest(PairArgs {
+                port: Some(9000),
+                data_dir: None,
+            }))
+        );
+    }
+
+    #[test]
+    fn relocate_rejects_bad_args() {
+        assert!(parse(&argv(&["relocate"])).is_err());
+        assert!(parse(&argv(&["relocate", "--from", "/a"])).is_err());
+        assert!(parse(&argv(&["relocate", "--to", "/b"])).is_err());
+        assert!(parse(&argv(&["relocate", "--from", "", "--to", "/b"])).is_err());
+        assert!(parse(&argv(&["relocate", "--from"])).is_err());
+        assert!(parse(&argv(&["relocate", "--from", "/a", "--to", "/b", "x"])).is_err());
+        assert!(parse(&argv(&[
+            "relocate", "--from", "/a", "--to", "/b", "--bogus"
+        ]))
+        .is_err());
+        assert!(parse(&argv(&[
+            "relocate",
+            "--from",
+            "/a",
+            "--to",
+            "/b",
+            "--dry-run=1"
+        ]))
+        .is_err());
+        assert!(parse(&argv(&["relocate", "suggest", "--from", "/a"])).is_err());
+        assert!(parse(&argv(&["relocate", "suggest", "extra"])).is_err());
+    }
+
+    #[test]
+    fn relocate_report_is_readable() {
+        let r = serde_json::json!({
+            "from": "D:\\Music", "to": "/srv/music", "dryRun": true,
+            "matched": 2, "exists": 1, "missing": 0, "conflicts": 1, "updated": 0,
+            "samples": [{ "trackId": 1, "from": "D:\\Music\\a.mp3", "to": "/srv/music/a.mp3", "exists": true }],
+            "conflictSamples": [{ "trackId": 2, "from": "D:\\Music\\b.mp3", "to": "/srv/music/b.mp3", "exists": false }],
+            "libraryRoot": null
+        });
+        let out = format_relocate_report(&r);
+        assert!(out.contains("matched: 2  exists: 1  missing: 0  conflicts: 1"));
+        assert!(out.contains("/srv/music/a.mp3"));
+        assert!(out.contains("skip"));
+        assert!(out.ends_with("dry run: nothing was changed\n"));
     }
 
     #[test]

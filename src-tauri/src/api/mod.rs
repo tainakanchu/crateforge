@@ -1030,6 +1030,20 @@ pub fn router(state: ApiState) -> Router {
             )),
         )
         .route(
+            "/api/admin/library/relocate",
+            post(admin::relocate_library).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin::admin_guard,
+            )),
+        )
+        .route(
+            "/api/admin/library/relocate/suggestions",
+            get(admin::relocate_suggestions).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin::admin_guard,
+            )),
+        )
+        .route(
             "/api/admin/pair/pending",
             get(admin::pending_pairings).route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
