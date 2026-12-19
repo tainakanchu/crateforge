@@ -10,10 +10,31 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
-- rbx-cli を新しいバージョンに更新したとき、古いバージョンの rbx-cli を自動で削除するようにしました
-- 仕様変更: Windows 版のメインウィンドウで OS のタイトルバーをなくし、ツールバーをタイトルバーとして使うようにしました（余白のドラッグで移動・ダブルクリックで最大化、右上に最小化 / 最大化 / 閉じる。macOS / Linux は変更なし）
-- macOS 26 以降で Liquid Glass のアプリアイコンを表示するようにしました（古い macOS は従来のアイコン）
-- スマホアプリのアイコンを新しいロゴにしました
+## [v0.27.0] - 2026-12-19
+
+### 日本語
+
+#### 仕様変更
+- **Windows 版のメインウィンドウで OS のタイトルバーをなくし、ツールバーをタイトルバーとして使うようにした**: ツールバーとサイドバー上部の余白をドラッグするとウィンドウを動かせ、ダブルクリックで最大化 / 元に戻す。右上に最小化・最大化・閉じるのボタンを置いた（閉じるは従来どおり、設定によってはトレイに残る）。Windows のスナップ（画面端へのドラッグ）・端でのリサイズ・影はそのまま。最大化ボタンにマウスを乗せたときのスナップ レイアウトは出ない。更新のバナーはツールバーの下に出る。macOS / Linux は変更なし。 (#345)
+
+#### デスクトップ
+- **macOS 26 以降で Liquid Glass のアプリアイコンを表示するようにした**: Dock などで、ライト・ダーク・ティントの表示に合わせたアイコンになる。macOS 15 以前は従来のアイコンのまま。 (#344)
+- **USB 書き出しの rbx-cli を新しい版に更新したとき、古い版を自動で削除するようにした**: 取得し直したときと、起動後に初めて rbx-cli を使うときに、使っている版以外の古い版のフォルダを消す。環境変数などで別の rbx-cli を指定しているときは、そのフォルダは消さない。 (#343)
+
+#### モバイル（フルビルド）
+- **アプリのアイコンとスプラッシュ画面のロゴを、デスクトップと同じ新しいロゴ（Camelot のリング）にした**: iOS 26 以降では Liquid Glass のアイコンになる。Android はアダプティブ アイコンとテーマ アイコン（単色）にも対応。 (#344)
+
+### English
+
+#### Spec changes
+- **On Windows, the main window no longer has the OS title bar; the toolbar now serves as the title bar**: drag empty space in the toolbar or the top of the sidebar to move the window, and double-click it to maximize / restore. Minimize, maximize and close buttons sit at the top right (close behaves as before, so with the setting on the app stays in the tray). Windows snapping (dragging to a screen edge), resizing from the edges and the window shadow still work. Hovering the maximize button does not show Snap Layouts. The update banner now appears below the toolbar. No change on macOS / Linux. (#345)
+
+#### Desktop
+- **On macOS 26 and later, the app icon is now a Liquid Glass icon**: in the Dock and elsewhere it follows the light, dark and tinted appearances. macOS 15 and earlier keep the previous icon. (#344)
+- **Updating rbx-cli for USB export now deletes older rbx-cli versions automatically**: when rbx-cli is downloaded again, and the first time rbx-cli is used after startup, folders of versions other than the one in use are removed. A folder holding an rbx-cli specified by an override (such as an environment variable) is never removed. (#343)
+
+#### Mobile (full build)
+- **The app icon and splash logo now use the new logo (the Camelot ring), matching the desktop**: on iOS 26 and later it is a Liquid Glass icon. On Android it also supports adaptive icons and themed (monochrome) icons. (#344)
 
 ## [v0.26.0] - 2026-12-18
 
