@@ -23,6 +23,12 @@
 //!   解析ファイルが変わった曲だけ、rbx-cli が USB 上のキュー / グリッドを残してリクエストの
 //!   cues / beatGrid を無視する。その 1 回の同期だけで、次の同期では (CDJ で再び変えない限り)
 //!   Traktor の内容が書かれる。
+//! - **対象のプレーヤー**: 「古い機種」(`TargetPlayer::Legacy`。CDJ-350・XDJ-RX 初代・CDJ-900/2000
+//!   など FLAC / ALAC を再生できない機種) のときだけ `options.convert: "aiff"` を送る。rbxport は
+//!   MP3・整数 PCM の WAV / AIFF 以外 (FLAC・ALAC・AAC など) を USB 上で AIFF に変換する
+//!   (元のファイルは変えない)。「最近の機種」では送らない (変換しない)。どの曲をどの形式で
+//!   書いたかは rbxport の同期マニフェストが曲ごとに覚えていて、プロファイルを切り替えると
+//!   該当曲を変換し直す / 元の形式でコピーし直す。
 //! - **見つからないファイル** も (パスがあれば) そのまま送り、件数と例をレポートする。
 //!   以前この USB に書き出した曲なら、rbx-cli が USB 上の既存のコピーをそのまま残す
 //!   (`items[].status: "kept"` + 警告。書き出しは続く)。ここで落とすと「今回の内容に無い曲」
@@ -38,8 +44,10 @@ use crate::models::{Playlist, Track};
 use crate::traktor_nml::mapping::{map_entry, CodecOffsets};
 use crate::traktor_nml::{Lookup, MatchKind, NmlIndex};
 
+use super::compat::{AudioFacts, ConversionEstimate, ConversionTally};
 use super::wire::{
-    ExportOptions, ExportRequest, OnDeviceChanges, PlaylistInput, TrackInput, PROTOCOL_VERSION,
+    ConvertFormat, ExportOptions, ExportRequest, OnDeviceChanges, PlaylistInput, TrackInput,
+    PROTOCOL_VERSION,
 };
 
 /// スマートプレイリストを全件評価するための上限 (実質無制限)。
@@ -72,6 +80,19 @@ pub struct UsbExportOptions {
     /// CDJ で変更したキュー / グリッドを優先する (`onDeviceChanges: "keepDevice"`)。
     /// false なら `"overwrite"` (Traktor のキュー / グリッドで上書き)。
     pub keep_device_changes: bool,
+    /// 対象のプレーヤー。`Legacy` なら `options.convert: "aiff"` を送る。
+    pub target_player: TargetPlayer,
+}
+
+/// USB を挿すプレーヤーの世代。
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetPlayer {
+    /// CDJ-3000 など最近の機種。変換しない (従来どおり)。
+    #[default]
+    Modern,
+    /// CDJ-350・XDJ-RX (初代)・CDJ-900/2000・XDJ-700 など。FLAC・ALAC などを AIFF に変換する。
+    Legacy,
 }
 
 impl Default for UsbExportOptions {
@@ -86,6 +107,7 @@ impl Default for UsbExportOptions {
             prune: true,
             device_name: None,
             keep_device_changes: false,
+            target_player: TargetPlayer::Modern,
         }
     }
 }
@@ -128,6 +150,8 @@ pub struct BuildReport {
     pub missing_examples: Vec<String>,
     pub traktor: Option<TraktorReport>,
     pub warnings: Vec<String>,
+    /// 古い機種のときだけ: AIFF に変換される見込みの曲数と増えるサイズ (DB の値から推定)。
+    pub conversion: Option<ConversionEstimate>,
 }
 
 pub struct Built {
@@ -476,6 +500,7 @@ pub fn build_request(
     let mut by_path: HashMap<String, String> = HashMap::new();
     let mut track_ids: HashSet<u64> = HashSet::new();
     let mut inputs: Vec<TrackInput> = Vec::with_capacity(tb.order.len());
+    let mut conversion = ConversionTally::default();
     for tid in &tb.order {
         let Some(t) = tb.tracks.get(tid) else {
             continue;
@@ -506,6 +531,17 @@ pub fn build_request(
         if let Some(existing) = by_path.get(path) {
             refs.insert(*tid, existing.clone());
             continue;
+        }
+        if size.is_some() {
+            conversion.add(&AudioFacts {
+                path,
+                codec: t.codec.as_deref(),
+                sample_rate_hz: t.sample_rate_hz,
+                bit_depth: t.bit_depth,
+                channels: t.channels,
+                duration_ms: t.total_time_ms,
+                file_size: size,
+            });
         }
         let pid = t
             .persistent_id
@@ -623,6 +659,9 @@ pub fn build_request(
         );
     }
     report.traktor = traktor_report;
+    if opts.target_player == TargetPlayer::Legacy {
+        report.conversion = Some(conversion.finish());
+    }
 
     let device_name = opts
         .device_name
@@ -642,6 +681,10 @@ pub fn build_request(
                 OnDeviceChanges::KeepDevice
             } else {
                 OnDeviceChanges::Overwrite
+            },
+            convert: match opts.target_player {
+                TargetPlayer::Modern => None,
+                TargetPlayer::Legacy => Some(ConvertFormat::Aiff),
             },
         },
         tracks: inputs,
@@ -1072,6 +1115,41 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&built.request.options).unwrap()["onDeviceChanges"],
             "overwrite"
+        );
+        // 既定 (最近の機種) は変換しない: convert を送らない。
+        assert_eq!(built.request.options.convert, None);
+        assert!(serde_json::to_value(&built.request.options)
+            .unwrap()
+            .get("convert")
+            .is_none());
+
+        // 「古い機種」: convert: "aiff" だけが加わり、曲などは同じ。
+        let legacy = UsbExportOptions {
+            target_player: TargetPlayer::Legacy,
+            ..opts.clone()
+        };
+        let old = build_request(
+            &f.db,
+            &legacy,
+            Some(TraktorInput {
+                nml_path: "/x/collection.nml".into(),
+                index: &idx,
+            }),
+            &existing(&["/music/a.mp3", "/music/b.flac", "/music/d.wav"]),
+        )
+        .unwrap();
+        assert_eq!(old.request.options.convert, Some(ConvertFormat::Aiff));
+        // 変換の見込みは古い機種のときだけ。b.flac (見つかった FLAC) が対象。
+        assert_eq!(built.report.conversion, None);
+        assert_eq!(old.report.conversion.as_ref().map(|c| c.tracks), Some(1));
+        assert_eq!(
+            serde_json::to_value(&old.request.options).unwrap()["convert"],
+            "aiff"
+        );
+        assert_eq!(old.request.tracks, built.request.tracks);
+        assert_eq!(
+            old.request.options.on_device_changes,
+            OnDeviceChanges::Overwrite
         );
     }
 

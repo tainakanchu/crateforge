@@ -31,6 +31,7 @@ import type {
   UsbExportError,
   UsbExportOptions,
   UsbExportResult,
+  TargetPlayer,
 } from "../types";
 import {
   DEFAULT_FIELDS,
@@ -62,6 +63,10 @@ export interface UsbExportSettings {
   mp3OffsetMs: number;
   /** CDJ で変更したキュー / グリッドを優先する (rbx-cli `onDeviceChanges: "keepDevice"`)。既定 false。 */
   keepDeviceChanges: boolean;
+  /** 最後に選んだ対象のプレーヤー (USB ごとの記録が無いときに使う)。既定 modern。 */
+  targetPlayer: TargetPlayer;
+  /** USB ごとの対象のプレーヤー (キーはボリューム名。`targetPlayerKey`)。 */
+  targetPlayerByDevice: Record<string, TargetPlayer>;
 }
 
 export const DEFAULT_USB_EXPORT_SETTINGS: UsbExportSettings = {
@@ -72,6 +77,8 @@ export const DEFAULT_USB_EXPORT_SETTINGS: UsbExportSettings = {
   deviceName: "",
   mp3OffsetMs: 0,
   keepDeviceChanges: false,
+  targetPlayer: "modern",
+  targetPlayerByDevice: {},
 };
 
 // USB 書き出しの進捗 — セッション専用・永続化しない (浮遊ステータスカード / ダイアログ共用)。
@@ -1157,7 +1164,7 @@ export const useStore = create<AppState>()(
       name: "itunes-viewer-settings",
       // 永続化対象が変わっていない set() (再生位置の更新など) では書き込まない (#293)。
       storage: skipUnchangedStorage(createJSONStorage<PersistedSettings>(() => localStorage)!),
-      version: 25,
+      version: 26,
       partialize: (state) =>
         ({
           fields: state.fields,
@@ -1374,7 +1381,10 @@ export const useStore = create<AppState>()(
               typeof u.mp3OffsetMs === "number" && Number.isFinite(u.mp3OffsetMs)
                 ? u.mp3OffsetMs
                 : d.mp3OffsetMs,
-          } satisfies Omit<UsbExportSettings, "keepDeviceChanges">;
+          } satisfies Omit<
+            UsbExportSettings,
+            "keepDeviceChanges" | "targetPlayer" | "targetPlayerByDevice"
+          >;
         }
         // v23: USB 書き出しの「CDJ で変更したキュー/グリッドを優先する」。既定 false で補完。
         if (version < 23 && persisted && typeof persisted === "object") {
@@ -1403,6 +1413,21 @@ export const useStore = create<AppState>()(
           if (typeof p.snapshotEnabled !== "boolean") p.snapshotEnabled = false;
           if (typeof p.snapshotPath !== "string") p.snapshotPath = null;
           if (p.snapshotSync !== "none" && p.snapshotSync !== "git") p.snapshotSync = "none";
+        }
+        // v26 (#283): USB 書き出しの対象のプレーヤー。既定は最近の機種 (変換しない)、USB ごとの記録は空。
+        if (version < 26 && persisted && typeof persisted === "object") {
+          const p = persisted as Record<string, unknown>;
+          if (typeof p.usbExport === "object" && p.usbExport !== null) {
+            const u = p.usbExport as Record<string, unknown>;
+            if (u.targetPlayer !== "modern" && u.targetPlayer !== "legacy") u.targetPlayer = "modern";
+            const byDevice = u.targetPlayerByDevice;
+            u.targetPlayerByDevice =
+              typeof byDevice === "object" && byDevice !== null && !Array.isArray(byDevice)
+                ? Object.fromEntries(
+                    Object.entries(byDevice).filter(([, v]) => v === "modern" || v === "legacy"),
+                  )
+                : {};
+          }
         }
         return persisted as PersistedSettings;
       },

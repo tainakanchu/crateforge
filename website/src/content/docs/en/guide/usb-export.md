@@ -31,6 +31,7 @@ If Crateforge is force-quit or crashes during an export, rbx-cli notices and can
 
 | Option | Meaning |
 |---|---|
+| **対象のプレーヤー** (Target players) | **最近の機種** (Recent models, default) / **古い機種** (Older models). See "Using older players" below. Remembered per USB stick |
 | **Traktor のキュー/グリッドを使う** (Use Traktor cues/grids) | See "Traktor cues and grids" below. Off by default |
 | **アートワークを書き出す** (Export artwork) | Exports the image embedded in each audio file, resized for the players |
 | **USB から消す** (Remove from USB) | Removes tracks an earlier export wrote that this export no longer contains (playlists always match this export) |
@@ -47,6 +48,15 @@ If Crateforge is force-quit or crashes during an export, rbx-cli notices and can
   - a track never exported to this stick before is skipped;
   - if the stick **already holds** such a track from an earlier export, **its existing copy on the stick (audio, analysis, cues and playlist entries) is kept as it is** and the rest of the export carries on. The plan and the result list these tracks as "USB 上の既存のファイルを残す（残した）曲" (existing files on the stick kept). Connect the drive (or fix the track's location) and export again to update them. Even with "USB から消す" (Remove from USB) on, a track whose file is merely missing is never deleted from the stick.
 - **Tracks whose audio cannot be read, converted or copied** are left out, and the rest of the export carries on. The result lists them as "書き出せなかった曲" (tracks that could not be exported) with the reason; check the source files and export again.
+
+## Using older players
+
+Older players such as the CDJ-350, XDJ-RX (1st gen), CDJ-900/2000 and XDJ-700 cannot play FLAC or ALAC and cannot read exFAT / NTFS sticks.
+
+- Set **対象のプレーヤー** (Target players) to **古い機種** (Older models). Tracks those players may not play as they are (FLAC, ALAC, AAC and so on) are **converted to AIFF** on the stick (MP3, WAV and AIFF are copied as they are; your original files are never changed). The choice is remembered per stick (by volume name).
+- Format the stick as **FAT32 (MBR partition)**.
+- The plan screen shows these lines only when they apply (they never block the export): an exFAT / NTFS stick, how many tracks will be converted to AIFF and roughly how much space that adds (a warning if it may not fit), and more than 10,000 tracks (the XDJ-RX limit).
+- Switching the target and exporting to the same stick again re-converts, or copies in the original format, only the affected tracks.
 
 ## Traktor cues and grids
 

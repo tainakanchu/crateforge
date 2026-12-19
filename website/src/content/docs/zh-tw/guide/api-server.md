@@ -153,6 +153,31 @@ curl -X POST -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
 
 之所以不只看連線來源是否為這台 PC，還要求密鑰，是因為像 `tailscale serve` 或 cloudflared 這類把外部連線轉送到 localhost 的通道，會讓來自外部的請求看起來也像是這台 PC 本身的連線。密鑰檔案只有能以這台 PC 上的使用者身分讀取檔案的人才讀得到。
 
+### 重新指定檔案路徑
+
+把在 Windows 桌面建立的音樂庫（`D:\Music\...`）搬到無螢幕的 Linux 伺服器（`/srv/music/...`），或音樂磁碟的磁碟機代號 / 掛載點改變時，可一次改寫歌曲檔案路徑的開頭。不會移動檔案（只改寫音樂庫的參照）。
+
+- 桌面版：**設定 →「ライブラリ」（音樂庫）→「パスの付け替え…」（重新指定路徑）**。輸入原路徑與新路徑後按「プレビュー」（預覽），確認符合的歌曲數、新路徑上有檔案的歌曲數與範例後再套用。缺失檔案較多的資料夾會作為候選顯示，點選即可填入原路徑。
+- 只有歌曲位置等於原路徑，或位於該資料夾之下時才算符合（`D:\Music` 不會符合 `D:\Musicals`）。結尾的分隔字元會被忽略。
+- Windows 路徑（`D:\…`、`\\NAS\share`）不區分大小寫，`\` 與 `/` 都視為分隔字元。在 Windows 與 Linux / macOS 之間改寫時，其餘部分的分隔字元也會配合新路徑轉換。
+- 新路徑已被其他歌曲使用時，該歌曲會略過不改。整理目標資料夾若位於原路徑之下，也會一併改寫。
+- 在操作歷史中記為 1 筆，可以復原（只把仍在新路徑上的歌曲改回）。
+
+在沒有螢幕的伺服器上，請使用 CLI 或管理 API（對執行中的伺服器作用；連接埠與 `--data-dir` 的處理與 `crateforge pair` 相同）。
+
+```bash
+crateforge relocate suggest                                   # 缺失檔案較多的資料夾（原路徑候選）
+crateforge relocate --from 'D:\Music' --to /srv/music --dry-run # 預覽（不改寫）
+crateforge relocate --from 'D:\Music' --to /srv/music           # 改寫
+```
+
+結束代碼：0 = 成功、3 = 無法連線到伺服器、1 = 其他錯誤（例如原路徑為相對路徑）。
+
+- `POST /api/admin/library/relocate` — `{ "from": "...", "to": "...", "dryRun": true }`。省略 `dryRun` 時為預覽（要改寫請指定 `false`）。回應包含 `matched`（符合的歌曲數）/ `exists` / `missing`（新路徑上有 / 沒有檔案的歌曲數）/ `conflicts`（略過的歌曲數）/ `updated`（已改寫的歌曲數）/ `samples` 與 `conflictSamples`（最多 20 筆 `{trackId, from, to, exists}`）/ `libraryRoot`（整理目標資料夾也一併改寫時為 `{from, to}`）。輸入錯誤時為 `400`。
+- `GET /api/admin/library/relocate/suggestions` — 原路徑候選 `[{ "prefix": "...", "count": 12 }]`
+
+由於這是改寫整個音樂庫的操作，因此與配對核准一樣放在管理 API（上方「管理 API」的條件）之下。
+
 ### 以 systemd 常駐
 
 `~/.config/systemd/user/crateforge.service`：

@@ -83,6 +83,18 @@ impl From<crate::library::playlists::PlaylistEditError> for ApiError {
     }
 }
 
+/// パスの一括付け替え (`library::relocate`) のエラー。入力の誤りは 400、DB 障害は 500。
+impl From<crate::library::relocate::RelocateError> for ApiError {
+    fn from(e: crate::library::relocate::RelocateError) -> Self {
+        use crate::library::relocate::RelocateError;
+        let status = match &e {
+            RelocateError::Invalid(_) => StatusCode::BAD_REQUEST,
+            RelocateError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        ApiError::new(status, e.to_string())
+    }
+}
+
 /// rusqlite のエラーも 500 にマップする (DB 障害は内部エラー)。
 impl From<rusqlite::Error> for ApiError {
     fn from(e: rusqlite::Error) -> Self {

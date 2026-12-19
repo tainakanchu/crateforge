@@ -224,10 +224,32 @@
   （設定の「モバイル・API」の承認待ち一覧か `crateforge pair approve` で承認する）。
 - GTK 無しビルド（`--no-default-features` のサーバー専用ビルド）と aarch64 の配布は #320 で入れた
   （`release.yml` の `build-linux-server` が x86_64 / aarch64 の tarball を systemd ユニット付きで作る）。
-- **パスの付け替え**: ライブラリに登録された曲のファイルパスを、機器をまたいで付け替える仕組み。
-- CD 取り込み API（画面なしで CD を取り込む）は入れた（§8）。
+- ~~**パスの付け替え**~~: 入れた（§8）。
+- CD 取り込み API（画面なしで CD を取り込む）は入れた（§9）。
 
-## 8. CD 取り込み API（`src-tauri/src/api/rip.rs` / `src-tauri/src/rip_job.rs`）
+## 8. パスの付け替え（`library/relocate.rs`）
+
+Windows のデスクトップで作ったライブラリ（`D:\Music\...`）をヘッドレスの Linux サーバー（`/srv/music/...`）へ持っていったときや、
+音楽用ドライブの文字・マウント先が変わったときに、曲のファイルパスの先頭をまとめて書き換える。ファイルは動かさない。
+
+- 照合と変換の規則・プレビューの内容・取り消しは `docs/ui-spec.md` 設定 › ライブラリ「パスの付け替え」と同じ（コアは 1 か所: `library::relocate::plan` / `apply` と `Journal::relocate_paths`）。
+- 書き換えるもの: `tracks.location_path` / `location_raw`（付け替え先の形式の `file://` URL）/ `file_exists`、
+  付け替え元の下にあるときの `app_state.library_root`（整理先フォルダ）。操作履歴には曲ごとの前後のパスを持たず、
+  付け替え元・先と track_id の列だけを持つ（`Change::PathRemap`。数万曲でも 5000 件の上限に掛からず、取り消せる）。
+- 書き換えないもの: サムネイルのキャッシュ（キーがパス + ファイルの指紋なので、新しいパスで取り直す。古い項目は容量の上限で消える）、
+  解析結果（persistent ID で引く）、再生キュー・履歴・プレイリスト（track_id で引く）、同期（`sync_selection` / `sync_track` の
+  `landing_root` は同期で取得した曲の置き場所で、この PC の設定なので別に設定し直す）、`activity_file_writes`（整理で動かした
+  ファイルの指紋。付け替え後は記録時の場所と違うので、その記録の取り消しは衝突する）、`last_xml_path` などの設定。
+- HTTP API: ライブラリ全体を書き換える操作なので、ペアリングの承認と同じ管理 API（§5、この PC + `X-Crateforge-Admin`）に置く。
+  - `POST /api/admin/library/relocate` `{from, to, dryRun?}` → `{from, to, dryRun, matched, exists, missing, conflicts, updated, samples[], conflictSamples[], libraryRoot}`
+    （`samples` / `conflictSamples` は `{trackId, from, to, exists}` を最大 20 件）。`dryRun` の既定は **true**（書き換えるときは `false` を明示する）。
+    入力の誤り（空・相対パス・付け替え元と先が同じ）は 400。書き換えたら `library-changed`（`artworkChanged: true`）と `activity-recorded` を流す。
+  - `GET /api/admin/library/relocate/suggestions` → `[{prefix, count}]`（リンク切れの曲に多いフォルダ）。
+- CLI: `crateforge relocate --from <元> --to <先> [--dry-run] [--port N] [--data-dir P]`、`crateforge relocate suggest`。
+  `pair` と同じく起動中のサーバーの管理 API を叩く（DB を直接書き換えない。接続先・`admin-token` の探し方は §6）。
+  終了コードは 0 = 成功、3 = サーバーに繋がらない、1 = それ以外（入力の誤りを含む）。
+
+## 9. CD 取り込み API（`src-tauri/src/api/rip.rs` / `src-tauri/src/rip_job.rs`）
 
 画面の無いサーバーや、スマホなど別の端末から CD を取り込むための API。取り込み本体はデスクトップの取り込みダイアログと同じ
 `cd_ripper::rip_cd`（P0 で `AppCtx` / `EventSink` に切り離したもの）をそのまま使う。

@@ -16,6 +16,7 @@
 //! ライブラリ DB には何も書かない (読み取りのみ)。
 
 pub mod cloud_drive;
+pub mod compat;
 #[cfg(test)]
 mod e2e_tests;
 pub mod errors;
@@ -740,6 +741,7 @@ mod tests {
                 prune: false,
                 device_name: None,
                 on_device_changes: wire::OnDeviceChanges::Overwrite,
+                convert: None,
             },
             tracks: vec![],
             playlists: vec![],

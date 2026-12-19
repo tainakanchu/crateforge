@@ -189,6 +189,64 @@ pub async fn pending_pairings(State(state): State<ApiState>) -> Json<serde_json:
     Json(json!(state.pairings.pending_list()))
 }
 
+/// `POST /api/admin/library/relocate` のボディ。`dryRun` を省略するとプレビュー (書き換えない) にする
+/// (ライブラリ全体を書き換える操作なので、書き換えるときは `dryRun: false` を明示させる)。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocateBody {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+}
+
+/// `POST /api/admin/library/relocate` — パスの一括付け替え (#88)。`from` の下にある曲の場所を
+/// `to` の下へ書き換える (ファイルは動かさない)。応答は [`crate::library::relocate::RelocateReport`]。
+/// ライブラリ全体を書き換えるので、ペアリングの承認と同じく管理 API (この PC + 管理用シークレット) に置く。
+/// 入力の誤り (空・相対パス・付け替え元と先が同じ) は 400。
+pub async fn relocate_library(
+    State(state): State<ApiState>,
+    ExtractJson(body): ExtractJson<RelocateBody>,
+) -> Result<Json<crate::library::relocate::RelocateReport>, ApiError> {
+    let dry_run = body.dry_run.unwrap_or(true);
+    let worker = state.clone();
+    // 数万曲の stat (付け替え先にファイルがあるか) を伴うので blocking プールで行う。
+    let report = super::run_blocking(move || {
+        let db = worker.db()?;
+        if dry_run {
+            let plan = crate::library::relocate::plan(&db, &body.from, &body.to, None)?;
+            return Ok(plan.report(true, 0));
+        }
+        let mut journal =
+            crate::library::activity::Journal::new(crate::library::activity::Source::Api, None);
+        let report = journal.relocate_paths(&db, &body.from, &body.to)?;
+        worker.record_activity(&db, journal);
+        Ok(report)
+    })
+    .await?;
+    if report.updated > 0 {
+        state.notify_artwork_changed();
+    }
+    Ok(Json(report))
+}
+
+/// `GET /api/admin/library/relocate/suggestions` — 付け替え元の候補
+/// (リンク切れの曲に多いフォルダと曲数。`[{prefix, count}]`)。
+pub async fn relocate_suggestions(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<crate::library::relocate::Suggestion>>, ApiError> {
+    let worker = state.clone();
+    let out = super::run_blocking(move || {
+        let db = worker.db()?;
+        Ok(crate::library::relocate::suggestions(
+            &db,
+            crate::library::relocate::SUGGESTION_LIMIT,
+        )?)
+    })
+    .await?;
+    Ok(Json(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +549,70 @@ mod tests {
         let token = ensure_admin_token(dir.path()).unwrap();
         assert_eq!(token.len(), 48);
         assert_eq!(read_admin_token(dir.path()).unwrap(), token);
+    }
+
+    #[tokio::test]
+    async fn relocate_is_admin_only_and_defaults_to_dry_run() {
+        let (dir, state, secret) = setup();
+        {
+            let db = crate::db::Database::open(dir.path()).unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO tracks (track_id, name, location_path, file_exists)
+                     VALUES (1, 'a', 'D:\\Music\\x\\a.mp3', 0)",
+                    [],
+                )
+                .unwrap();
+        }
+        let ok = [(ADMIN_HEADER, secret.as_str())];
+        let uri = "/api/admin/library/relocate";
+        let body = serde_json::json!({ "from": "D:\\Music", "to": "/srv/music" });
+
+        // 管理用シークレットが無い・LAN からは通らない。
+        let (st, _) = send(&state, "POST", uri, Some(LOOPBACK), &[], Some(body.clone())).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let (st, _) = send(&state, "POST", uri, Some(LAN), &ok, Some(body.clone())).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // dryRun 省略はプレビュー。
+        let (st, r) = send(&state, "POST", uri, Some(LOOPBACK), &ok, Some(body.clone())).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r["dryRun"], true);
+        assert_eq!(r["matched"], 1);
+        assert_eq!(r["updated"], 0);
+        assert_eq!(r["samples"][0]["to"], "/srv/music/x/a.mp3");
+
+        let (st, s) = send(
+            &state,
+            "GET",
+            "/api/admin/library/relocate/suggestions",
+            Some(LOOPBACK),
+            &ok,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(s[0]["prefix"], "D:\\Music\\x");
+        assert_eq!(s[0]["count"], 1);
+
+        let mut apply = body.clone();
+        apply["dryRun"] = false.into();
+        let (st, r) = send(&state, "POST", uri, Some(LOOPBACK), &ok, Some(apply)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r["updated"], 1);
+        let db = crate::db::Database::open(dir.path()).unwrap();
+        assert_eq!(
+            db.get_track_by_track_id(1)
+                .unwrap()
+                .unwrap()
+                .location_path
+                .as_deref(),
+            Some("/srv/music/x/a.mp3")
+        );
+
+        // 入力の誤りは 400。
+        let bad = serde_json::json!({ "from": "relative", "to": "/x", "dryRun": true });
+        let (st, _) = send(&state, "POST", uri, Some(LOOPBACK), &ok, Some(bad)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 }

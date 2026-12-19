@@ -53,6 +53,7 @@ Get Info / Edit and adding to the Crate take up to 1,000 tracks at a time.
 - When the window is narrow, the toolbar collapses step by step. First the view switcher and columns button become icon-only and Sort shows only the field name; narrower still, Sort shows only the arrow. Next Import becomes icon-only, and then it folds into the **⋯ menu** (as an "Import" section; Export to USB is always the first item of that menu). If it still does not fit (e.g. 1024 px wide with the right pane open), the view switcher, Sort and columns move into the ⋯ menu, and finally the playlist search scope does too. They behave exactly the same when collapsed. The search box and the right-pane toggle never collapse (the toolbar never scrolls sideways).
 - Settings and the keyboard shortcut list open from the footer at the bottom of the sidebar: the **"設定" (Settings)** button (`Ctrl + ,`, `Cmd + ,` on macOS) and the **`?` button** (same as the `?` key).
 - The organize folder and the iTunes XML auto-export are configured under **Settings → "ライブラリ" (Library)**.
+- After moving a drive or folder, **Settings → "ライブラリ" (Library) → "パスの付け替え…" (Relocate paths)** rewrites the beginning of the tracks' file paths in one go (see [Relocating file paths](../api-server/#relocating-file-paths)).
 
 ## Sorting
 

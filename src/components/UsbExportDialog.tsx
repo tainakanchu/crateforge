@@ -5,6 +5,7 @@ import * as usbApi from "../api/usbExport";
 import type {
   Playlist,
   RbxCliStatus,
+  TargetPlayer,
   TraktorNmlStatus,
   UsbConflictTrack,
   UsbDevice,
@@ -21,10 +22,20 @@ import {
   formatBytes,
   formatDurationMs,
   hasSelectedAncestor,
+  legacyCheckLines,
+  legacyFileSystemWarning,
+  rememberTargetPlayer,
+  resolveTargetPlayer,
+  targetPlayerKey,
   usbOverallFraction,
   usbPhaseLabel,
 } from "../lib/usbExport";
 import { Icon } from "./Icon";
+import { InfoTip } from "./InfoTip";
+
+const TARGET_PLAYER_TIP =
+  "古い機種: CDJ-350・XDJ-RX・CDJ-900/2000・XDJ-700 など。FLAC・ALAC・AAC などを AIFF に変換して書き出します（元のファイルは変えません）。USB は FAT32（MBR）でフォーマットしてください。";
+const FAT32_TIP = "パーティションは MBR、ファイルシステムは FAT32 でフォーマットし直してください（USB の中身は消えます）。";
 
 const RBX_CLI_URL = "https://github.com/tainakanchu/rbx-cli";
 
@@ -264,6 +275,22 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
 
   // ---------------------------------------------------------------- options
 
+  // 書き出し先の USB (一覧にあれば)。対象のプレーヤーは USB ごとに覚える。
+  const destDevice = useMemo(() => {
+    const norm = (s: string) => s.replace(/[\\/]+$/, "");
+    return destination ? (devices.find((d) => norm(d.mountPoint) === norm(destination)) ?? null) : null;
+  }, [devices, destination]);
+  const targetKey = targetPlayerKey(destDevice);
+  const targetPlayer = resolveTargetPlayer(settings, targetKey);
+  const chooseTargetPlayer = useCallback(
+    (value: TargetPlayer) => {
+      setSettings(rememberTargetPlayer(useStore.getState().usbExport, targetKey, value));
+      setPlan(null);
+    },
+    [setSettings, targetKey],
+  );
+  const fsWarning = targetPlayer === "legacy" ? legacyFileSystemWarning(destDevice?.fileSystem) : null;
+
   const options = useCallback(
     (): UsbExportOptions => ({
       playlistIds: effectiveSelection,
@@ -275,8 +302,9 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
       prune: settings.prune,
       deviceName: settings.deviceName.trim() || null,
       keepDeviceChanges: settings.keepDeviceChanges,
+      targetPlayer,
     }),
-    [effectiveSelection, destination, settings],
+    [effectiveSelection, destination, settings, targetPlayer],
   );
 
   const pickFolder = useCallback(async () => {
@@ -560,6 +588,37 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
         </button>
       </div>
 
+      <div className="usb-target usb-gap-sm">
+        <span className="usb-target-label">
+          対象のプレーヤー
+          <InfoTip text={TARGET_PLAYER_TIP} label="対象のプレーヤーの説明" />
+        </span>
+        <div className="gig-source-seg" role="radiogroup" aria-label="対象のプレーヤー">
+          {(
+            [
+              ["modern", "最近の機種"],
+              ["legacy", "古い機種"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={targetPlayer === value}
+              className={"gig-seg-btn" + (targetPlayer === value ? " on" : "")}
+              onClick={() => chooseTargetPlayer(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {fsWarning && (
+        <div className="usb-legacy-line warn" title={FAT32_TIP}>
+          <Icon name="warning" size={12} /> {fsWarning}
+        </div>
+      )}
+
       <div className="sync-section-title usb-gap">オプション</div>
       <label className="usb-check">
         <input
@@ -725,6 +784,16 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
     const keptExisting = result.items.filter((i) => i.status === "kept");
     const failed = result.items.filter((i) => i.status === "failed");
     const tk = build.traktor;
+    const legacyLines =
+      targetPlayer === "legacy"
+        ? legacyCheckLines({
+            fileSystem: destDevice?.fileSystem,
+            conversion: build.conversion,
+            toCopy: result.bytes.toCopy,
+            free,
+            totalTracks: result.tracks.requested + result.tracks.kept,
+          })
+        : [];
     return (
       <>
         <div className="sync-section-title">書き出しの計画</div>
@@ -876,6 +945,20 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
               <div key={w}>{w}</div>
             ))}
             {itemWarnings > 0 && <div>曲ごとの注意が {itemWarnings} 件あります。</div>}
+          </div>
+        )}
+
+        {legacyLines.length > 0 && (
+          <div className="usb-legacy-lines">
+            {legacyLines.map((l) => (
+              <div
+                key={l.text}
+                className={"usb-legacy-line " + l.tone}
+                title={l.tone === "warn" && l.text.includes("FAT32") ? FAT32_TIP : undefined}
+              >
+                {l.tone === "warn" && <Icon name="warning" size={12} />} {l.text}
+              </div>
+            ))}
           </div>
         )}
 
@@ -1163,6 +1246,9 @@ export function UsbExportDialog({ initialPlaylistIds, onClose }: UsbExportDialog
               実験的
             </span>
             {keepDeviceActive && <span className="usb-badge">CDJ の変更を優先</span>}
+            {(running || finished) && lastOptions?.targetPlayer === "legacy" && (
+              <span className="usb-badge">古い機種</span>
+            )}
           </h2>
           <button className="modal-close" onClick={handleClose}>
             <Icon name="x" size={16} />
