@@ -154,6 +154,31 @@ curl -X POST -H "X-Crateforge-Admin: $(cat $DATA/admin-token)" \
 
 接続元がこの PC というだけでは足りず、シークレットも求めるのは、`tailscale serve` や cloudflared のように外からの接続を localhost へ転送するトンネルでは、外部からのリクエストもこの PC 自身からの接続に見えるためです。シークレットのファイルは、この PC のユーザーとして読める人だけが読めます。
 
+### パスを付け替える
+
+Windows のデスクトップで作ったライブラリ（`D:\Music\...`）をヘッドレスの Linux サーバー（`/srv/music/...`）へ持っていったときや、音楽用ドライブの文字・マウント先が変わったときは、曲のファイルパスの先頭をまとめて書き換えます。ファイルは動かしません（ライブラリの参照だけを書き換えます）。
+
+- デスクトップ版: **設定 →「ライブラリ」→「パスの付け替え…」**。付け替え元と付け替え先を入れて「プレビュー」を押し、一致した曲数・付け替え先にファイルがある曲数・付け替え例を確かめてから適用します。リンク切れの曲が多いフォルダが候補として出るので、押すと付け替え元に入ります。
+- 曲の場所が付け替え元と同じか、付け替え元のフォルダの下にあるときだけ一致します（`D:\Music` は `D:\Musicals` に一致しません）。末尾の区切りは無視します。
+- Windows のパス（`D:\…`、`\\NAS\share`）は大文字小文字を区別せず、`\` と `/` のどちらも区切りとして扱います。Windows と Linux / macOS の間で付け替えるときは、残りの部分の区切りも付け替え先に合わせます。
+- 付け替え先のパスを別の曲が使っているときは、その曲は付け替えずに飛ばします。整理先フォルダが付け替え元の下にあれば、一緒に書き換えます。
+- 操作履歴に 1 件として残り、元に戻せます（今も付け替え先にある曲だけを戻します）。
+
+画面の無いサーバーでは CLI か管理 API を使います（起動中のサーバーに対して働きます。接続先・`--data-dir` の扱いは `crateforge pair` と同じです）。
+
+```bash
+crateforge relocate suggest                                   # リンク切れの曲が多いフォルダ（付け替え元の候補）
+crateforge relocate --from 'D:\Music' --to /srv/music --dry-run # プレビュー（書き換えない）
+crateforge relocate --from 'D:\Music' --to /srv/music           # 書き換える
+```
+
+終了コードは 0 = 成功、3 = サーバーに繋がらない、1 = それ以外（付け替え元が相対パスなど）です。
+
+- `POST /api/admin/library/relocate` — `{ "from": "...", "to": "...", "dryRun": true }`。`dryRun` を省略するとプレビューです（書き換えるときは `false` を指定）。応答は `matched`（一致した曲数）/ `exists` / `missing`（付け替え先にファイルがある / 無い曲数）/ `conflicts`（飛ばす曲数）/ `updated`（書き換えた曲数）/ `samples` と `conflictSamples`（`{trackId, from, to, exists}` を最大 20 件）/ `libraryRoot`（整理先フォルダも書き換えるとき `{from, to}`）。入力の誤りは `400` です。
+- `GET /api/admin/library/relocate/suggestions` — 付け替え元の候補 `[{ "prefix": "...", "count": 12 }]`
+
+ライブラリ全体を書き換える操作なので、ペアリングの承認と同じ管理 API（上の「管理 API」の条件）に置いています。
+
 ### systemd で常駐させる
 
 `~/.config/systemd/user/crateforge.service`:

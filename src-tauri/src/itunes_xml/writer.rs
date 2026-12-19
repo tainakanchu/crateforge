@@ -388,6 +388,13 @@ fn generate_persistent_id() -> String {
 }
 
 pub fn path_to_file_url(path: &str) -> String {
+    path_to_file_url_styled(path, cfg!(target_os = "windows"))
+}
+
+/// [`path_to_file_url`] の OS を引数で決める版。`windows` なら `file://localhost/C:/...`
+/// (区切りを `/` にそろえる)、そうでなければ `file:///...`。別の OS のパスへ付け替えるとき
+/// (パスの一括付け替え #88) に、付け替え先のパスの流儀で URL を作るために使う。
+pub fn path_to_file_url_styled(path: &str, windows: bool) -> String {
     use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 
     const PATH_SAFE: &AsciiSet = &CONTROLS
@@ -405,14 +412,11 @@ pub fn path_to_file_url(path: &str) -> String {
         .add(b'\\')
         .add(b'^');
 
-    #[cfg(target_os = "windows")]
-    {
+    if windows {
         let normalized = path.replace('\\', "/");
         let encoded: String = utf8_percent_encode(&normalized, PATH_SAFE).collect();
         format!("file://localhost/{}", encoded)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
+    } else {
         let encoded: String = utf8_percent_encode(path, PATH_SAFE).collect();
         format!("file://{}", encoded)
     }

@@ -187,6 +187,52 @@ pub fn relocate_track_file(
     Ok(RelocatedTrack { track, recorded })
 }
 
+/// パスの一括付け替えのプレビュー (#88、設定 › ライブラリ「パスの付け替え…」)。DB は書き換えない。
+#[tauri::command(async)]
+pub fn preview_relocate_paths(
+    app: AppHandle,
+    from: String,
+    to: String,
+) -> Result<crate::library::relocate::RelocateReport, String> {
+    let db = open_db(&app)?;
+    let plan = crate::library::relocate::plan(&db, &from, &to, None).map_err(|e| e.to_string())?;
+    Ok(plan.report(true, 0))
+}
+
+/// パスの一括付け替えを適用する (#88)。`from` の下にある曲の場所を `to` の下へ書き換え、
+/// 操作履歴に 1 件として残す。ファイルは動かさない。書き換えたら `library-changed` を送る
+/// (参照先が変わるのでアートワークも取り直させる)。
+#[tauri::command(async)]
+pub fn relocate_paths(
+    app: AppHandle,
+    from: String,
+    to: String,
+) -> Result<crate::library::relocate::RelocateReport, String> {
+    let db = open_db(&app)?;
+    let mut journal = crate::commands::activity::journal(None);
+    let report = journal
+        .relocate_paths(&db, &from, &to)
+        .map_err(|e| e.to_string())?;
+    crate::commands::activity::commit(&app, &db, journal);
+    if report.updated > 0 {
+        let _ = app.emit(
+            "library-changed",
+            serde_json::json!({ "playlistId": null, "artworkChanged": true }),
+        );
+    }
+    Ok(report)
+}
+
+/// パスの付け替え元の候補 (リンク切れの曲に多いフォルダ)。
+#[tauri::command(async)]
+pub fn relocate_path_suggestions(
+    app: AppHandle,
+) -> Result<Vec<crate::library::relocate::Suggestion>, String> {
+    let db = open_db(&app)?;
+    crate::library::relocate::suggestions(&db, crate::library::relocate::SUGGESTION_LIMIT)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 pub fn get_tracks(
     app: AppHandle,

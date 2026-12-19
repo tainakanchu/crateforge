@@ -1816,3 +1816,75 @@ fn sort_field_edit_is_recorded_and_undone() {
     assert_eq!(tags.sort.artist.as_deref(), Some("old"));
     assert_eq!(tags.sort.album.as_deref(), Some("たぐのよみ"), "untouched");
 }
+
+fn location_of(db: &Database, id: i64) -> String {
+    track(db, id).location_path.unwrap_or_default()
+}
+
+/// パスの一括付け替え (#88): 1 件として記録し、今も付け替え先にある曲だけを逆の付け替えで戻す。
+#[test]
+fn path_remap_is_one_entry_and_undo_reverses_tracks_still_there() {
+    let db = db_with_tracks(4);
+    db.relink_track_location(1, "D:\\Music\\A\\1.mp3", "x")
+        .unwrap();
+    db.relink_track_location(2, "d:/music/B/2.mp3", "x")
+        .unwrap();
+    db.relink_track_location(3, "D:\\Music\\C\\3.mp3", "x")
+        .unwrap();
+    db.relink_track_location(4, "E:\\Other\\4.mp3", "x")
+        .unwrap();
+    db.set_state("library_root", "D:\\Music").unwrap();
+
+    let mut j = Journal::new(Source::Api, None);
+    let report = j.relocate_paths(&db, "D:\\Music\\", "/srv/music").unwrap();
+    assert_eq!(report.updated, 3);
+    assert_eq!(report.from, "D:\\Music");
+    let rec = j.commit(&db).unwrap();
+    assert!(rec.undoable);
+    assert_eq!(rec.kind, "track_location");
+    assert_eq!(rec.item_count, 3);
+    assert_eq!(count(&db), 1);
+    assert_eq!(location_of(&db, 1), "/srv/music/A/1.mp3");
+    assert_eq!(location_of(&db, 2), "/srv/music/B/2.mp3");
+    assert_eq!(location_of(&db, 4), "E:\\Other\\4.mp3");
+    assert_eq!(
+        db.get_state("library_root").unwrap().as_deref(),
+        Some("/srv/music")
+    );
+    // 付け替え先にファイルが無いのでリンク切れのまま。
+    assert!(!track(&db, 1).file_exists);
+
+    // 3 曲目はその後で別の場所へ付け替えた: 戻さない。
+    db.relink_track_location(3, "/elsewhere/3.mp3", "x")
+        .unwrap();
+    let (_, reverted, skipped) = undo_ok(&db, rec.id);
+    assert_eq!((reverted, skipped), (1, 0));
+    assert_eq!(location_of(&db, 1), "D:\\Music\\A\\1.mp3");
+    // 区切りは付け替え元 (正規化した D:\Music) の形式になる。
+    assert_eq!(location_of(&db, 2), "D:\\Music\\B\\2.mp3");
+    assert_eq!(location_of(&db, 3), "/elsewhere/3.mp3");
+    assert_eq!(
+        db.get_state("library_root").unwrap().as_deref(),
+        Some("D:\\Music")
+    );
+}
+
+#[test]
+fn path_remap_undo_conflicts_when_nothing_is_left_to_revert() {
+    let db = db_with_tracks(1);
+    db.relink_track_location(1, "/old/a.mp3", "x").unwrap();
+    let mut j = desktop();
+    j.relocate_paths(&db, "/old", "/new").unwrap();
+    let rec = j.commit(&db).unwrap();
+    db.relink_track_location(1, "/moved/a.mp3", "x").unwrap();
+    assert_eq!(
+        conflict_reasons(undo(&db, rec.id, false, Source::Desktop).unwrap()),
+        vec![("location".to_string(), "changed")]
+    );
+
+    // 一致する曲が無ければ記録しない。
+    let mut j = desktop();
+    let report = j.relocate_paths(&db, "/nothing", "/new").unwrap();
+    assert_eq!(report.updated, 0);
+    assert!(j.commit(&db).is_none());
+}

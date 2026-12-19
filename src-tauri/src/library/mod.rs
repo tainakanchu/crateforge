@@ -16,4 +16,5 @@ pub mod edit;
 pub mod genre;
 pub mod playback;
 pub mod playlists;
+pub mod relocate;
 pub mod similar;

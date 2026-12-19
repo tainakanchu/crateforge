@@ -303,6 +303,17 @@ pub enum Change {
         size: Option<u64>,
         mtime: Option<i64>,
     },
+    /// パスの一括付け替え (#88、[`crate::library::relocate`])。`from` / `to` は正規化した先頭、
+    /// `tracks` は書き換えた曲の track_id。曲ごとの前後のパスは持たず (数万曲でも記録が大きくならない)、
+    /// Undo は今も `to` の下にある曲を `to` → `from` で付け替え直す。`library_root` は整理先フォルダも
+    /// 書き換えたときの (前, 後)。
+    PathRemap {
+        from: String,
+        to: String,
+        tracks: Vec<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_root: Option<(String, String)>,
+    },
     /// 母艦へ送った (writeback の push) 曲の項目。記録のみ (Undo しない)。
     MasterTrackField {
         track: TrackRef,
@@ -341,6 +352,19 @@ impl Change {
             | Change::PlaylistCreated { playlist, .. }
             | Change::SmartCriteria { playlist, .. } => format!("p:{}", playlist.id),
             Change::PlaylistDeleted { snapshot } => format!("p:{}", snapshot.playlist.id),
+            Change::PathRemap { from, to, .. } => format!("remap:{from}>{to}"),
+        }
+    }
+
+    /// 件数に数える対象のキー。パスの一括付け替えは書き換えた曲ごとに数える。
+    fn target_keys(&self, out: &mut HashSet<String>) {
+        match self {
+            Change::PathRemap { tracks, .. } if !tracks.is_empty() => {
+                out.extend(tracks.iter().map(|id| format!("t:{id}")));
+            }
+            _ => {
+                out.insert(self.target_key());
+            }
         }
     }
 
@@ -353,6 +377,7 @@ impl Change {
                 | Change::TrackLocation { .. }
                 | Change::MasterTrackField { .. }
                 | Change::TrackEvent { .. }
+                | Change::PathRemap { .. }
         )
     }
 
@@ -490,6 +515,14 @@ impl Change {
                 before: Value::Null,
                 after: Value::Null,
             },
+            Change::PathRemap {
+                from, to, tracks, ..
+            } => ChangeView {
+                target: format!("{} 曲", tracks.len()),
+                field: "location".into(),
+                before: from.clone().into(),
+                after: to.clone().into(),
+            },
         }
     }
 
@@ -573,6 +606,17 @@ impl Change {
                 moved,
                 size: None,
                 mtime: None,
+            },
+            Change::PathRemap {
+                from,
+                to,
+                tracks,
+                library_root,
+            } => Change::PathRemap {
+                from: to,
+                to: from,
+                tracks,
+                library_root: library_root.map(|(b, a)| (a, b)),
             },
             c @ (Change::Artwork { .. }
             | Change::MasterTrackField { .. }
@@ -1238,6 +1282,39 @@ impl Journal {
         Ok(track)
     }
 
+    /// パスの一括付け替え ([`crate::library::relocate`]、#88)。`from` の下にある曲の場所を `to` の下へ
+    /// 書き換え、1 件として記録する。ファイルは動かさない。何も書き換えなければ記録しない。
+    pub fn relocate_paths(
+        &mut self,
+        db: &Database,
+        from: &str,
+        to: &str,
+    ) -> Result<crate::library::relocate::RelocateReport, crate::library::relocate::RelocateError>
+    {
+        use crate::library::relocate;
+        let plan = relocate::plan(db, from, to, None)?;
+        let done = relocate::apply(db, &plan)?;
+        let report = plan.report(false, done.len());
+        if !done.is_empty() || plan.library_root.is_some() {
+            self.set_kind(
+                "track_location",
+                Some(format!(
+                    "{} 曲のファイルの場所を付け替え ({} → {})",
+                    done.len(),
+                    report.from,
+                    report.to
+                )),
+            );
+            self.changes.push(Change::PathRemap {
+                from: report.from.clone(),
+                to: report.to.clone(),
+                tracks: done,
+                library_root: plan.library_root.map(|r| (r.from, r.to)),
+            });
+        }
+        Ok(report)
+    }
+
     /// 曲をライブラリから削除する ([`crate::library::delete::remove_tracks`])。記録のみ (Undo 不可)。
     pub fn remove_tracks(
         &mut self,
@@ -1427,7 +1504,7 @@ impl Journal {
 
     /// 対象の数 (曲・プレイリスト)。
     fn item_count(&self) -> i64 {
-        let targets: HashSet<String> = self.changes.iter().map(Change::target_key).collect();
+        let targets = count_targets(&self.changes);
         (targets.len() as i64).max(self.oversize.unwrap_or(0))
     }
 
@@ -1534,6 +1611,15 @@ impl Journal {
     }
 }
 
+/// 件数に数える対象のキーの集合。
+fn count_targets(changes: &[Change]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for c in changes {
+        c.target_keys(&mut out);
+    }
+    out
+}
+
 /// DB に入っている kind を `&'static str` に戻す (知らない値は track_edit)。
 fn static_kind(kind: &str) -> &'static str {
     const KINDS: [&str; 18] = [
@@ -1581,7 +1667,7 @@ impl Entry {
         force_too_large: bool,
         min_items: i64,
     ) -> Entry {
-        let targets: HashSet<String> = changes.iter().map(Change::target_key).collect();
+        let targets = count_targets(&changes);
         let item_count = (targets.len() as i64).max(min_items);
         let kind = if kind == "track_edit"
             && changes
@@ -2277,6 +2363,34 @@ fn check(db: &Database, change: &Change, all: &[Change]) -> rusqlite::Result<Opt
                 }
             }
         }
+        Change::PathRemap {
+            from,
+            to,
+            tracks,
+            library_root,
+        } => {
+            // 今も付け替え先の下にある曲 (と、書き換えたままの整理先フォルダ) が 1 つでもあれば戻せる。
+            let ids: HashSet<i64> = tracks.iter().copied().collect();
+            let revertable = match crate::library::relocate::plan(db, to, from, Some(&ids)) {
+                Ok(p) => p.moves.len(),
+                Err(crate::library::relocate::RelocateError::Db(e)) => return Err(e),
+                Err(_) => 0,
+            };
+            let root_back = library_root.as_ref().is_some_and(|(_, after)| {
+                db.get_state("library_root").ok().flatten().as_deref() == Some(after.as_str())
+            });
+            if revertable == 0 && !root_back {
+                conflict(
+                    &format!("{} 曲", tracks.len()),
+                    "location",
+                    Value::from(to.clone()),
+                    Value::Null,
+                    "changed",
+                )
+            } else {
+                None
+            }
+        }
         Change::MasterTrackField {
             track,
             field,
@@ -2561,6 +2675,25 @@ fn revert(
                     }
                 }
             }
+            Change::PathRemap {
+                from,
+                to,
+                tracks,
+                library_root,
+            } => {
+                // 今も付け替え先の下にある曲だけを戻す (その後で別の場所へ移した曲・戻す先を別の曲が
+                // 使っている曲はそのまま)。
+                let ids: HashSet<i64> = tracks.iter().copied().collect();
+                let plan = crate::library::relocate::plan(db, to, from, Some(&ids))
+                    .map_err(|e| UndoError::Db(e.to_string()))?;
+                crate::library::relocate::apply(db, &plan)
+                    .map_err(|e| UndoError::Db(e.to_string()))?;
+                if let Some((before, after)) = library_root {
+                    if db.get_state("library_root")?.as_deref() == Some(after.as_str()) {
+                        db.set_state("library_root", before)?;
+                    }
+                }
+            }
             Change::Artwork { .. }
             | Change::TrackLocation { .. }
             | Change::MasterTrackField { .. }
@@ -2722,11 +2855,7 @@ pub(crate) fn undo_at(
         let reverted = revert(db, &ok, &mut moved)?;
 
         let inverse: Vec<Change> = ok.iter().map(|c| c.inverse()).collect();
-        let item_count = inverse
-            .iter()
-            .map(Change::target_key)
-            .collect::<HashSet<_>>()
-            .len() as i64;
+        let item_count = count_targets(&inverse).len() as i64;
         let at = fmt_time(now);
         let summary = format!("取り消し: {}", row.summary);
         let payload = serde_json::to_string(&inverse).unwrap_or_else(|_| "[]".into());

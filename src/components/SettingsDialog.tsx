@@ -27,6 +27,7 @@ import { formatSnapshotResult } from "../lib/librarySnapshot";
 import { CLOSE_TO_TRAY_INFO, closeToTrayView } from "../lib/closeToTray";
 import { outputDeviceOptions } from "../lib/outputDevices";
 import { useEscapeKey } from "../hooks/useEscapeKey";
+import { RelocatePathsDialog } from "./RelocatePathsDialog";
 
 const REPO_URL = "https://github.com/tainakanchu/crateforge";
 
@@ -203,6 +204,7 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
   const [restoreBusy, setRestoreBusy] = useState(false);
   // 復元確認待ちのバックアップファイルパス（null なら確認モーダル非表示）。
   const [restoreConfirmPath, setRestoreConfirmPath] = useState<string | null>(null);
+  const [relocateOpen, setRelocateOpen] = useState(false);
   // 復元完了後、再起動するまで表示する案内。
   const [restoreDone, setRestoreDone] = useState(false);
   // 技術情報 (bitrate / sample rate / size / codec) の一括再読み取り (#171)。
@@ -1143,6 +1145,15 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
                 </Row>
 
                 <Row
+                  title="パスの付け替え"
+                  info="ドライブやフォルダを移した・別の PC へライブラリを持っていったときに、曲のファイルパスの先頭をまとめて書き換えます。ファイルは動かしません。"
+                >
+                  <button className="toolbar-btn" onClick={() => setRelocateOpen(true)}>
+                    <Icon name="folder" size={14} /> パスの付け替え…
+                  </button>
+                </Row>
+
+                <Row
                   title="iTunes 互換 XML の自動エクスポート"
                   info="ライブラリに変更があると、操作が 1 分止まったとき・他のアプリに切り替えたとき・アプリ終了時に Library XML を書き出します（作業が続いても 10 分ごとに書き出し）。"
                 >
@@ -2068,6 +2079,16 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
         </div>
       </div>
     </div>
+
+    {relocateOpen && (
+      <RelocatePathsDialog
+        onClose={() => {
+          setRelocateOpen(false);
+          // 整理先フォルダも一緒に書き換わることがあるので読み直す。
+          libraryApi.getLibraryRoot().then(setLibraryRoot).catch(() => {});
+        }}
+      />
+    )}
 
     {restoreConfirmPath && (
       <div

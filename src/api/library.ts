@@ -151,6 +151,56 @@ export async function relocateTrackFile(
   return invoke("relocate_track_file", { trackId, path });
 }
 
+/** パスの付け替えの 1 曲 (付け替え例・衝突例)。衝突例の `to` は既に別の曲が使っているパス。 */
+export interface RelocatePair {
+  trackId: number;
+  from: string;
+  to: string;
+  /** 付け替え先にファイルがあるか (衝突例では常に false)。 */
+  exists: boolean;
+}
+
+/** パスの一括付け替え (#88) のプレビュー / 適用の結果。 */
+export interface RelocateReport {
+  /** 正規化した付け替え元 / 先 (末尾の区切りを除いたもの)。 */
+  from: string;
+  to: string;
+  dryRun: boolean;
+  /** 付け替え元に一致した曲 (衝突を含む)。 */
+  matched: number;
+  /** 付け替え先にファイルがある / 無い曲 (衝突を除く)。 */
+  exists: number;
+  missing: number;
+  /** 付け替え先を別の曲が使っているので飛ばす曲。 */
+  conflicts: number;
+  /** 書き換えた曲 (プレビューでは 0)。 */
+  updated: number;
+  samples: RelocatePair[];
+  conflictSamples: RelocatePair[];
+  /** 整理先フォルダも付け替え元の下にあり、一緒に書き換える (書き換えた) とき。 */
+  libraryRoot: { from: string; to: string } | null;
+}
+
+/** 付け替え元の候補 (リンク切れの曲に多いフォルダ)。 */
+export interface RelocateSuggestion {
+  prefix: string;
+  count: number;
+}
+
+/** パスの一括付け替えのプレビュー (DB は書き換えない)。 */
+export async function previewRelocatePaths(from: string, to: string): Promise<RelocateReport> {
+  return invoke("preview_relocate_paths", { from, to });
+}
+
+/** パスの一括付け替えを適用する (ファイルは動かさない。操作履歴に 1 件残る)。 */
+export async function relocatePaths(from: string, to: string): Promise<RelocateReport> {
+  return invoke("relocate_paths", { from, to });
+}
+
+export async function relocatePathSuggestions(): Promise<RelocateSuggestion[]> {
+  return invoke("relocate_path_suggestions");
+}
+
 export async function getTracks(
   limit?: number,
   offset?: number,
