@@ -10,6 +10,8 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+- 同じアートワークのサムネイルを同時に要求されたとき、作るのを 1 回にまとめるようにしました (#298)
+
 ## [v0.27.0] - 2026-12-19
 
 ### 日本語
