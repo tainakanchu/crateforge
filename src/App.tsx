@@ -974,6 +974,22 @@ export default function App() {
         if ((p.replaceErrors ?? []).length > 0) {
           pushToast("error", `置き換えに失敗した曲があります（${p.replaceErrors.length} 曲）。ログを確認してください`, 6000);
         }
+      } else if (p.kind === "error") {
+        // API から始めた取り込みの失敗・中止。途中までの進捗とログは残す (ダイアログの失敗と同じ)。
+        const cur = useStore.getState().ripStatus;
+        const prev = cur?.phase === "ripping" ? cur : null;
+        setRipStatus({
+          phase: "error",
+          current: prev?.current ?? 0,
+          total: prev?.total ?? 0,
+          label: prev?.label ?? "",
+          percent: prev?.percent,
+          stage: prev?.stage,
+          log: [...(prev?.log ?? []), p.message],
+          error: p.message,
+        });
+        triggerReload();
+        pushToast("error", `リッピング失敗: ${p.message}`);
       }
     });
   }, [setRipStatus, appendRipLog, pushToast, triggerReload]);

@@ -295,6 +295,24 @@ The response has the counts `imported` / `skipped` / `replaced` / `failed` and p
 - The request does not respond until the import has finished. Split large imports by folder.
 - The loopback-only endpoints (import and "Convert and replace") also respond `403` when `Host` is not `localhost` / `127.0.0.1` / `[::1]`, or when the request carries an `Origin` that is not a loopback origin. Call them as `http://127.0.0.1:<port>` or `http://localhost:<port>`.
 
+### CD ripping
+
+Rip a CD from this PC's (the server's) CD drive without a screen. It uses the same process as the desktop "Rip CD" dialog.
+
+- `GET /api/disc/drives` — list of CD drives: `{ drives, default }`.
+- `GET /api/disc?device=` — whether a disc is inserted (`present`) and, if so, its TOC (`toc`: `musicbrainzId`, `trackCount`, `trackLengthsSec`, `offsets`, and so on).
+- `GET /api/disc/lookup?device=` — MusicBrainz release candidates: `{ toc, source, candidates }`. It looks the disc up by disc id, and by TOC if nothing is found (`source` is `discId` / `toc` / `null`). `404` if the disc cannot be read, `502` if MusicBrainz cannot be reached.
+- `POST /api/rip` (`{device?, format?, tracks?, release?, trackActions?, outputDir?, addToLibrary?}`) — starts ripping and returns `202` with `{jobId, job}`. `format` is `flac` (default) / `mp3` / `alac` / `wav`; `tracks` are 1-based track numbers (empty means every track of the release); `release` is a candidate from `/api/disc/lookup`, passed as is (without it, files are named like "Track 01"). `trackActions` says what to do with tracks already in the library: `{position, action: "import" | "skip" | "replace", replaceTrackId?}`.
+- `GET /api/rip` — ripping status: `state` (`idle` / `running` / `done` / `failed` / `cancelled`), `source` (`desktop` / `api`), per-track `tracks` (`position`, `label`, `state`, `percent`, `stage`, `outputPath`), `error`, `addedTracks` / `replacedTracks`, `importedTrackIds` (tracks added to the library), and so on.
+- `POST /api/rip/cancel` — asks the rip to stop (`202`). It stops before the next track (on Linux / macOS it also stops the track being read). Tracks already ripped stay in the library. `409` if nothing is being ripped.
+
+- Without `device`, the first drive is used. Drives not listed by `/api/disc/drives` get `400`.
+- Without `outputDir`, files are organized under the library root (the organize folder) and added to the library; `400` if no library root is set. `outputDir` (an absolute path) is accepted only from this PC (`403` from the LAN).
+- Only one rip runs at a time. While a rip is running, including one started from the desktop window, `POST /api/rip` returns `409` (with the current status in `job`).
+- Progress is also sent as `rip-progress` on `GET /api/events` (`start` / `trackStart` / `trackProgress` / `trackDone` / `done`). When a rip started through the API fails or is cancelled, an `error` event is sent.
+- From the LAN, only sync-role tokens can start or cancel a rip (remote role gets `403`; status and disc information are readable).
+- The server-only build without GTK cannot rip CDs (`/api/disc*` and `POST /api/rip` return `501`).
+
 ### Playlists
 
 - `POST /api/playlists` — create a new one

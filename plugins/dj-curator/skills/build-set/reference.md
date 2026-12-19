@@ -12,7 +12,7 @@ GET/DELETE では `<path>` の後ろに `key=value` を並べると `curl -G --d
 - **ループバック（`127.0.0.1` / `::1`）からのリクエストはトークン不要で全エンドポイント利用可**。このスキルの既定（`http://127.0.0.1:8787`）はこれに当たる。
 - ループバック**以外**から（アプリで LAN 公開を有効にしていて、WSL2 非ミラー構成で `CRATEFORGE_API=http://<ホストIP>:8787` を使う場合など）は:
   - トークン必須: クエリ `token=<トークン>` またはヘッダ `X-API-Token: <トークン>`。無い/無効なら `401`（アプリ側にトークンが 1 つも無ければ `403`）。
-  - 書き込みは大きく制限される。許可されるのは `GET` 全般・`POST /api/tracks/lookup`・`POST /api/analysis/lookup`・`/api/remote/*`・`POST /api/tracks/{trackId}/rating`・`POST /api/tracks/tags/{add,remove}`・`PUT`/`DELETE /api/tracks/{trackId}/artwork` のみ（`GET /api/activity*` は読める。`POST /api/activity/{id}/undo` は `403`）。**プレイリスト作成/編集・`PATCH /api/tracks*`・genre-tags は `403`**（ペアリングで sync 役割を与えられたデバイスのトークンを除く）。**解析の投入 `POST /api/tracks/analyze` は sync 役割でも `403`**（ループバック専用。進捗 `GET /api/analysis/status` は読める）。
+  - 書き込みは大きく制限される。許可されるのは `GET` 全般・`POST /api/tracks/lookup`・`POST /api/analysis/lookup`・`/api/remote/*`・`POST /api/tracks/{trackId}/rating`・`POST /api/tracks/tags/{add,remove}`・`PUT`/`DELETE /api/tracks/{trackId}/artwork` のみ（`GET /api/activity*` は読める。`POST /api/activity/{id}/undo` は `403`）。**プレイリスト作成/編集・`PATCH /api/tracks*`・genre-tags・CD 取り込みの開始/中止（`POST /api/rip`・`POST /api/rip/cancel`）は `403`**（ペアリングで sync 役割を与えられたデバイスのトークンを除く）。**解析の投入 `POST /api/tracks/analyze` は sync 役割でも `403`**（ループバック専用。進捗 `GET /api/analysis/status` は読める）。
   - この `401`/`403` は認証ミドルウェアが返すため `{ "error": ... }` ボディは付かない。
   - `crate-api.sh` はトークンを付与しない（GET なら `token=...` を `key=value` で渡せるが、書き込みは上記制限で通らない）。プレイリスト作成まで行うならループバックで届く構成にする。
 
@@ -313,4 +313,10 @@ crate-api.sh POST /api/activity/42/undo '{"partial":true}'
 - `POST /api/tracks/upload` / `PUT /api/tracks/upload/{uploadId}` — サーバー間同期用の音源アップロード。
 - `POST /api/analysis` — サーバー間同期用の解析結果アップロード（条件付き upsert）。**解析の実行ではない**（実行は `POST /api/tracks/analyze`）。
 - `POST /api/import/plan` / `POST /api/import` — この PC のファイル / フォルダをライブラリへ取り込む（`{paths}` で計画・既定の扱い、`{items}` でファイルごとに `import` / `skip` / `replace`）。ループバック専用（LAN からは `403`）。
+- `GET /api/disc/drives` — CD ドライブの一覧 `{ drives, default }`。
+- `GET /api/disc?device=` — ディスクの有無と TOC `{ device, present, toc, error }`（`toc` に `musicbrainzId`・`trackCount`・`offsets` など）。`device` は `drives` / `default` のどれか（省略時は先頭のドライブ。それ以外は `400`）。
+- `GET /api/disc/lookup?device=` — MusicBrainz のリリース候補 `{ device, toc, source, candidates }`。disc id で照会し、見つからなければ TOC で照会する（`source` = `discId` / `toc` / `null`）。ディスクが読めなければ `404`、MusicBrainz に届かなければ `502`。
+- `POST /api/rip` — CD 取り込みを開始（デスクトップの取り込みと同じ処理）。ボディ `{ device?, format?: "flac"(既定)|"mp3"|"alac"|"wav", tracks?: [1始まり], release?: <lookup の候補>, trackActions?: [{position, action: "import"|"skip"|"replace", replaceTrackId?}], outputDir?, addToLibrary? }` → `202` `{ jobId, job }`。`tracks` が空ならリリースの全トラック。`outputDir` を省くとライブラリのルートへ整理して追加（ルート未設定なら `400`）。`outputDir`（絶対パス）はループバックからのみ（LAN は `403`）。不正な本文は `400`、別の取り込み（デスクトップから始めたものも）が走っていれば `409` `{ error, job }`。LAN からは sync 役割のトークンのみ（remote は `403`）。サーバー専用ビルドでは `501`（`/api/disc*` も）。
+- `GET /api/rip` — 取り込みジョブの状態（今の、無ければ最後のもの）`{ jobId, state: "idle"|"running"|"done"|"failed"|"cancelled", source: "desktop"|"api", total, current, tracks: [{position, label, state, percent, stage, outputPath}], error, writtenFiles, addedTracks, replacedTracks, replaceErrors, importedTrackIds, ... }`。進捗は `GET /api/events` の `rip-progress`（`start` / `trackStart` / `trackProgress` / `trackDone` / `done`、API から始めた取り込みの失敗・中止は `error`）でも届く。
+- `POST /api/rip/cancel` — 取り込みの中止を要求（`202`。次のトラックの前で止まり、Linux / macOS は読み取り中のトラックも止める。取り込み済みのトラックは残る）。走っていなければ `409`。LAN からは sync 役割のみ。
 - `GET /api/playlists/{playlistId}/size-estimate` — 転送前のプレイリスト容量見積もり（`{ trackCount, totalBytes, missingFiles }`）。

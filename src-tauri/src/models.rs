@@ -449,8 +449,18 @@ pub struct DiscToc {
     pub track_count: usize,
     /// 各トラックのフレーム単位の長さ (75 frames/sec)。
     pub track_lengths_sec: Vec<u32>,
-    /// CD 全体のセクタ長 (info 用)。
+    /// CD 全体のセクタ長 (info 用)。リードアウトのオフセット (MusicBrainz の TOC 照会に使う)。
     pub total_sectors: u32,
+    /// 最初のトラック番号 (通常 1)。TOC 照会 (`GET /api/disc/lookup`) に使う。
+    #[serde(default = "default_first_track")]
+    pub first_track: u32,
+    /// 各トラックの開始オフセット (セクタ、リードイン 150 を含む)。TOC 照会に使う。
+    #[serde(default)]
+    pub offsets: Vec<u32>,
+}
+
+fn default_first_track() -> u32 {
+    1
 }
 
 /// MusicBrainz から取得したリリース候補。
@@ -513,6 +523,36 @@ pub struct RipRequest {
     /// skip はリップ自体をしない。replace は既存曲を新しいファイルへ置き換える。
     #[serde(default)]
     pub track_actions: Vec<RipTrackAction>,
+}
+
+impl RipRequest {
+    /// 実際に読み取るトラック番号 (昇順は要求のまま)。`tracks` が空ならリリースの全トラック、
+    /// そこからスキップ指定のトラックを除く。`ripper::rip_cd` とジョブ状態 (`rip_job`) が同じ数え方をする。
+    pub fn tracks_to_rip(&self) -> Result<Vec<usize>, String> {
+        let all: Vec<usize> = if self.tracks.is_empty() {
+            match self.release {
+                Some(ref rel) => (1..=rel.track_count).collect(),
+                None => {
+                    return Err("No tracks specified and no release metadata available".to_string())
+                }
+            }
+        } else {
+            self.tracks.clone()
+        };
+        Ok(all
+            .into_iter()
+            .filter(|&n| self.action_of(n).0 != ItemAction::Skip)
+            .collect())
+    }
+
+    /// トラックごとの扱い (取り込み済み検出の結果)。指定の無いトラックは取り込む。
+    pub fn action_of(&self, position: usize) -> (ItemAction, Option<i64>) {
+        self.track_actions
+            .iter()
+            .find(|a| a.position == position)
+            .map(|a| (a.action, a.replace_track_id))
+            .unwrap_or((ItemAction::Import, None))
+    }
 }
 
 /// リッピング中のトラックの工程 (UI の「読み取り中 / エンコード中」表示用)。

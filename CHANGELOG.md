@@ -10,6 +10,11 @@ Each release is documented in both Japanese and English.
 
 ## [Unreleased]
 
+### 日本語
+
+#### API
+- **CD 取り込みの API を追加**: `GET /api/disc/drives`（ドライブの一覧）・`GET /api/disc`（ディスクの有無と TOC）・`GET /api/disc/lookup`（MusicBrainz の候補。disc id で見つからなければ TOC で照会）・`POST /api/rip`（取り込みの開始、`202` + `jobId`）・`GET /api/rip`（状態・トラックごとの進捗・取り込んだ曲の ID）・`POST /api/rip/cancel`（中止）。画面の無いサーバー（`--server --headless`）やスマホからも CD を取り込める。取り込みはデスクトップの画面からのものと合わせて同時に 1 つだけ（取り込み中は `409`）。進捗は `GET /api/events` の `rip-progress` でも届く。LAN から開始・中止できるのは sync ロールのトークンだけ。サーバー専用ビルドでは `501`。あわせて、MusicBrainz の TOC 照会で最初のトラック番号が抜けていて照会が外れていたのを直した。 (#88)
+
 ## [v0.27.0] - 2026-12-19
 
 ### 日本語

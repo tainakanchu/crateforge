@@ -297,6 +297,24 @@ GUI に即時反映します。書き戻しの処理はデスクトップ GUI �
 - リクエストは取り込みが終わるまで応答しません。大量に取り込むときはフォルダ単位に分けてください。
 - ループバック専用のエンドポイント（取り込みと「変換して置き換え」）は、`Host` が `localhost` / `127.0.0.1` / `[::1]` でないリクエストと、ループバック以外の `Origin` が付いたリクエストも `403` にします。`http://127.0.0.1:<ポート>` か `http://localhost:<ポート>` で呼んでください。
 
+### CD 取り込み
+
+この PC（サーバー）の CD ドライブから、画面なしで CD を取り込みます。デスクトップの「CD を取り込む」と同じ処理です。
+
+- `GET /api/disc/drives` — CD ドライブの一覧 `{ drives, default }`。
+- `GET /api/disc?device=` — ディスクが入っているか（`present`）と、入っていれば TOC（`toc`: `musicbrainzId`・`trackCount`・`trackLengthsSec`・`offsets` など）。
+- `GET /api/disc/lookup?device=` — MusicBrainz のリリース候補 `{ toc, source, candidates }`。disc id で照会し、見つからなければ TOC で照会します（`source` は `discId` / `toc` / `null`）。ディスクが読めなければ `404`、MusicBrainz に届かなければ `502`。
+- `POST /api/rip`（`{device?, format?, tracks?, release?, trackActions?, outputDir?, addToLibrary?}`） — 取り込みを開始し、`202` で `{jobId, job}` を返します。`format` は `flac`（既定）/ `mp3` / `alac` / `wav`、`tracks` は 1 始まりのトラック番号（空ならリリースの全トラック）、`release` は `/api/disc/lookup` の候補をそのまま渡します（無ければ「Track 01」のような名前になります）。`trackActions` は取り込み済みの曲の扱いで、`{position, action: "import" | "skip" | "replace", replaceTrackId?}` です。
+- `GET /api/rip` — 取り込みの状態。`state`（`idle` / `running` / `done` / `failed` / `cancelled`）、`source`（`desktop` / `api`）、トラックごとの `tracks`（`position`・`label`・`state`・`percent`・`stage`・`outputPath`）、`error`、`addedTracks` / `replacedTracks`、ライブラリへ足した曲の `importedTrackIds` など。
+- `POST /api/rip/cancel` — 取り込みの中止を要求します（`202`）。次のトラックの前で止まります（Linux / macOS は読み取り中のトラックも止めます）。それまでに取り込んだトラックは残ります。取り込み中でなければ `409`。
+
+- `device` を省くと先頭のドライブを使います。`/api/disc/drives` に出てこないドライブは `400` です。
+- 出力先 `outputDir` を省くと、ライブラリのルート（整理先フォルダ）へ整理してライブラリに追加します。整理先が未設定なら `400` です。`outputDir`（絶対パス）を指定できるのはこの PC からの呼び出しだけです（LAN からは `403`）。
+- 取り込みは同時に 1 つだけです。デスクトップの画面から取り込んでいる間も含めて、取り込み中に `POST /api/rip` すると `409`（`job` に今の状態）を返します。
+- 進捗は `GET /api/events` の `rip-progress`（`start` / `trackStart` / `trackProgress` / `trackDone` / `done`）でも届きます。API から始めた取り込みが失敗・中止で終わると `error` が届きます。
+- LAN から開始・中止できるのは sync ロールのトークンだけです（remote ロールは `403`。状態やディスクの情報は読めます）。
+- GTK を含まないサーバー専用ビルドでは CD を取り込めません（`/api/disc*` と `POST /api/rip` は `501`）。
+
 ### プレイリスト
 
 - `POST /api/playlists` — 新規作成
