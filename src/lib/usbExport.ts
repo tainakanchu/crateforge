@@ -1,7 +1,14 @@
 // USB 書き出し (rbx-cli) の表示用ヘルパ — 純関数のみ。
 
-import type { Playlist, UsbExportProgress } from "../types";
-import type { UsbExportStatus } from "../store/useStore";
+import type {
+  Playlist,
+  TargetPlayer,
+  UsbConversionEstimate,
+  UsbDevice,
+  UsbExportProgress,
+} from "../types";
+import type { UsbExportSettings, UsbExportStatus } from "../store/useStore";
+import { formatBytes } from "./format";
 
 /** rbx-cli の工程 (progress の phase) の表示名。順序は rbx-cli の実行順。 */
 export const USB_PHASES: { key: string; label: string }[] = [
@@ -30,7 +37,99 @@ export const USB_ANALYSIS_LABELS: Record<string, string> = {
 };
 
 // 既存の import 元 (UsbExportDialog など) を変えないための再エクスポート。
-export { formatBytes } from "./format";
+export { formatBytes };
+
+// ---------------------------------------------------------------- 対象のプレーヤー (#283)
+
+/** XDJ-RX (初代) のファイル数の上限。古い機種でよくある上限のうちいちばん厳しい。 */
+export const LEGACY_MAX_TRACKS = 10_000;
+
+/**
+ * 対象のプレーヤーを USB ごとに覚えるときのキー (ボリューム名)。
+ * rbx-cli の volumeId は挿し直すと変わる (Unix はデバイス番号、Windows はドライブ文字) ので使わない。
+ * 名前の無い USB・フォルダ (一覧に無い書き出し先) は null (最後に使った設定を使う)。
+ */
+export function targetPlayerKey(device: Pick<UsbDevice, "name"> | null | undefined): string | null {
+  const name = device?.name.trim();
+  return name ? name : null;
+}
+
+type TargetPlayerSettings = Pick<UsbExportSettings, "targetPlayer" | "targetPlayerByDevice">;
+
+/** 書き出し先に使う対象のプレーヤー: その USB の記録 → 無ければ最後に使った設定。 */
+export function resolveTargetPlayer(settings: TargetPlayerSettings, key: string | null): TargetPlayer {
+  return (key != null ? settings.targetPlayerByDevice[key] : undefined) ?? settings.targetPlayer;
+}
+
+/** 対象のプレーヤーを選んだときの設定の更新 (最後に使った設定 + その USB の記録)。 */
+export function rememberTargetPlayer(
+  settings: TargetPlayerSettings,
+  key: string | null,
+  value: TargetPlayer,
+): TargetPlayerSettings {
+  return {
+    targetPlayer: value,
+    targetPlayerByDevice:
+      key != null ? { ...settings.targetPlayerByDevice, [key]: value } : settings.targetPlayerByDevice,
+  };
+}
+
+/**
+ * 古い機種が読めないファイルシステムなら表示名 (`exFAT` / `NTFS`)。読める・分からないなら null。
+ * rbx-cli の fileSystem は OS の表記そのまま (Windows `exFAT`/`NTFS`、Linux `exfat`/`ntfs3` など)。
+ */
+export function legacyUnreadableFileSystem(fileSystem: string | null | undefined): string | null {
+  const fs = (fileSystem ?? "").trim().toLowerCase();
+  if (fs === "exfat") return "exFAT";
+  if (fs === "ntfs" || fs === "ntfs3" || fs === "ntfs-3g") return "NTFS";
+  return null;
+}
+
+/** 古い機種で読めないファイルシステムの警告 (1 行)。問題なければ null。 */
+export function legacyFileSystemWarning(fileSystem: string | null | undefined): string | null {
+  const name = legacyUnreadableFileSystem(fileSystem);
+  return name ? `${name} の USB は古い機種で読めません（FAT32 にフォーマット）` : null;
+}
+
+export interface LegacyCheckLine {
+  tone: "warn" | "info";
+  text: string;
+}
+
+/**
+ * 古い機種のときの事前チェック (計画の画面、書き出しボタンの上)。当てはまる行だけを返す
+ * (何も無ければ空)。書き出しは止めない。
+ * - ファイルシステム (exFAT / NTFS) → 警告。
+ * - 変換する曲 → 情報。転送量 + 変換で増える分が空き容量を超えそうなら警告。
+ * - 曲数が XDJ-RX の上限 (10,000) を超える → 警告。
+ */
+export function legacyCheckLines(input: {
+  fileSystem: string | null | undefined;
+  conversion: UsbConversionEstimate | null | undefined;
+  /** 転送量の見込み (変換前のサイズ)。 */
+  toCopy: number;
+  /** 空き容量 (分からなければ null)。 */
+  free: number | null;
+  /** USB に載る曲数 (今回の曲 + 「USB から消す」オフで残る曲)。 */
+  totalTracks: number;
+}): LegacyCheckLine[] {
+  const lines: LegacyCheckLine[] = [];
+  const fs = legacyFileSystemWarning(input.fileSystem);
+  if (fs) lines.push({ tone: "warn", text: fs });
+  const c = input.conversion;
+  if (c && c.tracks > 0) {
+    const size = c.addedBytes > 0 ? `（約 +${formatBytes(c.addedBytes)}）` : "";
+    const full = input.free != null && input.toCopy + c.addedBytes > input.free;
+    lines.push({
+      tone: full ? "warn" : "info",
+      text: `${c.tracks.toLocaleString("en-US")} 曲を AIFF に変換します${size}${full ? "。空き容量が足りない見込みです" : ""}`,
+    });
+  }
+  if (input.totalTracks > LEGACY_MAX_TRACKS) {
+    lines.push({ tone: "warn", text: "曲数が 10,000 を超えています（XDJ-RX の上限）" });
+  }
+  return lines;
+}
 
 export function formatDurationMs(ms: number): string {
   const sec = Math.max(0, Math.round(ms / 1000));

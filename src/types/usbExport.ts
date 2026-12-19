@@ -25,6 +25,22 @@ export interface UsbExportOptions {
    * false なら `"overwrite"` (Traktor のキュー / グリッドで上書きする)。
    */
   keepDeviceChanges: boolean;
+  /**
+   * 対象のプレーヤー。`legacy` (CDJ-350・XDJ-RX 初代・CDJ-900/2000 など) なら rbx-cli に
+   * `convert: "aiff"` を送り、FLAC・ALAC・AAC などを USB 上で AIFF に変換する (元のファイルは変えない)。
+   */
+  targetPlayer: TargetPlayer;
+}
+
+/** USB を挿すプレーヤーの世代。`modern` = 最近の機種 (変換しない)、`legacy` = 古い機種。 */
+export type TargetPlayer = "modern" | "legacy";
+
+/** 古い機種のときの変換の見込み (DB の値から推定。ファイルは開かない)。 */
+export interface UsbConversionEstimate {
+  /** AIFF に変換される見込みの曲。 */
+  tracks: number;
+  /** 変換で増える見込みのバイト数 (長さ / サイズ不明の曲は含めない)。 */
+  addedBytes: number;
 }
 
 export interface TraktorReport {
@@ -58,6 +74,8 @@ export interface UsbBuildReport {
   missingExamples: string[];
   traktor: TraktorReport | null;
   warnings: string[];
+  /** 古い機種のときだけ。 */
+  conversion: UsbConversionEstimate | null;
 }
 
 export interface UsbTrackCounts {

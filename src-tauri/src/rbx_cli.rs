@@ -88,6 +88,7 @@ const RELEASE_TARGETS: &[&str] = &[
 /// 0.2.0 (プロトコル 2) で追加された `kept` / `failed` の曲の報告も必須にする。プロトコルの
 /// 一致も確認するので、指定パスの古い rbx-cli (0.1.x) は「更新してください」で弾かれる。
 /// 1.13.0 (プロトコル 2 のまま、追加のみ) で増えた必須の capability は無い。
+/// `usb.export.convert` (古い機種向けの互換変換) は 0.1.0 からあるが、使うので明示する。
 /// `usb.export.timingBreakdown` (`timings.exportStages` など) は読まないので要求しない。
 const REQUIRED_CAPABILITIES: &[&str] = &[
     "usb.export",
@@ -99,6 +100,7 @@ const REQUIRED_CAPABILITIES: &[&str] = &[
     "usb.export.conflictReasons",
     "usb.export.keepDeviceChanges",
     "usb.export.keptAndFailedItems",
+    "usb.export.convert",
     "devices.list",
     "devices.eject",
 ];

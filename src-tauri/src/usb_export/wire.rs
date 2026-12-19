@@ -38,6 +38,18 @@ pub struct ExportOptions {
     /// CDJ 等で USB 上のキュー / グリッドが前回の同期後に変わった曲の扱い
     /// (capability `usb.export.keepDeviceChanges`)。省略時の既定 (`overwrite`) に頼らず常に送る。
     pub on_device_changes: OnDeviceChanges,
+    /// 互換変換 (capability `usb.export.convert`)。古い機種向けのときだけ送る。
+    /// rbxport が「そのまま再生できる」と判断しない曲 (MP3・整数 PCM の WAV / AIFF 以外。
+    /// FLAC・ALAC・AAC など) を USB 上でこの形式に変換する。元のファイルは変えない。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub convert: Option<ConvertFormat>,
+}
+
+/// `options.convert`。Crateforge が送るのは可逆の AIFF だけ。
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConvertFormat {
+    Aiff,
 }
 
 /// `options.onDeviceChanges`。
@@ -636,11 +648,22 @@ mod tests {
             prune: true,
             device_name: None,
             on_device_changes: OnDeviceChanges::KeepDevice,
+            convert: None,
         };
         assert_eq!(
             serde_json::to_value(&opts).unwrap()["onDeviceChanges"],
             "keepDevice"
         );
+        // convert は送るときだけ出る。
+        assert!(serde_json::to_value(&opts)
+            .unwrap()
+            .get("convert")
+            .is_none());
+        let legacy = ExportOptions {
+            convert: Some(ConvertFormat::Aiff),
+            ..opts
+        };
+        assert_eq!(serde_json::to_value(&legacy).unwrap()["convert"], "aiff");
         assert_eq!(
             serde_json::to_value(OnDeviceChanges::Overwrite).unwrap(),
             "overwrite"
