@@ -1,0 +1,35 @@
+{
+  "fill": {
+    "solid": "srgb:0.06667,0.06667,0.07451,1.00000"
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.06667,0.06667,0.07451,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "ring",
+      "layers": [
+        {
+          "image-name": "ring.svg",
+          "name": "ring"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
