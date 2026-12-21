@@ -202,7 +202,7 @@ out("website/src/brand/wordmark.ts", wordmarkTs);
 // 右: アイコンの輪を 24 キーに広げたホイール (外 B 輪 = アイコンと同じ色、内 A 輪 = 暗め・くすみ)。
 // 右・上下は裁ち落とし (飾りなので切れてよい)。文字は左右上下 60px 以上の余白の内側に置く。
 // 文言を変えたら下の OG_* を直して `pnpm gen:og`。
-const OG_TAGLINE = "iTunes 風 音楽管理デスクトップアプリ";
+const OG_TAGLINE = "DJ のための音楽管理デスクトップアプリ";
 const OG_FEATURES = "DJ 解析・類似度選曲・iTunes XML 互換・CD リッピング";
 const OG_PLATFORMS = "Windows · macOS · Linux";
 const W = 1200;

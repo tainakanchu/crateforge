@@ -12,7 +12,7 @@ const BASE = {
     "nav.download": "ダウンロード",
     "wheel.label": "機能のホイール",
     "hero.subtitle":
-      "iTunes 風 音楽管理デスクトップアプリ。DJ のための解析・類似度選曲・iTunes XML 互換・CD リッピング・ローカル再生まで、この 1 本で完結。",
+      "DJ のための音楽管理デスクトップアプリ。解析・類似度選曲・iTunes XML 互換・CD リッピング・ローカル再生まで、この 1 本で完結。",
     "hero.download": "ダウンロード",
     "hero.docs": "ドキュメントを読む",
     "hero.platforms": "Windows · macOS · Linux 対応",
@@ -39,7 +39,7 @@ const BASE = {
     "nav.download": "Download",
     "wheel.label": "Feature wheel",
     "hero.subtitle":
-      "An iTunes-style music manager for desktop. DJ analysis, similarity-based selection, iTunes XML compatibility, CD ripping, and local playback — all in one app.",
+      "A desktop music manager for DJs. Analysis, similarity-based selection, iTunes XML compatibility, CD ripping, and local playback — all in one app.",
     "hero.download": "Download",
     "hero.docs": "Read the docs",
     "hero.platforms": "Available for Windows · macOS · Linux",
@@ -66,7 +66,7 @@ const BASE = {
     "nav.download": "下載",
     "wheel.label": "功能轉盤",
     "hero.subtitle":
-      "iTunes 風格的音樂管理桌面應用程式。DJ 分析、相似度選曲、iTunes XML 相容、CD 擷取到本機播放，一套全包。",
+      "為 DJ 打造的音樂管理桌面應用程式。DJ 解析、相似度選曲、iTunes XML 相容、CD 擷取到本機播放，一套全包。",
     "hero.download": "下載",
     "hero.docs": "閱讀文件",
     "hero.platforms": "支援 Windows · macOS · Linux",
