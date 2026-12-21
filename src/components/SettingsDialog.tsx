@@ -28,6 +28,7 @@ import { CLOSE_TO_TRAY_INFO, closeToTrayView } from "../lib/closeToTray";
 import { outputDeviceOptions } from "../lib/outputDevices";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { RelocatePathsDialog } from "./RelocatePathsDialog";
+import { Wordmark } from "./Wordmark";
 
 const REPO_URL = "https://github.com/tainakanchu/crateforge";
 
@@ -2033,7 +2034,9 @@ export function SettingsDialog({ onClose, initialSection = "general" }: Settings
             {section === "about" && (
               <>
                 <div className="settings-about">
-                  <div className="settings-appname">Crateforge</div>
+                  <div className="settings-appname">
+                    <Wordmark />
+                  </div>
                   <div className="settings-ver">v{version || "—"}</div>
                   <p className="settings-tagline">
                     解析して選曲し、セットを鍛える。iTunes ライブラリ互換の DJ ミュージックブラウザ。

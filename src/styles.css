@@ -178,10 +178,18 @@ select optgroup {
   flex-shrink: 0;
 }
 
-.cb-brand b {
-  font-weight: 680;
-  letter-spacing: 0.3px;
-  font-size: 14px;
+/* ロゴタイプ (Wordmark.tsx)。キャップの高さ ≈ 従来の 14px の文字の大文字 (約 10px)。 */
+.wordmark {
+  display: block;
+  width: auto;
+  flex-shrink: 0;
+  pointer-events: none; /* 親のドラッグ領域・クリックを邪魔しない */
+}
+.cb-wordmark {
+  height: 14px;
+  /* viewBox はキャップの下に g のディセンダーぶん伸びるので、キャップをアイコンの中央にそろえる */
+  margin-top: 3px;
+  color: var(--tx);
 }
 
 .cb-lbl {
@@ -1683,13 +1691,12 @@ select optgroup {
   border-bottom: 1px solid var(--bd);
 }
 .settings-appname {
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
-  background: linear-gradient(90deg, var(--ac), var(--ac-hi));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  display: flex;
+  justify-content: center;
+  color: var(--tx);
+}
+.settings-appname .wordmark {
+  height: 24px; /* キャップの高さ ≈ 18px (従来の 24px の文字の大文字) */
 }
 .settings-ver {
   font-size: 12px;

@@ -1,7 +1,8 @@
 ---
-// Header wordmark. The mark is a tiny Camelot wheel whose current page's slot
+// Header wordmark: the logotype "Index" (generated from scripts/brand-wordmark.mjs). The mark is a tiny Camelot wheel whose current page's slot
 // is lit. The latest release (from CHANGELOG.md) sits beside it as a read-out.
 import { currentLink, release } from "../lib/camelot";
+import { WORDMARK_PATH, WORDMARK_VIEWBOX } from "../brand/wordmark";
 const route = Astro.locals.starlightRoute;
 const { siteTitle, siteTitleHref } = route;
 const cur = currentLink(route.sidebar as any);
@@ -22,7 +23,9 @@ const seg = (n: number, r0: number, r1: number) => {
       ])
     }
   </svg>
-  <span aria-hidden="true">Crateforge</span>
+  <svg class="cm-wordmark" viewBox={WORDMARK_VIEWBOX} aria-hidden="true" focusable="false">
+    <path fill="currentColor" fill-rule="evenodd" d={WORDMARK_PATH} />
+  </svg>
   <span class="cm-site-title__docs" aria-hidden="true">docs</span>
   <span class="sr-only">{siteTitle}</span>
 </a>
