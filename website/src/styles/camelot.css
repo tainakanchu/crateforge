@@ -167,6 +167,14 @@ header.header {
   letter-spacing: -0.01em;
   white-space: nowrap;
 }
+/* Logotype: cap height ≈ the old 1.1rem text's capitals; the viewBox runs 1.35× the cap
+   height (g descender), so nudge it down to centre the capitals on the mark. */
+.cm-wordmark {
+  flex: none;
+  height: 1.1rem;
+  width: auto;
+  margin-top: 0.2rem;
+}
 .cm-site-title__docs {
   font: 500 0.8rem/1 var(--cm-mono);
   color: var(--sl-color-gray-3);

@@ -123,6 +123,13 @@ img {
   text-decoration: none;
   letter-spacing: -0.01em;
 }
+.brand .wordmark {
+  /* ロゴタイプ (Index)。キャップの高さ ≈ 本文の大文字の高さ */
+  height: 1.15rem;
+  width: auto;
+  margin-top: 0.2rem; /* g のディセンダーぶん下に伸びるので、キャップをアイコンの中央にそろえる */
+  fill: currentColor;
+}
 .brand img {
   border-radius: 6px;
   background: #fff;
@@ -212,6 +219,24 @@ img {
   .deck:has(.wheel:not(.is-wheel)) {
     align-items: start;
   }
+}
+.deck h1 .wordmark {
+  display: block;
+  /* キャップの高さを従来の見出し (font-size × 約 0.72) に合わせる: viewBox の高さはキャップの 1.35 倍 */
+  height: calc(clamp(2.8rem, 1.6rem + 5vw, 5.6rem) * 0.72 * 1.35);
+  width: auto;
+  max-width: 100%;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 .deck h1 {
   margin: 0;

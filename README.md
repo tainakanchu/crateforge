@@ -1,6 +1,11 @@
-# Crateforge
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/crateforge-lockup-on-dark.svg" />
+    <img src="assets/brand/crateforge-lockup-on-light.svg" alt="Crateforge" width="360" />
+  </picture>
+</h1>
 
-iTunes 風音楽管理デスクトップアプリ。Tauri 2 + React 19 + Vite 6 + Rust 製。
+DJ のための音楽管理デスクトップアプリ。Tauri 2 + React 19 + Vite 6 + Rust 製。
 DJ 向けの解析（BPM / Key(Camelot) / Energy）・類似度選曲・フォーマット変換・スマートプレイリストまで備えます。
 
 `iTunes Library.xml` のインポート/エクスポート、CD リッピング (MusicBrainz 連携)、ローカルファイル取り込み、プレイリスト編集、ローカル再生まで **このアプリ単体で完結** します。

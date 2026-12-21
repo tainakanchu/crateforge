@@ -24,6 +24,7 @@ import appIcon from "../assets/app-icon.png";
 import type { Playlist, ViewMode } from "../types";
 import { setHistoryCount, subscribeSetHistories } from "../lib/setHistoryStore";
 import { dragRegion } from "../lib/windowChrome";
+import { Wordmark } from "./Wordmark";
 
 interface SidebarProps {
   onPlaylistsChanged: () => void;
@@ -642,8 +643,8 @@ export function Sidebar({
       {/* Windows ではタイトルバーの帯の左端 (ロゴ・アプリ名のどこでもドラッグ)。 */}
       <div className="cb-brand" {...dragRegion("deep")}>
         {/* アプリの正規アイコン（src-tauri/icons と同じ素材）を表示する。 */}
-        <img className="cb-logo-img" src={appIcon} width={24} height={24} alt="Crateforge" />
-        <b>Crateforge</b>
+        <img className="cb-logo-img" src={appIcon} width={24} height={24} alt="" />
+        <Wordmark className="cb-wordmark" />
       </div>
 
       <div className="cb-lbl">ライブラリ</div>
