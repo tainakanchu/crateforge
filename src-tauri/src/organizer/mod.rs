@@ -424,7 +424,7 @@ pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
     if let Some(v) = w.composer {
         // Accessor が無いので ItemKey で直接操作。空文字はキーごと除去 (クリア)。
         if v.is_empty() {
-            tag.remove_key(&ItemKey::Composer);
+            tag.remove_key(ItemKey::Composer);
         } else {
             tag.insert_text(ItemKey::Composer, v.to_string());
         }
@@ -432,14 +432,14 @@ pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
     if let Some(v) = w.comments {
         // comments も同様。空文字はキーごと除去 (クリア)。
         if v.is_empty() {
-            tag.remove_key(&ItemKey::Comment);
+            tag.remove_key(ItemKey::Comment);
         } else {
             tag.insert_text(ItemKey::Comment, v.to_string());
         }
     }
     if let Some(y) = w.year {
         if y > 0 {
-            tag.set_year(y as u32);
+            set_year(tag, y);
         }
     }
     if let Some(n) = w.track_number {
@@ -488,7 +488,7 @@ pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
         // (ID3v2 TKEY / MP4 ----:com.apple.iTunes:initialkey / Vorbis INITIALKEY)。
         // 値は音楽表記 ("Am" 等)。空文字はキーごと除去 (クリア)。
         if k.is_empty() {
-            tag.remove_key(&ItemKey::InitialKey);
+            tag.remove_key(ItemKey::InitialKey);
         } else {
             tag.insert_text(ItemKey::InitialKey, k.clone());
         }
@@ -502,7 +502,7 @@ pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
     ] {
         match value {
             None => {}
-            Some("") => tag.remove_key(&key),
+            Some("") => tag.remove_key(key),
             Some(v) => {
                 tag.insert_text(key, v.to_string());
             }
@@ -513,6 +513,22 @@ pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
         .save_to_path(path, WriteOptions::default())
         .map_err(|e| format!("save tags failed: {e}"))?;
     Ok(())
+}
+
+/// 年を書く。録音日 (ID3 TDRC・MP4 ©day・Vorbis DATE) に月日まであれば、年だけを差し替えて残りは保つ。
+fn set_year(tag: &mut Tag, year: i64) {
+    let date = tag
+        .get_string(ItemKey::RecordingDate)
+        .and_then(|d| d.get(4..))
+        .map(|rest| format!("{year}{rest}"));
+    match date {
+        Some(date) => tag.insert_text(ItemKey::RecordingDate, date),
+        // 年だけの項目がある形式はそこへ、無い形式は録音日へ書く。
+        None if ItemKey::Year.map_key(tag.tag_type()).is_some() => {
+            tag.insert_text(ItemKey::Year, year.to_string())
+        }
+        None => tag.insert_text(ItemKey::RecordingDate, year.to_string()),
+    };
 }
 
 /// DB の `location_path` が指す実ファイルへタグを書き戻す。

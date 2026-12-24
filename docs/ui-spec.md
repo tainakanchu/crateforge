@@ -676,7 +676,7 @@ UsbExportDialog の設定画面、書き出し先の下に **「対象のプレ�
   取り込み済みの曲や破損の疑いがあれば確認ダイアログ (ImportDuplicatesDialog) を挟む。
 - 整理先 (ライブラリルート) が設定されていればルート配下の `<AlbumArtist>/<Album>/` へコピーし、
   未設定ならファイルをその場で参照する。
-- アルバムアーティストはタグ (ID3 TPE2 / MP4 aART / Vorbis ALBUMARTIST) から読む (`importer::read_file_tags`)。
+- アルバムアーティストはタグ (ID3 TPE2 / MP4 aART / Vorbis ALBUMARTIST・ALBUM ARTIST) から読む (`importer::read_file_tags`)。
   タグが無いか空白だけならアーティストで代用する。すべての取り込み経路 (ファイル / フォルダ / ドラッグ＆ドロップ / zip /
   M3U / HTTP API / アプリで開いたファイルの「ライブラリに追加」) で同じ。
 - **v0.27.0 以前に取り込んだ曲のアルバムアーティストは 1 回だけ読み直す** (`library::album_artist`):

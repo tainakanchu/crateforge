@@ -23,7 +23,7 @@ use std::process::Command;
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag};
+use lofty::tag::{ItemKey, Tag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
@@ -204,10 +204,10 @@ fn mp4_codec(path: &Path) -> Option<String> {
     )
     .ok()?;
     match mp4.properties().codec() {
-        Mp4Codec::AAC => Some("AAC".into()),
-        Mp4Codec::ALAC => Some("ALAC".into()),
-        Mp4Codec::FLAC => Some("FLAC".into()),
-        Mp4Codec::MP3 => Some("MP3".into()),
+        Some(Mp4Codec::AAC) => Some("AAC".into()),
+        Some(Mp4Codec::ALAC) => Some("ALAC".into()),
+        Some(Mp4Codec::FLAC) => Some("FLAC".into()),
+        Some(Mp4Codec::MP3) => Some("MP3".into()),
         _ => None,
     }
 }
@@ -256,6 +256,33 @@ pub fn encode(
     Ok(())
 }
 
+/// 元のタグ `src` の項目を、変換先の形式 `dest` で使う名前に読み替える (写さない項目は None)。
+/// lofty は同じ意味の項目を形式によって別の名前で読むので、そのままだと変換先で捨てられたり、
+/// ほかのアプリが見ない名前で入ったりする。
+fn item_for(item: &TagItem, src: &Tag, dest: TagType) -> Option<TagItem> {
+    if src.tag_type() == dest {
+        return Some(item.clone());
+    }
+    let key = match item.key() {
+        // ID3v2 の歌詞 (USLT) は「同期なしの歌詞」。ほかの形式は普通の歌詞 (LYRICS / ©lyr) に入れる。
+        ItemKey::Lyrics if dest == TagType::Id3v2 => ItemKey::UnsyncLyrics,
+        ItemKey::UnsyncLyrics if dest != TagType::Id3v2 => ItemKey::Lyrics,
+        // ID3v2 のレーベル (TPUB) は「発行元」として読まれる。ほかの形式は LABEL に入れる。
+        ItemKey::Publisher if src.tag_type() == TagType::Id3v2 => ItemKey::Label,
+        // 評価の尺度は形式ごとに違うので、値だけ写しても意味が変わる (評価はライブラリが持つ)。
+        ItemKey::Popularimeter => return None,
+        _ => return Some(item.clone()),
+    };
+    // 読み替えた名前の項目が元のタグに別にあれば、そちらを使う。
+    if src.get(key).is_some() {
+        return None;
+    }
+    let mut renamed = TagItem::new(key, item.value().clone());
+    renamed.set_lang(*item.lang());
+    renamed.set_description(item.description().to_string());
+    Some(renamed)
+}
+
 /// 元ファイルのタグ項目とアートワークを、新ファイルのタグ形式に写し替えて保存する。
 /// 変換先の形式で表せない項目は落ちる。エンコーダ情報は元ファイルのものなので写さない。
 pub fn copy_tags(source: &Path, dest: &Path) -> Result<(), String> {
@@ -290,7 +317,9 @@ pub fn copy_tags(source: &Path, dest: &Path) -> Result<(), String> {
                 continue;
             }
             // push は複数値 (複数アーティスト等) を保ち、変換先で表せない項目は捨てる。
-            tag.push(item.clone());
+            if let Some(item) = item_for(item, src_tag, tag_type) {
+                tag.push(item);
+            }
         }
         if tag.pictures().is_empty() {
             for pic in src_tag.pictures() {
@@ -695,6 +724,57 @@ mod tests {
         assert_eq!(after.location_path, before.location_path);
     }
 
+    /// 形式をまたいで写すとき、歌詞とレーベルは変換先で使う名前になり、評価は写さない。
+    #[test]
+    fn items_are_renamed_for_the_destination_format() {
+        use lofty::tag::ItemValue;
+        use TagType::{Id3v2, Mp4Ilst, VorbisComments};
+        let copied =
+            |from: TagType, to: TagType, items: &[(ItemKey, &str)]| -> Vec<(ItemKey, String)> {
+                let mut src = Tag::new(from);
+                for (key, v) in items {
+                    assert!(src.push(TagItem::new(*key, ItemValue::Text(v.to_string()))));
+                }
+                let mut dest = Tag::new(to);
+                for item in src.items().filter_map(|i| item_for(i, &src, to)) {
+                    assert!(dest.push(item), "変換先で表せる名前になっている");
+                }
+                dest.items()
+                    .map(|i| (i.key(), i.value().text().unwrap().to_string()))
+                    .collect()
+            };
+        let one = |key: ItemKey, v: &str| vec![(key, v.to_string())];
+
+        for from in [Mp4Ilst, VorbisComments] {
+            let to_id3 = copied(from, Id3v2, &[(ItemKey::Lyrics, "la")]);
+            assert_eq!(to_id3, one(ItemKey::UnsyncLyrics, "la"), "{from:?}");
+        }
+        for to in [Mp4Ilst, VorbisComments] {
+            let lyrics = copied(Id3v2, to, &[(ItemKey::UnsyncLyrics, "la")]);
+            assert_eq!(lyrics, one(ItemKey::Lyrics, "la"), "{to:?}");
+            let label = copied(Id3v2, to, &[(ItemKey::Publisher, "Label")]);
+            assert_eq!(label, one(ItemKey::Label, "Label"), "{to:?}");
+        }
+        // 両方あれば、変換先の名前に合う方だけを使う。同じ形式ではどちらも残す。
+        let both = [(ItemKey::Lyrics, "a"), (ItemKey::UnsyncLyrics, "b")];
+        assert_eq!(
+            copied(VorbisComments, Id3v2, &both),
+            one(ItemKey::UnsyncLyrics, "b")
+        );
+        assert_eq!(
+            copied(VorbisComments, Mp4Ilst, &both),
+            one(ItemKey::Lyrics, "a")
+        );
+        assert_eq!(copied(VorbisComments, VorbisComments, &both).len(), 2);
+        // 評価と発行元 (FLAC の PUBLISHER はレーベルではない)。
+        let rating = [(ItemKey::Popularimeter, "a@example.com|4|0")];
+        assert!(copied(Id3v2, VorbisComments, &rating).is_empty());
+        assert_eq!(
+            copied(VorbisComments, Id3v2, &[(ItemKey::Publisher, "P")]),
+            one(ItemKey::Publisher, "P")
+        );
+    }
+
     #[test]
     fn bogus_output_fails_verification() {
         let f = fx();
@@ -780,9 +860,9 @@ mod tests {
         assert_eq!(tag.tag_type(), lofty::tag::TagType::Id3v2);
         use lofty::tag::Accessor;
         assert_eq!(tag.title().as_deref(), Some("Song (edited)"));
-        assert_eq!(tag.get_string(&ItemKey::Lyrics), Some("la la la"));
-        assert_eq!(tag.get_string(&ItemKey::Composer), Some("Composer"));
-        assert_eq!(tag.get_string(&ItemKey::EncoderSoftware), None);
+        assert_eq!(tag.get_string(ItemKey::UnsyncLyrics), Some("la la la"));
+        assert_eq!(tag.get_string(ItemKey::Composer), Some("Composer"));
+        assert_eq!(tag.get_string(ItemKey::EncoderSoftware), None);
         assert!(!tag.pictures().is_empty(), "cover art is kept");
     }
 

@@ -415,7 +415,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
             read_album_artist(t),
             nonempty_tag(t.album().map(|s| s.to_string())),
             nonempty_tag(t.genre().map(|s| s.to_string())),
-            t.year().map(|y| y as i64),
+            read_year(t),
             t.track().map(|n| n as i64),
             t.track_total().map(|n| n as i64),
         ),
@@ -717,7 +717,7 @@ pub fn read_source_tags(path: &Path) -> Result<SourceTags, String> {
     let artist = nonempty(tag.and_then(|t| t.artist().map(|s| s.to_string())));
     let album = nonempty(tag.and_then(|t| t.album().map(|s| s.to_string())));
     let album_artist =
-        nonempty(tag.and_then(|t| t.get_string(&ItemKey::AlbumArtist).map(str::to_string)));
+        nonempty(tag.and_then(|t| t.get_string(ItemKey::AlbumArtist).map(str::to_string)));
     let track_number = tag.and_then(|t| t.track()).map(|n| n as i64);
 
     Ok(SourceTags {
@@ -939,17 +939,30 @@ fn replace_from_file(
 /// グルーピングを読む。Apple の ID3 GRP1 (iTunes 12.5+) を優先し、無ければ汎用の
 /// ContentGroup (ID3 TIT1 / MP4 ©grp / Vorbis GROUPING) を使う。
 fn read_grouping(tag: &Tag) -> Option<String> {
-    tag.get_string(&ItemKey::AppleId3v2ContentGroup)
-        .or_else(|| tag.get_string(&ItemKey::ContentGroup))
+    tag.get_string(ItemKey::AppleId3v2ContentGroup)
+        .or_else(|| tag.get_string(ItemKey::ContentGroup))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
 
-/// アルバムアーティストを読む (ID3 TPE2・MP4 aART・Vorbis ALBUMARTIST・APE "Album Artist")。
+/// 年を読む。年だけの項目 (Vorbis の YEAR など) を先に見て、無ければ録音日 (ID3 TDRC・MP4 ©day・Vorbis DATE) の
+/// 先頭 4 桁を使う。4 桁の数字で始まらない値は無視する。
+pub(crate) fn read_year(tag: &Tag) -> Option<i64> {
+    let value = tag
+        .get_string(ItemKey::Year)
+        .or_else(|| tag.get_string(ItemKey::RecordingDate))?;
+    let digits = value.trim_start().get(..4)?;
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())?
+}
+
+/// アルバムアーティストを読む (ID3 TPE2・MP4 aART・Vorbis ALBUMARTIST / ALBUM ARTIST・APE "Album Artist")。
 /// 空 / 空白のみは未設定。
 fn read_album_artist(tag: &Tag) -> Option<String> {
-    nonempty_tag(tag.get_string(&ItemKey::AlbumArtist).map(str::to_string))
+    nonempty_tag(tag.get_string(ItemKey::AlbumArtist).map(str::to_string))
 }
 
 /// ファイルのアーティストとアルバムアーティスト ([`read_artist_tags`])。空白だけのタグは None。
@@ -985,7 +998,7 @@ pub(crate) fn read_artist_tags(path: &Path) -> Result<ArtistTags, String> {
 /// フレーム (ID3 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・Vorbis TITLESORT など) に対応づける。
 pub(crate) fn read_sort_fields(tag: &Tag) -> crate::models::SortFields {
     let get = |key: ItemKey| {
-        tag.get_string(&key)
+        tag.get_string(key)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -999,8 +1012,8 @@ pub(crate) fn read_sort_fields(tag: &Tag) -> crate::models::SortFields {
 }
 
 fn read_bpm(tag: &Tag) -> Option<i64> {
-    tag.get_string(&ItemKey::IntegerBpm)
-        .or_else(|| tag.get_string(&ItemKey::Bpm))
+    tag.get_string(ItemKey::IntegerBpm)
+        .or_else(|| tag.get_string(ItemKey::Bpm))
         .and_then(|s| s.trim().parse::<f64>().ok())
         .map(|f| f.round() as i64)
         .filter(|&n| n > 0)
@@ -1528,7 +1541,7 @@ pub(crate) mod tests {
     /// 並べ替え用の読み (#156) のタグ名の対応: Vorbis TITLESORT など・MP4 sonm など。
     #[test]
     fn sort_fields_map_from_vorbis_and_mp4_tags() {
-        let mut vc = lofty::ogg::VorbisComments::default();
+        let mut vc = lofty::ogg::tag::VorbisComments::default();
         for (k, v) in [
             ("TITLESORT", "うみ"),
             ("ARTISTSORT", "よねづけんし"),
@@ -2300,7 +2313,7 @@ pub(crate) mod tests {
     fn album_artist_maps_from_vorbis_and_mp4_tags() {
         use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
         for (value, expected) in [("Various Artists", Some("Various Artists")), ("  ", None)] {
-            let mut vc = lofty::ogg::VorbisComments::default();
+            let mut vc = lofty::ogg::tag::VorbisComments::default();
             vc.push("ALBUMARTIST".to_string(), value.to_string());
             let tag: Tag = vc.into();
             assert_eq!(read_album_artist(&tag).as_deref(), expected);

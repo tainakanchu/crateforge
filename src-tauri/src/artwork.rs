@@ -193,12 +193,12 @@ pub fn set_picture(path: &str, data: Vec<u8>) -> Result<(), String> {
     for i in (0..tag.pictures().len()).rev() {
         tag.remove_picture(i);
     }
-    tag.push_picture(Picture::new_unchecked(
-        PictureType::CoverFront,
-        Some(mime),
-        None,
-        data,
-    ));
+    tag.push_picture(
+        Picture::unchecked(data)
+            .pic_type(PictureType::CoverFront)
+            .mime_type(mime)
+            .build(),
+    );
 
     tagged
         .save_to_path(path, WriteOptions::default())
