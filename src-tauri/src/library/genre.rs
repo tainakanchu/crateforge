@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::db::tracks::GenreTagEdit;
 use crate::db::Database;
+use crate::library::tag_recheck;
 use crate::organizer;
 
 /// [`edit_genre_tags`] を始められなかった理由 (何も書き換えていない)。
@@ -27,12 +28,23 @@ impl fmt::Display for GenreTagError {
 
 impl std::error::Error for GenreTagError {}
 
+/// [`edit_genre_tags`] で genre が変わった 1 曲。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenreTagChange {
+    pub track_id: i64,
+    /// 変更の直前の genre。操作履歴の「変更前」に使う。
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
 /// [`edit_genre_tags`] の結果。
 #[derive(Debug, Default)]
 pub struct GenreTagOutcome {
     /// genre が実際に変わった曲数。足すタグが既に付いていた / 外すタグがもともと無かった曲、
     /// 存在しない track_id は数えない (その曲は DB もファイルも書かない)。
     pub updated: usize,
+    /// 変わった曲ごとの、変更前と後の genre (`updated` 件)。
+    pub changes: Vec<GenreTagChange>,
     /// ファイルへの書き込みを試みて失敗した曲数 (ファイルが無い曲は試みないので数えない)。
     pub file_write_failed: usize,
     /// DB の更新に失敗した曲と、そのエラー (その曲はファイルも書かない。ほかの曲は続ける)。
@@ -48,6 +60,8 @@ pub struct GenreTagOutcome {
 /// 曲ごとに、タグの集合が変わるときだけ DB を 1 回更新し、**更新後の genre だけ** を実ファイルの
 /// タグへ 1 回書き戻す (ほかのタグ項目は触らない。タグの数だけ書き直すことはしない)。
 /// 外した結果 genre が空になったら、ファイルの genre も空にする。
+/// 以前の版が 1 つ目の値しか読んでいない曲は、先に全部にしてから足し引きする ([`tag_recheck`])。そうしないと、
+/// 残りの値がこの書き込みでファイルから消える。
 /// 変わらない曲 (と存在しない id) は DB にもファイルにも触らない。
 /// 整理 (フォルダ移動) はしない (genre は整理先のパスに関わらない)。
 pub fn edit_genre_tags(
@@ -74,8 +88,10 @@ pub fn edit_genre_tags(
         return Ok(outcome);
     }
     for &id in track_ids {
-        let genre = match db.edit_genre_tags(id, &add, &remove) {
-            Ok(GenreTagEdit::Changed(genre)) => genre,
+        let edit =
+            tag_recheck::try_settle(db, id).and_then(|()| db.edit_genre_tags(id, &add, &remove));
+        let (before, after) = match edit {
+            Ok(GenreTagEdit::Changed { before, after }) => (before, after),
             Ok(GenreTagEdit::Unchanged | GenreTagEdit::NotFound) => continue,
             Err(e) => {
                 outcome.db_errors.push((id, e));
@@ -83,9 +99,14 @@ pub fn edit_genre_tags(
             }
         };
         outcome.updated += 1;
-        if write_genre_tag(db, id, genre.as_deref()) {
+        if write_genre_tag(db, id, after.as_deref()) {
             outcome.file_write_failed += 1;
         }
+        outcome.changes.push(GenreTagChange {
+            track_id: id,
+            before,
+            after,
+        });
     }
     Ok(outcome)
 }

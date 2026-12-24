@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
 use crate::importer;
-use crate::library::album_artist;
+use crate::library::tag_recheck;
 use crate::models::{ConvertFormat, ConvertProgress, ConvertRequest, Track};
 
 pub mod in_place;
@@ -86,16 +86,19 @@ pub fn convert_tracks(
     Ok(())
 }
 
-/// 変換する曲を読む (見つからない曲は飛ばす)。DB の値を新しいファイルのタグに書くので、代用値かもしれない
-/// アルバムアーティストは先に確かめる (確かめられなければ空にして、元のファイルのタグを引き継ぐ)。
+/// 変換する曲を読む (見つからない曲は飛ばす)。DB の値を新しいファイルのタグに書くので、以前の版が読み落とした
+/// かもしれない値は先に確かめる (確かめられなければ空にして、元のファイルのタグを引き継ぐ)。
 fn load_tracks(db: &Database, track_ids: &[i64]) -> Vec<Track> {
     track_ids
         .iter()
         .filter_map(|&id| {
-            album_artist::settle(db, id);
+            tag_recheck::settle(db, id);
             let mut track = db.get_track_by_track_id(id).ok().flatten()?;
-            let value = album_artist::value_for_tags(db, &track).map(str::to_string);
-            track.album_artist = value;
+            let checked = tag_recheck::values_for_tags(db, &track);
+            let album_artist = checked.album_artist.map(str::to_string);
+            let genre = checked.genre.map(str::to_string);
+            track.album_artist = album_artist;
+            track.genre = genre;
             Some(track)
         })
         .collect()
@@ -242,19 +245,22 @@ fn run_ffmpeg(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::album_artist::tests::Legacy;
+    use crate::library::tag_recheck::tests::Legacy;
 
-    /// 変換先のタグに書く値は、取り込み時の代用値ではなく曲のファイルのアルバムアーティスト。
+    /// 変換先のタグに書く値は、以前の版が取り込みで読み落とした値ではなく、曲のファイルにある値。
     #[test]
-    fn converted_files_get_the_real_album_artist() {
-        let t = Legacy::new(false);
+    fn converted_files_get_the_values_of_the_source_file() {
+        let t = Legacy::with_missed_tags(false);
         let tracks = load_tracks(&t.db, &[t.id, 9999]);
         assert_eq!(tracks.len(), 1, "見つからない曲は飛ばす");
         assert_eq!(tracks[0].album_artist.as_deref(), Some("Various Artists"));
+        assert_eq!(tracks[0].genre.as_deref(), Some("House Techno"));
 
-        // 確かめるのに失敗した曲は、代用値を書かずに元のファイルのタグを引き継ぐ。
-        let t = Legacy::new(false);
+        // 確かめるのに失敗した曲は、読み落とした値を書かずに元のファイルのタグを引き継ぐ。
+        let t = Legacy::with_missed_tags(false);
         t.fail_checks();
-        assert_eq!(load_tracks(&t.db, &[t.id])[0].album_artist, None);
+        let track = &load_tracks(&t.db, &[t.id])[0];
+        assert_eq!((&track.album_artist, &track.genre), (&None, &None));
+        assert_eq!(track.artist.as_deref(), Some("Guest"));
     }
 }

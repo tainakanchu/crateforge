@@ -20,14 +20,16 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lofty::config::{ParseOptions, WriteOptions};
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
-use lofty::probe::Probe;
+use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
+use lofty::ogg::tag::VorbisComments;
 use lofty::tag::{ItemKey, Tag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
 use crate::library_match::replace::{self, NewFile, OldFileDisposition, OldFilePolicy, TrashFn};
+use crate::metadata::tags::{self, RawTag};
 use crate::models::ConvertFormat;
 
 /// 長さの一致とみなす許容差 (ms)。MP3 のエンコーダ遅延・パディング (数十 ms) を吸収する。
@@ -170,11 +172,8 @@ pub fn is_lossy_to_lossy(source_codec: &str, format: ConvertFormat) -> bool {
 
 /// 元ファイルのコーデック・ビットレート・長さを読む。MP4 は実コーデックで AAC / ALAC を判定する。
 pub fn probe_source(path: &Path) -> Result<SourceInfo, String> {
-    let tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .options(ParseOptions::new().read_tags(false).read_cover_art(false))
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
+    let options = ParseOptions::new().read_tags(false).read_cover_art(false);
+    let tagged = tags::read(path, options)?;
     let props = tagged.properties();
     let codec = if tagged.file_type() == FileType::Mp4 {
         mp4_codec(path).unwrap_or_else(|| {
@@ -260,6 +259,10 @@ pub fn encode(
 /// lofty は同じ意味の項目を形式によって別の名前で読むので、そのままだと変換先で捨てられたり、
 /// ほかのアプリが見ない名前で入ったりする。
 fn item_for(item: &TagItem, src: &Tag, dest: TagType) -> Option<TagItem> {
+    // 評価は lofty が星の数に直してしまうので、項目としては写さない。写せるものは [`tag_with_rating`] が写す。
+    if item.key() == ItemKey::Popularimeter {
+        return None;
+    }
     if src.tag_type() == dest {
         return Some(item.clone());
     }
@@ -269,8 +272,6 @@ fn item_for(item: &TagItem, src: &Tag, dest: TagType) -> Option<TagItem> {
         ItemKey::UnsyncLyrics if dest != TagType::Id3v2 => ItemKey::Lyrics,
         // ID3v2 のレーベル (TPUB) は「発行元」として読まれる。ほかの形式は LABEL に入れる。
         ItemKey::Publisher if src.tag_type() == TagType::Id3v2 => ItemKey::Label,
-        // 評価の尺度は形式ごとに違うので、値だけ写しても意味が変わる (評価はライブラリが持つ)。
-        ItemKey::Popularimeter => return None,
         _ => return Some(item.clone()),
     };
     // 読み替えた名前の項目が元のタグに別にあれば、そちらを使う。
@@ -283,19 +284,42 @@ fn item_for(item: &TagItem, src: &Tag, dest: TagType) -> Option<TagItem> {
     Some(renamed)
 }
 
+/// 変換先の形式の、`source` の評価 (Vorbis の RATING・MP4 の rate) だけが入ったタグ。評価が無ければ空。
+///
+/// 書いてある文字のまま、元の形から元の形へ移す。ID3v2 とは尺度が違うので写さない。メールアドレスやアプリの名前の
+/// 付いた RATING も、MP4 に入れる場所が無いので、どの形式へも写さない。
+fn tag_with_rating(source: &Path, dest: TagType) -> Result<Tag, String> {
+    const RATE: AtomIdent = AtomIdent::Fourcc(*b"rate");
+    let rating = match tags::read_raw(source)? {
+        RawTag::Vorbis(comments) => comments.get("RATING").map(str::to_string),
+        RawTag::Mp4(ilst) => ilst.get(&RATE).and_then(|rate| match rate.data().next()? {
+            AtomData::UTF8(text) | AtomData::UTF16(text) => Some(text.clone()),
+            _ => None,
+        }),
+        RawTag::Id3v2(_) | RawTag::Other => None,
+    };
+    Ok(match (dest, rating) {
+        (TagType::VorbisComments, Some(rating)) => {
+            let mut comments = VorbisComments::default();
+            comments.push("RATING".to_string(), rating);
+            comments.into()
+        }
+        (TagType::Mp4Ilst, Some(rating)) => {
+            let mut ilst = Ilst::default();
+            ilst.insert(Atom::new(RATE, AtomData::UTF8(rating)));
+            // 評価は lofty に解釈させていない ([`tags::read`]) ので、汎用の形に直しても元の形のまま付いていく。
+            ilst.into()
+        }
+        _ => Tag::new(dest),
+    })
+}
+
 /// 元ファイルのタグ項目とアートワークを、新ファイルのタグ形式に写し替えて保存する。
 /// 変換先の形式で表せない項目は落ちる。エンコーダ情報は元ファイルのものなので写さない。
 pub fn copy_tags(source: &Path, dest: &Path) -> Result<(), String> {
-    let src = Probe::open(source)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
-    let mut dst = Probe::open(dest)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
-    let tag_type = dst.primary_tag_type();
-    let mut tag = Tag::new(tag_type);
+    let src = tags::read(source, ParseOptions::new())?;
+    let tag_type = tags::read(dest, ParseOptions::new())?.primary_tag_type();
+    let mut tag = tag_with_rating(source, tag_type)?;
     // 主タグを先に写し、他のタグ (例: FLAC の ID3) は主タグに無い項目だけ補う。
     let primary = src.primary_tag().or_else(|| src.first_tag());
     let mut sources: Vec<&Tag> = primary.into_iter().collect();
@@ -328,9 +352,7 @@ pub fn copy_tags(source: &Path, dest: &Path) -> Result<(), String> {
         }
     }
     // ffmpeg が書いた同じ種類のタグ (エンコーダ名など) は丸ごと置き換える。
-    dst.insert_tag(tag);
-    dst.save_to_path(dest, WriteOptions::default())
-        .map_err(|e| format!("save tags failed: {e}"))
+    tags::save(&mut tag, dest).map_err(|e| format!("save tags failed: {e}"))
 }
 
 /// ファイルを最後までデコードし、実際に出てきた音声の長さ (ms) を返す。
@@ -724,7 +746,7 @@ mod tests {
         assert_eq!(after.location_path, before.location_path);
     }
 
-    /// 形式をまたいで写すとき、歌詞とレーベルは変換先で使う名前になり、評価は写さない。
+    /// 形式をまたいで写すとき、歌詞とレーベルは変換先で使う名前になり、評価は項目としては写さない。
     #[test]
     fn items_are_renamed_for_the_destination_format() {
         use lofty::tag::ItemValue;
@@ -773,6 +795,142 @@ mod tests {
             copied(VorbisComments, Id3v2, &[(ItemKey::Publisher, "P")]),
             one(ItemKey::Publisher, "P")
         );
+    }
+
+    /// 形式をまたいで写しても、別々の値は残り、別名どうしの同じ値は 1 つになる。
+    #[test]
+    fn copied_tags_keep_separate_values_and_merge_synonyms() {
+        use crate::metadata::tags::tests::{sample_files, values};
+        use lofty::tag::TagExt;
+        let f = fx();
+        let files = sample_files(f.tmp.path());
+        let (mp3, flac) = (&files[1], &files[2]);
+        let mut vc = lofty::ogg::tag::VorbisComments::default();
+        for (key, value) in [
+            ("ARTIST", "Guest"),
+            ("ARTIST", "Second"),
+            ("ALBUMARTIST", "VA"),
+            ("ALBUM ARTIST", "VA"),
+            ("TRACKNUMBER", "3"),
+            ("TRACKTOTAL", "12"),
+            ("TOTALTRACKS", "12"),
+            ("COMPILATION", "yes"),
+        ] {
+            vc.push(key.into(), value.into());
+        }
+        vc.save_to_path(flac, Default::default()).unwrap();
+
+        copy_tags(flac, mp3).unwrap();
+        assert_eq!(values(mp3, ItemKey::TrackArtist), ["Guest", "Second"]);
+        assert_eq!(values(mp3, ItemKey::AlbumArtist), ["VA"]);
+        assert_eq!(values(mp3, ItemKey::TrackTotal), ["12"]);
+        assert_eq!(values(mp3, ItemKey::FlagCompilation), ["1"]);
+    }
+
+    /// ID3v2 どうしなら、URL の項目も写す。評価は写さない (lofty を通すと星の数が変わる)。
+    #[test]
+    fn copied_id3_tags_keep_urls_but_not_ratings() {
+        use crate::metadata::tags::tests::sample_files;
+        use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, PopularimeterFrame, UrlLinkFrame};
+        use lofty::tag::TagExt;
+        let f = fx();
+        let files = sample_files(f.tmp.path());
+        let (wav, mp3) = (&files[0], &files[1]);
+        let mut id3v2 = Id3v2Tag::default();
+        let url = "http://example.com/track";
+        id3v2.insert(Frame::Url(UrlLinkFrame::new(
+            FrameId::Valid("WOAF".into()),
+            url,
+        )));
+        for (owner, rating) in [("traktor@native-instruments.de", 204), ("MusicBee", 186)] {
+            let popm = PopularimeterFrame::new(owner, rating, 7);
+            id3v2.insert(Frame::Popularimeter(popm));
+        }
+        id3v2.save_to_path(wav, Default::default()).unwrap();
+
+        copy_tags(wav, mp3).unwrap();
+        let tag = tags::read_primary(mp3).unwrap();
+        let urls: Vec<_> = tag.get_locators(ItemKey::AudioFileUrl).collect();
+        assert_eq!(urls, [url]);
+        let bytes = std::fs::read(mp3).unwrap();
+        assert!(!bytes.windows(4).any(|w| w == b"POPM"));
+    }
+
+    /// フラグは "True" などと書いてあっても、どの形式へ写しても残る。
+    #[test]
+    fn copied_compilation_flags_survive_other_spellings() {
+        use crate::metadata::tags::tests::{sample_files, values};
+        use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, TextInformationFrame};
+        use lofty::tag::TagExt;
+        use lofty::TextEncoding;
+        for spelling in ["True", "yes"] {
+            let f = fx();
+            let files = sample_files(f.tmp.path());
+            let mut id3v2 = Id3v2Tag::default();
+            id3v2.insert(Frame::Text(TextInformationFrame::new(
+                FrameId::Valid("TCMP".into()),
+                TextEncoding::UTF8,
+                spelling,
+            )));
+            id3v2.save_to_path(&files[1], Default::default()).unwrap();
+            assert_eq!(values(&files[1], ItemKey::FlagCompilation), [spelling]);
+            for dest in [&files[0], &files[2], &files[3], &files[4]] {
+                copy_tags(&files[1], dest).unwrap();
+                let copied = values(dest, ItemKey::FlagCompilation);
+                assert_eq!(copied, ["1"], "{spelling} {dest:?}");
+            }
+        }
+    }
+
+    /// 評価は、FLAC・Ogg と M4A のあいだでは書いてある文字のまま写す。メールアドレス付きの RATING と、尺度の違う
+    /// ID3v2 へは写さない。
+    #[test]
+    fn copied_ratings_keep_the_text_as_it_is_written() {
+        use crate::metadata::tags::tests::sample_files;
+        use lofty::tag::TagExt;
+        let count = |file: &Path, bytes: &[u8]| {
+            let file = std::fs::read(file).unwrap();
+            file.windows(bytes.len()).filter(|w| *w == bytes).count()
+        };
+        for rating in ["80", "4"] {
+            let f = fx();
+            let files = sample_files(f.tmp.path());
+            let (mp3, flac, ogg, m4a) = (&files[1], &files[2], &files[3], &files[4]);
+            let other_m4a = f.tmp.path().join("other.m4a");
+            std::fs::copy(m4a, &other_m4a).unwrap();
+            let comment = format!("RATING={rating}");
+            let size = 16 + rating.len() as u8;
+            let atom = [
+                &b"rate\0\0\0"[..],
+                &[size],
+                b"data\0\0\0\x01\0\0\0\0",
+                rating.as_bytes(),
+            ]
+            .concat();
+
+            let mut comments = VorbisComments::default();
+            for owner in ["me@example.com", "MusicBee", "users@musicbrainz.org"] {
+                comments.push(format!("RATING:{owner}"), "5".into());
+            }
+            comments.push("rating".into(), rating.into());
+            comments.save_to_path(flac, Default::default()).unwrap();
+            copy_tags(flac, ogg).unwrap();
+            copy_tags(flac, m4a).unwrap();
+            copy_tags(flac, mp3).unwrap();
+            assert_eq!(count(ogg, comment.as_bytes()), 1);
+            assert_eq!(count(ogg, b"RATING"), 1);
+            assert_eq!(count(m4a, &atom), 1);
+            assert_eq!(count(mp3, b"POPM"), 0);
+
+            copy_tags(m4a, &other_m4a).unwrap();
+            assert_eq!(count(&other_m4a, &atom), 1);
+            VorbisComments::default()
+                .save_to_path(flac, Default::default())
+                .unwrap();
+            assert_eq!(count(flac, b"RATING"), 0, "前提");
+            copy_tags(m4a, flac).unwrap();
+            assert_eq!(count(flac, comment.as_bytes()), 1);
+        }
     }
 
     #[test]
@@ -855,7 +1013,7 @@ mod tests {
         assert_eq!(f.db.get_playlist_track_ids(playlist).unwrap(), vec![id]);
 
         // タグ: 元ファイルのもの (歌詞・作曲者・コメント) + ライブラリの編集 (曲名) + カバー。
-        let tagged = Probe::open(&new_path).unwrap().read().unwrap();
+        let tagged = tags::read(&new_path, ParseOptions::new()).unwrap();
         let tag = tagged.primary_tag().unwrap();
         assert_eq!(tag.tag_type(), lofty::tag::TagType::Id3v2);
         use lofty::tag::Accessor;

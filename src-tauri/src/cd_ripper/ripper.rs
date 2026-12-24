@@ -7,7 +7,7 @@ use crate::app_ctx::EventSink;
 use crate::cd_ripper::encoder::{self, EncodeMeta};
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
-use crate::library::album_artist;
+use crate::library::tag_recheck;
 use crate::library_match::replace::{self, NewFile, OldFileDisposition};
 use crate::models::{EncodeFormat, ItemAction, RipProgress, RipRequest, RipStage};
 use crate::organizer;
@@ -267,9 +267,9 @@ pub fn rip_cd(
 
         // 置き換え: 既存行のメタデータで決まる場所へ置き、既存行を付け替える。
         if let Some(existing) = replace_target {
-            // 代用値かもしれないアルバムアーティストを確かめてから、置く場所を決める行を読み直す
+            // 以前の版が取り込みで読み落とした値を確かめてから、置く場所を決める行を読み直す
             // (旧ファイルを読めない曲は、いまエンコードしたファイルのタグで確かめる)。
-            album_artist::settle_for_replacement(db, existing.track_id, &out_path);
+            tag_recheck::settle_for_replacement(db, existing.track_id, &out_path);
             let existing = db
                 .get_track_by_track_id(existing.track_id)
                 .ok()
@@ -325,21 +325,19 @@ pub fn rip_cd(
         }
 
         // 5. organize 有効時: ファイルをライブラリルート配下へ移動。
+        let meta = organizer::TrackMeta {
+            title,
+            artist: track_artist,
+            album_artist,
+            album,
+            compilation: is_compilation(album_artist),
+            track_number: Some(track_num as i64),
+            disc_number: Some(1),
+            disc_count: Some(1),
+        };
         let final_path_str = if use_organizer {
             let root_path = PathBuf::from(organize_root.as_ref().unwrap());
-            let org_meta = organizer::TrackMeta {
-                title,
-                artist: track_artist,
-                album_artist,
-                album,
-                compilation: album_artist
-                    .map(|a| a.eq_ignore_ascii_case("various artists"))
-                    .unwrap_or(false),
-                track_number: Some(track_num as i64),
-                disc_number: Some(1),
-                disc_count: Some(1),
-            };
-            let target = organizer::target_path(&root_path, &org_meta, &out_path);
+            let target = organizer::target_path(&root_path, &meta, &out_path);
             let final_path = organizer::relocate(&out_path, &target, organizer::Mode::Move)
                 .map_err(|e| format!("organize failed: {}", e))?;
             final_path.to_string_lossy().to_string()
@@ -351,29 +349,13 @@ pub fn rip_cd(
 
         // 6. Optionally add to library DB.
         if req.add_to_library {
-            let location_url = path_to_file_url(&final_path_str);
             let length_ms = release_track.and_then(|t| t.length_ms).map(|x| x as i64);
             let year = date
                 .and_then(|d| d.split('-').next())
                 .and_then(|y| y.parse::<i64>().ok());
-
-            let new_track_id = db
-                .add_imported_track(
-                    title,
-                    track_artist,
-                    album_artist,
-                    album,
-                    None,
-                    year,
-                    Some(track_num as i64),
-                    req.release.as_ref().map(|r| r.track_count as i64),
-                    Some(1),
-                    Some(1),
-                    length_ms,
-                    &final_path_str,
-                    &location_url,
-                )
-                .map_err(|e| format!("DB insert failed: {}", e))?;
+            let track_count = req.release.as_ref().map(|r| r.track_count as i64);
+            let new_track_id =
+                add_to_library(db, &meta, year, track_count, length_ms, &final_path_str)?;
             // 技術メタデータ (#171) はエンコード後のファイルから読む (失敗しても取り込みは続行)。
             if let Err(e) = crate::importer::refresh_tech_meta_from_file(
                 db,
@@ -415,6 +397,46 @@ pub fn rip_cd(
         },
     );
     Ok(())
+}
+
+/// コンピレーションの CD か。MusicBrainz は、曲ごとにアーティストが違うアルバムのアーティストを
+/// "Various Artists" にする。
+fn is_compilation(album_artist: Option<&str>) -> bool {
+    album_artist.is_some_and(|a| a.eq_ignore_ascii_case("various artists"))
+}
+
+/// リップした曲をライブラリに追加し、track_id を返す。`meta` には整理先を決めたのと同じ値を渡す
+/// (食い違うと、最初の編集で別のフォルダへ移ってしまう)。
+fn add_to_library(
+    db: &Database,
+    meta: &organizer::TrackMeta,
+    year: Option<i64>,
+    track_count: Option<i64>,
+    length_ms: Option<i64>,
+    path: &str,
+) -> Result<i64, String> {
+    let track_id = db
+        .add_imported_track(
+            meta.title,
+            meta.artist,
+            meta.album_artist,
+            meta.album,
+            None,
+            year,
+            meta.track_number,
+            track_count,
+            meta.disc_number,
+            meta.disc_count,
+            length_ms,
+            path,
+            &path_to_file_url(path),
+        )
+        .map_err(|e| format!("DB insert failed: {}", e))?;
+    if meta.compilation {
+        db.set_track_compilation(track_id, true)
+            .map_err(|e| format!("DB update failed: {}", e))?;
+    }
+    Ok(track_id)
 }
 
 /// 1 トラックの進捗のうち読み取りに割り当てる割合 (%)。残りをエンコード以降に充てる。
@@ -466,6 +488,62 @@ pub fn sanitize_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn various_artists_releases_are_compilations() {
+        assert!(is_compilation(Some("Various Artists")));
+        assert!(is_compilation(Some("various artists")));
+        assert!(!is_compilation(Some("Various Artists Band")));
+        assert!(!is_compilation(Some("Guest")));
+        assert!(!is_compilation(None));
+    }
+
+    /// コンピレーションの CD から取り込んだ曲は、整理先の有無によらず DB でもコンピレーションになり、
+    /// 後で編集しても `Compilations/` に残る。
+    #[test]
+    fn a_ripped_compilation_keeps_its_folder_after_an_edit() {
+        for (album_artist, compilation, folder) in [
+            ("Various Artists", true, "Compilations/Hits"),
+            ("Label", false, "Label/Hits"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Database::open_memory().unwrap();
+            let lib = dir.path().join("lib");
+            db.set_state("library_root", &lib.to_string_lossy())
+                .unwrap();
+            let meta = organizer::TrackMeta {
+                title: Some("Song"),
+                artist: Some("Guest"),
+                album_artist: Some(album_artist),
+                album: Some("Hits"),
+                compilation: is_compilation(Some(album_artist)),
+                track_number: Some(1),
+                disc_number: Some(1),
+                disc_count: Some(1),
+            };
+            // リップと同じ手順: 同じ `meta` で置く場所を決めて、ライブラリに足す。
+            let file = organizer::target_path(&lib, &meta, std::path::Path::new("1.wav"));
+            assert_eq!(file, lib.join(folder).join("01 Song.wav"));
+            crate::library_match::replace::tests::write_wav(&file, 1);
+            let path = file.to_string_lossy();
+            let id = add_to_library(&db, &meta, Some(1999), Some(12), None, &path).unwrap();
+            let row = db.get_track_by_track_id(id).unwrap().unwrap();
+            assert_eq!(row.compilation, compilation);
+            assert_eq!(
+                (row.year, row.track_number, row.track_count),
+                (Some(1999), Some(1), Some(12))
+            );
+
+            let edit = crate::models::TrackEdit {
+                comments: Some("memo".into()),
+                ..Default::default()
+            };
+            let out = crate::library::edit::apply_track_edit(&db, id, &edit)
+                .unwrap()
+                .unwrap();
+            assert_eq!(out.track.location_path.as_deref(), file.to_str());
+        }
+    }
 
     #[test]
     fn reading_percent_maps_into_read_share() {

@@ -3,8 +3,8 @@
 //! 呼び出し側が新しいファイル (エンコード結果 / 整理先へのコピー) を用意したあと、
 //! [`finalize_replacement`] が次を行う:
 //!
-//! 0. アルバムアーティストが代用値かもしれない曲は、旧ファイル (読めなければ新ファイル) のタグで
-//!    DB の値を確かめる ([`crate::library::album_artist`]。この後で失敗しても戻さない)。
+//! 0. 以前の版が取り込みで読み落とした値があるかもしれない曲は、旧ファイル (読めなければ新ファイル) のタグで
+//!    DB の値を確かめる ([`crate::library::tag_recheck`]。この後で失敗しても戻さない)。
 //! 1. 既存行のメタデータ (ユーザー編集が優先) を新ファイルのタグへ書く。
 //! 2. 旧ファイルのアートワークが読めれば新ファイルへ埋め込む。
 //! 3. 新ファイルから長さ・技術メタデータを読む。
@@ -21,14 +21,14 @@
 
 use std::path::{Path, PathBuf};
 
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::probe::Probe;
 use serde::Serialize;
 
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
-use crate::library::album_artist;
-use crate::metadata::tech;
+use crate::library::tag_recheck;
+use crate::metadata::{tags, tech};
 use crate::models::Track;
 use crate::organizer;
 
@@ -150,10 +150,7 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 /// 新ファイルの長さ (ms) と技術メタデータを 1 回の probe で読む。
 fn read_duration_and_tech(path: &Path) -> Result<(Option<i64>, tech::TechMeta), String> {
     let size = std::fs::metadata(path).ok().map(|m| m.len());
-    let tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
+    let tagged = tags::read(path, ParseOptions::new())?;
     let props = tagged.properties();
     let ms = props.duration().as_millis() as i64;
     Ok((
@@ -181,7 +178,7 @@ pub fn finalize_replacement(
         }
     };
 
-    album_artist::settle_for_replacement(db, track_id, &new_path);
+    tag_recheck::settle_for_replacement(db, track_id, &new_path);
     let track = match db.get_track_by_track_id(track_id) {
         Ok(Some(t)) => t,
         Ok(None) => {
@@ -212,20 +209,21 @@ pub fn finalize_replacement(
     let analysis = db.get_analysis(track_id).ok().flatten();
     let key =
         organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
+    let checked = tag_recheck::values_for_tags(db, &track);
     let w = organizer::TagWrite {
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
-        album_artist: album_artist::value_for_tags(db, &track),
+        album_artist: checked.album_artist,
         composer: track.composer.as_deref(),
         album: track.album.as_deref(),
-        genre: track.genre.as_deref(),
+        genre: checked.genre,
         comments: track.comments.as_deref(),
         year: track.year,
         track_number: track.track_number,
         track_count: track.track_count,
         disc_number: track.disc_number,
         disc_count: track.disc_count,
-        compilation: Some(track.compilation),
+        compilation: checked.compilation,
         bpm: track.bpm.map(|b| b as f64),
         key,
         // 並べ替え用の読み (#156)。ライブラリに無ければ新ファイルのタグのまま。
@@ -562,7 +560,7 @@ pub(crate) mod tests {
         assert_eq!(analysis_rows(&f.db), 0);
 
         // 新ファイルには既存行 (ユーザー編集) のタグが書かれている。
-        let tagged = Probe::open(&out.new_path).unwrap().read().unwrap();
+        let tagged = tags::read(Path::new(&out.new_path), ParseOptions::new()).unwrap();
         let tag = tagged.primary_tag().or_else(|| tagged.first_tag()).unwrap();
         use lofty::tag::Accessor;
         assert_eq!(tag.title().as_deref(), Some("Song (my edit)"));

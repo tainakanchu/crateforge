@@ -11,7 +11,6 @@
 //! - 再生キューの掃除・UI への通知など DB の外の後始末は、結果の値を見てアダプタが行う。
 
 pub mod activity;
-pub mod album_artist;
 pub mod delete;
 pub mod edit;
 pub mod genre;
@@ -19,3 +18,4 @@ pub mod playback;
 pub mod playlists;
 pub mod relocate;
 pub mod similar;
+pub mod tag_recheck;

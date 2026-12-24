@@ -274,6 +274,7 @@ For scripts that rewrite many tracks, prefer the bulk update with `persistentIds
 
 Metadata writes, in addition to updating the DB, are **written back to the actual file's ID3 / Vorbis / MP4 tags**,
 and are reflected in the GUI immediately. The write-back path is shared with editing in the desktop GUI.
+A field whose value in the file is already the same is left alone (multiple artists, genres and so on remain unless you change that field).
 When an organize folder (auto-organize) is configured, the file is also **moved and renamed** according to the edited metadata, just like editing in the GUI,
 and `locationPath` in the response points to the new path (a failed move does not fail the edit; it is reported via `relocateFailed`).
 

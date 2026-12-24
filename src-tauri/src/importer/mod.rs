@@ -1,15 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
 use crate::library_match::replace::{self, NewFile, OldFileDisposition, ReplaceOutcome};
 use crate::library_match::{self, MatchIndex, MatchQuery};
-use crate::metadata::tech;
+use crate::metadata::{tags, tech};
 use crate::models::{
     FileCheckSummary, ImportActionItem, ImportActionResult, ImportActionsSummary, ImportFileResult,
     ImportPlanItem, ImportSummary, ItemAction, TechMetaRefreshSummary, Track,
@@ -361,12 +361,14 @@ pub(crate) struct FileTags {
     pub artist: Option<String>,
     pub album_artist: Option<String>,
     pub album: Option<String>,
+    /// 値が複数あれば、全部をまとめたもの ([`tags::read_genre`])。
     pub genre: Option<String>,
     pub year: Option<i64>,
     pub track_number: Option<i64>,
     pub track_count: Option<i64>,
     pub disc_number: Option<i64>,
     pub disc_count: Option<i64>,
+    pub compilation: bool,
     pub total_time_ms: Option<i64>,
     pub bpm: Option<i64>,
     pub grouping: Option<String>,
@@ -384,11 +386,7 @@ fn nonempty_tag(v: Option<String>) -> Option<String> {
 /// 音声ファイルのタグを読む (DB には触れない)。
 pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
     // 埋め込みカバーは使わない (アートワークは表示時に `artwork://` が別途読む) ので読み込まない。
-    let tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {}", e))?
-        .options(lofty::config::ParseOptions::new().read_cover_art(false))
-        .read()
-        .map_err(|e| format!("probe failed: {}", e))?;
+    let tagged = tags::read(path, ParseOptions::new().read_cover_art(false))?;
 
     let properties = tagged.properties();
     let total_time_ms = Some(properties.duration().as_millis() as i64);
@@ -414,8 +412,8 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
             nonempty_tag(t.artist().map(|s| s.to_string())),
             read_album_artist(t),
             nonempty_tag(t.album().map(|s| s.to_string())),
-            nonempty_tag(t.genre().map(|s| s.to_string())),
-            read_year(t),
+            tags::read_genre(t),
+            tags::read_year(t),
             t.track().map(|n| n as i64),
             t.track_total().map(|n| n as i64),
         ),
@@ -425,6 +423,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
     // Disc 情報 (ファイル名のディスクプレフィックス判定と DB 保存に使う)。
     let disc_number = tag.and_then(|t| t.disk()).map(|n| n as i64);
     let disc_count = tag.and_then(|t| t.disk_total()).map(|n| n as i64);
+    let compilation = tag.is_some_and(tags::read_compilation);
 
     // BPM タグ (TBPM/tmpo/Vorbis BPM)。挿入後に set_track_bpm で埋める。
     let bpm = tag.and_then(read_bpm);
@@ -450,6 +449,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
         track_count,
         disc_number,
         disc_count,
+        compilation,
         total_time_ms,
         bpm,
         grouping,
@@ -470,6 +470,7 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
         track_count,
         disc_number,
         disc_count,
+        compilation,
         total_time_ms,
         bpm,
         grouping,
@@ -479,7 +480,6 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
 
     // 整理 ON ならルート配下へコピー (iTunes 準拠のリネーム込み)。
     // 失敗したら元パスのまま続行 (警告のみ)。
-    // ばらのファイル取り込みでは Compilation フラグはまず付かないため false 固定。
     let mut location_path = path.to_string_lossy().to_string();
     if let Some(root) = library_root {
         let meta = organizer::TrackMeta {
@@ -487,7 +487,7 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
             artist: artist.as_deref(),
             album_artist: album_artist.as_deref().or(artist.as_deref()),
             album: album.as_deref(),
-            compilation: false,
+            compilation,
             track_number,
             disc_number,
             disc_count,
@@ -520,6 +520,9 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
 
     if let Some(b) = bpm {
         let _ = db.set_track_bpm(track_id, b);
+    }
+    if compilation {
+        let _ = db.set_track_compilation(track_id, true);
     }
     if let Some(g) = grouping {
         let _ = db.set_track_grouping(track_id, &g);
@@ -705,11 +708,7 @@ pub struct SourceTags {
 /// (`read_and_insert` と同じ)。アルバム / アーティストはフォルダ名から推測せず、
 /// タグに無ければ None (照合側で「不明」として扱う)。
 pub fn read_source_tags(path: &Path) -> Result<SourceTags, String> {
-    let tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {}", e))?
-        .options(lofty::config::ParseOptions::new().read_cover_art(false))
-        .read()
-        .map_err(|e| format!("probe failed: {}", e))?;
+    let tagged = tags::read(path, ParseOptions::new().read_cover_art(false))?;
     let duration_ms = Some(tagged.properties().duration().as_millis() as i64).filter(|&d| d > 0);
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     let nonempty = |s: Option<String>| s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -904,8 +903,8 @@ fn replace_from_file(
     organize_root: Option<&Path>,
     library_root: Option<&Path>,
 ) -> Result<ReplaceOutcome, String> {
-    // 整理先のフォルダは既存行の値で決まるので、代用値かもしれないアルバムアーティストは先に確かめる。
-    crate::library::album_artist::settle_for_replacement(db, track_id, source);
+    // 整理先のフォルダは既存行の値で決まるので、以前の版が読み落とした値は先に確かめる。
+    crate::library::tag_recheck::settle_for_replacement(db, track_id, source);
     let track = db
         .get_track_by_track_id(track_id)
         .map_err(|e| e.to_string())?
@@ -934,8 +933,6 @@ fn replace_from_file(
     )
 }
 
-/// タグから BPM を読む。TBPM/tmpo (IntegerBpm) を優先し、無ければ Vorbis "BPM"。
-/// "128" / "128.00" の両方を許容し、四捨五入して正の整数のみ採用する。
 /// グルーピングを読む。Apple の ID3 GRP1 (iTunes 12.5+) を優先し、無ければ汎用の
 /// ContentGroup (ID3 TIT1 / MP4 ©grp / Vorbis GROUPING) を使う。
 fn read_grouping(tag: &Tag) -> Option<String> {
@@ -946,51 +943,40 @@ fn read_grouping(tag: &Tag) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 年を読む。年だけの項目 (Vorbis の YEAR など) を先に見て、無ければ録音日 (ID3 TDRC・MP4 ©day・Vorbis DATE) の
-/// 先頭 4 桁を使う。4 桁の数字で始まらない値は無視する。
-pub(crate) fn read_year(tag: &Tag) -> Option<i64> {
-    let value = tag
-        .get_string(ItemKey::Year)
-        .or_else(|| tag.get_string(ItemKey::RecordingDate))?;
-    let digits = value.trim_start().get(..4)?;
-    digits
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| digits.parse().ok())?
-}
-
 /// アルバムアーティストを読む (ID3 TPE2・MP4 aART・Vorbis ALBUMARTIST / ALBUM ARTIST・APE "Album Artist")。
 /// 空 / 空白のみは未設定。
 fn read_album_artist(tag: &Tag) -> Option<String> {
     nonempty_tag(tag.get_string(ItemKey::AlbumArtist).map(str::to_string))
 }
 
-/// ファイルのアーティストとアルバムアーティスト ([`read_artist_tags`])。空白だけのタグは None。
+/// 取り込み済みの曲の読み直し ([`crate::library::tag_recheck`]) で見るタグ。空白だけのタグは None。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ArtistTags {
+pub(crate) struct RecheckTags {
     pub artist: Option<String>,
     pub album_artist: Option<String>,
+    /// 1 つ目のジャンル (v0.27.0 までの取り込みが読んでいた値)。
+    pub first_genre: Option<String>,
+    /// ジャンルの値が 2 つ以上あるときの、全部をまとめたもの ([`tags::joined_genres`])。
+    pub joined_genres: Option<String>,
+    pub compilation: bool,
 }
 
-/// ファイルのアーティストとアルバムアーティストだけを読む (DB には触れない)。取り込み済みの曲の読み直し
-/// ([`crate::library::album_artist`]) 用で、長さとカバーは読まない。見るタグと値は [`read_file_tags`] と同じ。
-/// ファイルが無い / 読めなければ Err、タグに無い項目は None。
-pub(crate) fn read_artist_tags(path: &Path) -> Result<ArtistTags, String> {
-    let tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {}", e))?
-        .options(
-            lofty::config::ParseOptions::new()
-                .read_properties(false)
-                .read_cover_art(false),
-        )
-        .read()
-        .map_err(|e| format!("probe failed: {}", e))?;
+/// [`RecheckTags`] だけを読む (DB には触れない)。ほぼ全曲に対して呼ぶので、長さとカバーは読まない。見るタグと
+/// 値は [`read_file_tags`] と同じ。ファイルが無い / 読めなければ Err、タグに無い項目は None。
+pub(crate) fn read_recheck_tags(path: &Path) -> Result<RecheckTags, String> {
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let tagged = tags::read(path, options)?;
     let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
-        return Ok(ArtistTags::default());
+        return Ok(RecheckTags::default());
     };
-    Ok(ArtistTags {
+    Ok(RecheckTags {
         artist: nonempty_tag(tag.artist().map(|s| s.to_string())),
         album_artist: read_album_artist(tag),
+        first_genre: nonempty_tag(tag.genre().map(|s| s.to_string())),
+        joined_genres: tags::joined_genres(tag),
+        compilation: tags::read_compilation(tag),
     })
 }
 
@@ -1011,12 +997,11 @@ pub(crate) fn read_sort_fields(tag: &Tag) -> crate::models::SortFields {
     }
 }
 
+/// タグから BPM を読む。TBPM/tmpo (IntegerBpm) を優先し、無ければ Vorbis "BPM"。
 fn read_bpm(tag: &Tag) -> Option<i64> {
     tag.get_string(ItemKey::IntegerBpm)
         .or_else(|| tag.get_string(ItemKey::Bpm))
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .map(|f| f.round() as i64)
-        .filter(|&n| n > 0)
+        .and_then(tags::parse_bpm)
 }
 
 #[cfg(test)]
@@ -2230,9 +2215,12 @@ pub(crate) mod tests {
                 pair("Guest", "Various Artists"),
                 "organize={organize}"
             );
-            let tagged = Probe::open(&location).unwrap().read().unwrap();
-            let comment = tagged.primary_tag().unwrap().comment();
-            assert_eq!(comment.as_deref(), Some("memo"), "organize={organize}");
+            let tag = tags::read_primary(Path::new(&location)).unwrap();
+            assert_eq!(
+                tag.comment().as_deref(),
+                Some("memo"),
+                "organize={organize}"
+            );
         }
     }
 
@@ -2266,46 +2254,63 @@ pub(crate) mod tests {
         );
     }
 
-    /// アーティスト 2 項目だけの読み取りは、どの形式でも取り込みと同じ値を返す。無い・読めないファイルは
+    /// 読み直し用の読み取りは、どの形式でも取り込みと同じ値を返す。無い・読めないファイルは
     /// Err (「タグが無い」と区別する)。
     #[test]
-    fn artist_tags_read_agrees_with_import() {
-        let tmp = TempDir::new().unwrap();
-        let tones: [(&str, &[u8]); 4] = [
-            ("mp3", include_bytes!("../analyzer/testdata/tone.mp3")),
-            ("flac", include_bytes!("../analyzer/testdata/tone.flac")),
-            ("m4a", include_bytes!("../analyzer/testdata/tone.m4a")),
-            ("ogg", include_bytes!("../analyzer/testdata/tone.ogg")),
+    fn recheck_tags_read_agrees_with_import() {
+        use ItemKey::{AlbumArtist, FlagCompilation, Genre, TrackArtist};
+        type Items = &'static [(ItemKey, &'static str)];
+        let cases: [Items; 5] = [
+            &[],
+            &[
+                (TrackArtist, "Guest"),
+                (AlbumArtist, "Various Artists"),
+                (Genre, "House"),
+            ],
+            &[(TrackArtist, "Guest"), (AlbumArtist, "  "), (Genre, " ")],
+            &[
+                (TrackArtist, "Guest"),
+                (TrackArtist, "Second"),
+                (Genre, "House"),
+                (Genre, "Deep House"),
+                (FlagCompilation, "1"),
+            ],
+            &[(FlagCompilation, "0")],
         ];
-        for (ext, bytes) in tones {
-            let f = tmp.path().join(format!("tone.{ext}"));
-            fs::write(&f, bytes).unwrap();
-            for album_artist in [None, Some("Various Artists"), Some("  ")] {
-                if let Some(v) = album_artist {
-                    let w = organizer::TagWrite {
-                        artist: Some("Guest"),
-                        album_artist: Some(v),
-                        ..Default::default()
-                    };
-                    organizer::write_tags(&f, &w).unwrap();
-                }
-                let tags = read_artist_tags(&f).unwrap();
-                let expected = album_artist
-                    .filter(|v| !v.trim().is_empty())
-                    .map(str::to_string);
-                assert_eq!(tags.album_artist, expected, "{ext} {album_artist:?}");
+        let tmp = TempDir::new().unwrap();
+        for items in cases {
+            for f in tags::tests::sample_files(tmp.path()) {
+                tags::tests::add_items(&f, items);
+                let first = |key| {
+                    let value = items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+                    value.filter(|v| !v.trim().is_empty())
+                };
+                let read = read_recheck_tags(&f).unwrap();
+                assert_eq!(read.artist.as_deref(), first(TrackArtist), "{f:?}");
+                assert_eq!(read.album_artist.as_deref(), first(AlbumArtist), "{f:?}");
+                assert_eq!(read.first_genre.as_deref(), first(Genre), "{f:?}");
                 let imported = read_file_tags(&f).unwrap();
                 assert_eq!(
-                    (tags.artist, tags.album_artist),
-                    (imported.artist, imported.album_artist),
-                    "{ext} {album_artist:?}"
+                    (
+                        read.artist,
+                        read.album_artist,
+                        read.joined_genres.or(read.first_genre),
+                        read.compilation
+                    ),
+                    (
+                        imported.artist,
+                        imported.album_artist,
+                        imported.genre,
+                        imported.compilation
+                    ),
+                    "{f:?} {items:?}"
                 );
             }
         }
         let broken = tmp.path().join("broken.flac");
         fs::write(&broken, b"not audio").unwrap();
-        assert!(read_artist_tags(&broken).is_err());
-        assert!(read_artist_tags(&tmp.path().join("missing.flac")).is_err());
+        assert!(read_recheck_tags(&broken).is_err());
+        assert!(read_recheck_tags(&tmp.path().join("missing.flac")).is_err());
     }
 
     /// アルバムアーティストのタグ名の対応: Vorbis ALBUMARTIST・MP4 aART。空白のみは未設定。
@@ -2325,6 +2330,106 @@ pub(crate) mod tests {
             ));
             let tag: Tag = ilst.into();
             assert_eq!(read_album_artist(&tag).as_deref(), expected);
+        }
+    }
+
+    /// フラグのあるファイルは DB でもコンピレーションになり、アルバムアーティストの有無によらず、同じアルバムの曲は
+    /// `Compilations/<アルバム>/` にまとまる。コメントだけを編集しても、フォルダもファイルのタグも変わらない。
+    #[test]
+    fn flagged_files_are_compilations_and_stay_in_their_folder() {
+        let tmp = TempDir::new().unwrap();
+        let lib = tmp.path().join("lib");
+        let db = Database::open_memory().unwrap();
+        db.set_state("library_root", &lib.to_string_lossy())
+            .unwrap();
+        for (title, artist, album_artist) in [
+            ("One", "Guest", None),
+            ("Two", "Other", None),
+            ("Three", "Third", Some("Label")),
+        ] {
+            let f = tmp.path().join(format!("in/{title}.wav"));
+            comp_wav(&f, title, artist, album_artist);
+            tags::tests::add_items(&f, &[(ItemKey::FlagCompilation, "1")]);
+            let id = import_file(&db, &f).unwrap();
+            let t = db.get_track_by_track_id(id).unwrap().unwrap();
+            assert!(t.compilation, "{title}");
+            let placed = PathBuf::from(t.location_path.unwrap());
+            assert_eq!(placed.parent().unwrap(), lib.join("Compilations/Comp"));
+
+            // アルバムアーティストの無い曲には、これまでどおり DB の値 (アーティストで代用) が入る。
+            let kept = || {
+                let mut items = tags::tests::all_items(&placed);
+                items.retain(|i| ![ItemKey::Comment, ItemKey::AlbumArtist].contains(&i.key()));
+                items
+            };
+            let before = kept();
+            let out = edit_comment(&db, id);
+            assert_eq!(out.track.location_path.as_deref(), placed.to_str());
+            assert_eq!(kept(), before, "{title}");
+            assert_eq!(
+                tags::tests::values(&placed, ItemKey::AlbumArtist),
+                [album_artist.unwrap_or(artist)]
+            );
+        }
+    }
+
+    fn edit_comment(db: &Database, id: i64) -> crate::library::edit::TrackEditOutcome {
+        let edit = crate::models::TrackEdit {
+            comments: Some("memo".into()),
+            ..Default::default()
+        };
+        let out = crate::library::edit::apply_track_edit(db, id, &edit)
+            .unwrap()
+            .unwrap();
+        assert!(!out.file_write_failed && !out.relocate_failed);
+        out
+    }
+
+    /// ジャンルは全部読んで 1 つのタグ集合にする (1 つだけの値は変えない)。取り込んだ後にコメントだけを
+    /// 編集してもファイルの別々の値は残り、ジャンルタグを足しても、元のジャンルは 1 つも消えない。
+    #[test]
+    fn all_genres_are_imported_and_survive_later_edits() {
+        const GENRE: ItemKey = ItemKey::Genre;
+        for (genres, imported, with_acid) in [
+            (&["Drum  & Bass"][..], "Drum  & Bass", "Drum & Bass Acid"),
+            (&["House", "Techno"], "House Techno", "House Techno Acid"),
+            (
+                &["House", "house", "Deep House", "Techno"],
+                "House Deep Techno",
+                "House Deep Techno Acid",
+            ),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            for f in tags::tests::sample_files(tmp.path()) {
+                let items: Vec<_> = genres
+                    .iter()
+                    .map(|g| (GENRE, *g))
+                    .chain([
+                        (ItemKey::TrackArtist, "Guest"),
+                        (ItemKey::TrackArtist, "Second"),
+                    ])
+                    .collect();
+                tags::tests::add_items(&f, &items);
+                let db = Database::open_memory().unwrap();
+                let id = import_file(&db, &f).unwrap();
+                let genre = || {
+                    let t = db.get_track_by_track_id(id).unwrap().unwrap();
+                    t.genre.unwrap()
+                };
+                assert_eq!(genre(), imported, "{f:?}");
+                edit_comment(&db, id);
+                assert_eq!(tags::tests::values(&f, GENRE), genres, "{f:?}");
+                assert_eq!(
+                    tags::tests::values(&f, ItemKey::TrackArtist),
+                    ["Guest", "Second"],
+                    "{f:?}"
+                );
+
+                let out = crate::library::genre::edit_genre_tags(&db, &[id], &["Acid"], &[]);
+                assert_eq!(out.unwrap().updated, 1);
+                assert_eq!(genre(), with_acid, "{f:?}");
+                assert_eq!(tags::tests::values(&f, GENRE), [with_acid], "{f:?}");
+            }
         }
     }
 }

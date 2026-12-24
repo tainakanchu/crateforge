@@ -774,6 +774,19 @@ fn huge_operation_is_recorded_without_undo() {
     assert!(j.commit(&db).unwrap().undoable);
 }
 
+/// ジャンルタグの操作も、大量の選択では件数だけを記録する (変わったのが 1 曲でも、曲ごとの記録は作らない)。
+#[test]
+fn genre_tags_of_a_huge_selection_record_only_the_count() {
+    let db = db_with_tracks(1);
+    let ids: Vec<i64> = (1..=MAX_UNDO_ITEMS as i64 + 1).collect();
+    let mut j = desktop();
+    let out = j.edit_genre_tags(&db, &ids, &["Acid"], &[]).unwrap();
+    assert_eq!(out.updated, 1);
+    assert!(j.changes.is_empty());
+    let rec = j.commit(&db).unwrap();
+    assert_eq!((rec.item_count, rec.undoable), (1, false));
+}
+
 #[test]
 fn constants_are_fixed() {
     assert_eq!(MAX_ENTRIES, 1000);

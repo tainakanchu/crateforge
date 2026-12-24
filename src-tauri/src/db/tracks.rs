@@ -4,6 +4,7 @@ use chrono::DateTime;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::Serialize;
 
+use super::tag_recheck::{self, Decided};
 use super::Database;
 use crate::itunes_xml::parser::RawTrack;
 use crate::metadata::tech::TechMeta;
@@ -288,7 +289,7 @@ const GENRE_JOIN: &str = " ";
 
 /// 既存 genre 文字列に tag を追加。重複 (大小無視) は無視する。
 /// 追加時は既存タグを空白 1 つで連結し直す (旧 `; ` 区切りもここで正規化される)。
-fn merge_tag(current: &str, tag: &str) -> String {
+pub(crate) fn merge_tag(current: &str, tag: &str) -> String {
     let tag = tag.trim();
     if tag.is_empty() {
         return current.to_string();
@@ -1662,10 +1663,13 @@ impl Database {
         let sql = format!("UPDATE tracks SET {} WHERE track_id = ?", sets.join(", "));
         let params = rusqlite::params_from_iter(values);
         tx.execute(&sql, params)?;
-        if edits.album_artist.is_some() {
-            // 値が決まったので、あとからファイルのタグで上書きしない (読み直しの待ちから外す)。
-            super::album_artist::forget(&tx, track_id)?;
-        }
+        // 値が決まった項目は、あとからファイルのタグで上書きしない (読み直しの待ちから外す)。
+        let decided = Decided {
+            album_artist: edits.album_artist.is_some(),
+            genre: edits.genre.is_some(),
+            compilation: edits.compilation.is_some(),
+        };
+        tag_recheck::forget(&tx, track_id, decided)?;
         if touches_search {
             // 同じ接続なのでこのトランザクションの中で実行される。
             self.recompute_search_text(track_id)?;
@@ -1848,6 +1852,15 @@ impl Database {
         Ok(())
     }
 
+    /// コンピレーションの印を設定する (取り込み時のタグ値・CD のコンピレーション)。
+    pub fn set_track_compilation(&self, track_id: i64, compilation: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET compilation = ?1 WHERE track_id = ?2",
+            params![compilation, track_id],
+        )?;
+        Ok(())
+    }
+
     /// グルーピングを設定する (ファイル取り込み時のタグ値)。
     pub fn set_track_grouping(&self, track_id: i64, grouping: &str) -> Result<()> {
         self.conn.execute(
@@ -1973,10 +1986,10 @@ impl Database {
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(current) = current else {
+        let Some(before) = current else {
             return Ok(GenreTagEdit::NotFound);
         };
-        let current = current.unwrap_or_default();
+        let current = before.clone().unwrap_or_default();
 
         let mut edited = current.clone();
         for tag in add {
@@ -1989,18 +2002,26 @@ impl Database {
             return Ok(GenreTagEdit::Unchanged);
         }
         // タグが 1 つも残らなければ NULL (「ジャンルなし」)。
-        let new_value = (!edited.is_empty()).then_some(edited);
-        self.conn.execute(
+        let after = (!edited.is_empty()).then_some(edited);
+        let tx = self.nested_txn(false)?;
+        tx.execute(
             "UPDATE tracks SET genre = ?1, date_modified = ?2 WHERE track_id = ?3",
             params![
-                new_value,
+                after,
                 chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
                 track_id
             ],
         )?;
+        // 値が決まったので、あとからファイルのタグで上書きしない (読み直しの待ちから外す)。
+        let decided = Decided {
+            genre: true,
+            ..Default::default()
+        };
+        tag_recheck::forget(&tx, track_id, decided)?;
         // genre は検索対象列なので search_text を再計算する。
         self.recompute_search_text(track_id)?;
-        Ok(GenreTagEdit::Changed(new_value))
+        tx.commit()?;
+        Ok(GenreTagEdit::Changed { before, after })
     }
 
     /// DB 中の全 genre 値を空白 (と `;` `,`) でバラして頻度順に返す。
@@ -2611,7 +2632,7 @@ pub fn delete_track_cascade(conn: &Connection, track_id: i64) -> Result<bool> {
             params![pid],
         )?;
         conn.execute(
-            "DELETE FROM album_artist_recheck WHERE persistent_id = ?1",
+            "DELETE FROM tag_recheck WHERE persistent_id = ?1",
             params![pid],
         )?;
     }
@@ -2626,8 +2647,11 @@ pub enum GenreTagEdit {
     NotFound,
     /// タグの集合が変わらないので何も書いていない。
     Unchanged,
-    /// 書き換えた。中身は新しい genre (タグが無くなれば `None`)。
-    Changed(Option<String>),
+    /// 書き換えた。`after` は、タグが無くなれば `None`。
+    Changed {
+        before: Option<String>,
+        after: Option<String>,
+    },
 }
 
 /// [`TrackEdit`] の入力の誤り (何も書き換える前に見つける)。
@@ -2946,7 +2970,10 @@ mod tests {
         assert_eq!(
             db.edit_genre_tags(1, &["Acid", "Dub"], &["techno"])
                 .unwrap(),
-            GenreTagEdit::Changed(Some("House Acid Dub".into()))
+            GenreTagEdit::Changed {
+                before: Some("House; Techno".into()),
+                after: Some("House Acid Dub".into()),
+            }
         );
         assert_ne!(
             get(1).date_modified.as_deref(),
@@ -2956,7 +2983,10 @@ mod tests {
         db.edit_genre_tags(2, &["House"], &[]).unwrap();
         assert_eq!(
             db.edit_genre_tags(2, &[], &["House"]).unwrap(),
-            GenreTagEdit::Changed(None)
+            GenreTagEdit::Changed {
+                before: Some("House".into()),
+                after: None,
+            }
         );
         assert_eq!(get(2).genre, None);
     }

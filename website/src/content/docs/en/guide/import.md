@@ -37,6 +37,9 @@ With **"取り込み ▾" → "ファイルを追加…" (Add Files)** in the to
 - Supported formats: **FLAC / MP3 / M4A / WAV / Ogg / Opus / AIFF** and more.
 - Tags (title / artist / album / album artist / genre / year, etc.) are read with `lofty`.
 - A track without an album artist tag uses its artist as the album artist.
+- The **compilation flag** (ID3 TCMP / MP4 cpil / Vorbis COMPILATION) is read too, and a flagged track is treated as a compilation
+  (one album in the Albums view, and under **Various Artists** in the Artists view).
+- All genre values in a file are read (`House` and `Techno` → `House Techno`).
 - The **BPM tag** (TBPM / tmpo / Vorbis BPM) is also read on import.
 
 ## Importing whole folders ("フォルダを追加" (Add Folder) / drag and drop)
@@ -88,17 +91,19 @@ Zip files cannot be picked in the "ファイルを追加" (Add Files) dialog; th
 
 If you set an "organize folder (library root)" under **Settings → "ライブラリ" (Library)** (while it is unset, the status row "整理先フォルダ: 未設定" at the end of the "取り込み ▾" menu also opens that page), files are placed under
 `<organize folder>/<album artist>/<album>/` with iTunes-style renaming on import and edit.
-Tracks of one album that share an album artist go into one folder even if their artists differ; a track without the tag goes into a folder named after its artist.
+Compilation tracks go to `<organize folder>/Compilations/<album>/`, even if they have an album artist.
+Otherwise, tracks of one album that share an album artist go into one folder even if their artists differ; a track without the tag goes into a folder named after its artist.
 
 Using **"Auto-detect"** on the same page infers the organize folder from the paths of existing tracks and sets it.
 
 :::note
-Tracks imported with v0.27.0 or older may have the artist name as their album artist.
-After the update, the tags of tracks whose album artist equals the artist are re-read once in the background, and the value is corrected
-if the file has the same artist but a different album artist (tracks imported from an iTunes XML are included on the same condition). Only the value in the library is corrected;
+Tracks imported with v0.27.0 or older may have the artist name as their album artist, and may lack the compilation flag and every genre after the first.
+After the update, their tags are re-read once in the background and the library is corrected (almost every track is read because of the flag, so the first pass takes a while).
+The album artist is corrected if the file has the same artist but a different album artist, the flag if the file has it and the library does not,
+and the genre if the file has two or more and the library value equals the first (tracks imported from an iTunes XML are included). Only the value in the library is corrected;
 files are not rewritten or moved (with an organize folder set, a corrected track moves the next time you edit it).
 Files that could not be read (for example, on an unplugged drive) are checked later.
-However, if a track was edited with an older version and the tag in its file was overwritten with the artist name, the original value no longer exists and cannot be restored. Enter it again.
+However, values that editing with an older version removed from a file's tags cannot be restored. Enter them again.
 :::
 
 ## Writing tags back to files
@@ -106,6 +111,9 @@ However, if a track was edited with an older version and the tag in its file was
 When you edit a track ("情報を見る / 編集" (Get Info / Edit) / `Ctrl + I`), Crateforge updates the database **and writes the tags back to the
 actual file (ID3 / Vorbis / MP4)**. No organize folder is required — **tags are written back even when it is not set**
 (when it is set, the file is also moved and renamed into place).
+A field whose value in the file already matches the library is left alone, so an unrelated edit keeps multiple artists / album artists / genres / composers
+(the library shows only the first artist), the compilation flag, BPM decimals (`128.50`) and other kinds of comments (such as iTunes' gapless-playback data, `iTunSMPB`).
+If nothing differs, the file is not rewritten. When you change such a field yourself, only the new value remains in the file.
 
 The write-back includes the following as well.
 
@@ -220,7 +228,7 @@ From **"取り込み ▾" → "CD を取り込む…" (Rip CD)** in the toolbar,
 3. Re-pick the release if needed, and select the tracks
 4. Specify the **"形式" (Format)** (FLAC / ALAC / MP3 / WAV) and the **"出力先" (Output)** folder, then click "▶ 取り込み開始" (Start Ripping)
 5. While ripping, a progress card appears at the bottom right (above the player bar), showing an overall progress bar, "track n / total", the current track, and the stage (reading / encoding). Click it (or press Enter) to open the log
-6. When done, it is added to the library automatically (when the option is on). A short chime plays on completion (a lower tone on failure); you can turn it off in **Settings → General → "CD rip completion sound"** (labeled 「CD 取り込みの完了音」 in the UI)
+6. When done, it is added to the library automatically (when the option is on; a disc whose album artist is Various Artists is added as a compilation). A short chime plays on completion (a lower tone on failure); you can turn it off in **Settings → General → "CD rip completion sound"** (labeled 「CD 取り込みの完了音」 in the UI)
 
 :::caution
 Under WSL2, a physical CD isn't visible directly, so you need to attach the drive to WSL2 with `usbipd-win`.

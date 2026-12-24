@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::db::tracks::{CheckedTrackEdit, InvalidTrackEdit};
 use crate::db::Database;
-use crate::library::album_artist;
+use crate::library::tag_recheck;
 use crate::models::{Track, TrackEdit};
 use crate::organizer;
 
@@ -57,8 +57,8 @@ pub struct TrackEditOutcome {
 ///
 /// 0. 入力を検証する。不正な Camelot キー・0..=100 の外の rating は、何も書かずに
 ///    [`EditError::Invalid`]。
-/// 1. アルバムアーティストが代用値かもしれない曲は、ファイルのタグと照らし合わせて DB を直しておく
-///    ([`album_artist::settle`]。手順 3 で代用値をファイルへ書かないため)。
+/// 1. 以前の版が取り込みで読み落とした値があるかもしれない曲は、ファイルのタグと照らし合わせて DB を直しておく
+///    ([`tag_recheck::settle`]。手順 3 で、読み落とした値でファイルを上書きしないため)。
 /// 2. DB を更新する (ここまでは必ず確定させる。Key と本体の UPDATE は 1 トランザクション)。
 /// 3. **更新後の DB の値** を最終値として実ファイルのタグへ書き戻す (他アプリにも見えるように。
 ///    整理先フォルダの設定とは無関係に常に行う: #163)。最終値の導出はここ 1 か所。
@@ -89,7 +89,7 @@ pub fn apply_checked_edit(
     track_id: i64,
     edit: &CheckedTrackEdit,
 ) -> Result<Option<TrackEditOutcome>, EditError> {
-    album_artist::settle(db, track_id);
+    tag_recheck::settle(db, track_id);
     let Some(before) = db.get_track_by_track_id(track_id)? else {
         return Ok(None);
     };
@@ -169,11 +169,11 @@ impl SortTouched {
     }
 }
 
-/// 手順 3: **いまの DB の値** を最終値として実ファイルのタグへ書き戻す (全項目)。
-/// 書けたらファイルサイズを DB に揃える (#291)。書き込みを試みて失敗したら true
+/// 手順 3: **いまの DB の値** を最終値として実ファイルのタグへ書き戻す (全項目。ファイルの値が既に同じ項目には
+/// 触らない: [`organizer::write_tags`])。書けたらファイルサイズを DB に揃える (#291)。書き込みを試みて失敗したら true
 /// (ファイルが無い曲は試みないので false)。整理 (移動) はしない。
 /// 操作履歴の Undo も、DB を戻したあとにこれでタグだけを書き戻す (#126)。
-/// `track` は [`album_artist::settle`] の後に読んだものを渡す。
+/// `track` は [`tag_recheck::settle`] の後に読んだものを渡す。
 /// 並べ替え用の読みは、DB が空なら `touched` の項目だけタグからも消す ([`SortTouched`])。
 pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched) -> bool {
     // 読み: DB の値があれば書く。空なら、この操作で消したときだけタグから除く (空文字 = 除去)。
@@ -199,20 +199,21 @@ pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched
     let key =
         organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
 
+    let checked = tag_recheck::values_for_tags(db, track);
     let w = organizer::TagWrite {
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
-        album_artist: album_artist::value_for_tags(db, track),
+        album_artist: checked.album_artist,
         composer: track.composer.as_deref(),
         album: track.album.as_deref(),
-        genre: track.genre.as_deref(),
+        genre: checked.genre,
         comments: track.comments.as_deref(),
         year: track.year,
         track_number: track.track_number,
         track_count: track.track_count,
         disc_number: track.disc_number,
         disc_count: track.disc_count,
-        compilation: Some(track.compilation),
+        compilation: checked.compilation,
         bpm,
         key,
         sort_name: sort_name.as_deref(),

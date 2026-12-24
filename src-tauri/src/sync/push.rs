@@ -364,9 +364,9 @@ where
             .into_iter()
             .next();
         if let Some(track_id) = track.as_ref().map(|track| track.track_id) {
-            // 母艦は送られた値をそのまま自分の DB に入れる。取り込み時の代用値かもしれない
-            // アルバムアーティストは、送る前にファイルのタグで確かめる。
-            crate::library::album_artist::settle(&db, track_id);
+            // 母艦は送られた値をそのまま自分の DB に入れる。以前の版が取り込みで読み落とした
+            // かもしれない値は、送る前にファイルのタグで確かめる。
+            crate::library::tag_recheck::settle(&db, track_id);
             track = db.get_track_by_track_id(track_id)?;
         }
         let track_name = track.as_ref().and_then(|track| track.name.clone());
@@ -579,40 +579,57 @@ mod tests {
         (address, server)
     }
 
-    /// 以前の版で取り込んだ曲を送るとき、代用値ではなくファイルのアルバムアーティストを母艦へ渡す。
+    /// 以前の版で取り込んだ曲を送るとき、読み落とした値ではなくファイルのタグの値を母艦へ渡す。
     #[tokio::test(flavor = "current_thread")]
-    async fn router_push_sends_the_album_artist_of_the_file() {
-        let master_dir = tempfile::tempdir().unwrap();
-        let (address, server) = serve_master(master_dir.path()).await;
-        let crate::library::album_artist::tests::Legacy {
-            dir: _slave_dir,
-            db: slave,
-            id,
-            ..
-        } = crate::library::album_artist::tests::Legacy::new(false);
-        let source = slave
-            .upsert_sync_source("MASTER", None, &format!("http://{address}"), "sync-token")
-            .unwrap();
-        let local = slave.get_track_by_track_id(id).unwrap().unwrap();
-        assert_eq!(local.album_artist.as_deref(), Some("Guest"), "前提: 代用値");
-        let persistent_id = local.persistent_id.unwrap();
+    async fn router_push_sends_the_values_of_the_file() {
+        use crate::library::tag_recheck::tests::Legacy;
+        for (legacy, genre, compilation, folder) in [
+            (Legacy::new(false), None, false, "Various Artists/Comp"),
+            (
+                Legacy::with_missed_tags(false),
+                Some("House Techno"),
+                true,
+                "Compilations/Comp",
+            ),
+        ] {
+            let master_dir = tempfile::tempdir().unwrap();
+            let (address, server) = serve_master(master_dir.path()).await;
+            let Legacy {
+                dir: _slave_dir,
+                db: slave,
+                id,
+                ..
+            } = legacy;
+            let source = slave
+                .upsert_sync_source("MASTER", None, &format!("http://{address}"), "sync-token")
+                .unwrap();
+            let local = slave.get_track_by_track_id(id).unwrap().unwrap();
+            assert_eq!(local.album_artist.as_deref(), Some("Guest"), "前提: 代用値");
+            let persistent_id = local.persistent_id.unwrap();
 
-        let summary = push_tracks(slave, source, vec![persistent_id.clone()], |_| {})
-            .await
-            .unwrap();
-        assert_eq!(summary.uploaded, 1, "{:?}", summary.failures);
+            let summary = push_tracks(slave, source, vec![persistent_id.clone()], |_| {})
+                .await
+                .unwrap();
+            assert_eq!(summary.uploaded, 1, "{:?}", summary.failures);
 
-        let master = Database::open(master_dir.path()).unwrap();
-        let sent = master
-            .get_tracks_by_persistent_ids(&[persistent_id])
-            .unwrap()
-            .remove(0);
-        assert_eq!(sent.artist.as_deref(), Some("Guest"));
-        assert_eq!(sent.album_artist.as_deref(), Some("Various Artists"));
-        let folder = master_dir.path().join("library/Various Artists/Comp");
-        let file = PathBuf::from(sent.location_path.unwrap());
-        assert_eq!(file.parent().unwrap(), folder);
-        server.abort();
+            let master = Database::open(master_dir.path()).unwrap();
+            let sent = master
+                .get_tracks_by_persistent_ids(&[persistent_id])
+                .unwrap()
+                .remove(0);
+            assert_eq!(sent.artist.as_deref(), Some("Guest"));
+            assert_eq!(sent.album_artist.as_deref(), Some("Various Artists"));
+            assert_eq!(
+                (sent.genre.as_deref(), sent.compilation),
+                (genre, compilation)
+            );
+            let file = PathBuf::from(sent.location_path.unwrap());
+            assert_eq!(
+                file.parent().unwrap(),
+                master_dir.path().join("library").join(folder)
+            );
+            server.abort();
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

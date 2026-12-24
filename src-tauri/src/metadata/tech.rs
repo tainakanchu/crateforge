@@ -8,7 +8,6 @@
 use std::path::Path;
 
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
-use lofty::probe::Probe;
 use lofty::properties::FileProperties;
 
 /// ファイルから読み取った技術メタデータ。取得できない項目は None。
@@ -90,15 +89,10 @@ fn positive_u8(v: Option<u8>) -> Option<i64> {
 /// ファイルを開いて技術メタデータを読む。タグは読まない (プロパティだけで十分)。
 pub fn read_tech_meta(path: &Path) -> Result<TechMeta, String> {
     let size = std::fs::metadata(path).ok().map(|m| m.len());
-    let tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .options(
-            lofty::config::ParseOptions::new()
-                .read_tags(false)
-                .read_cover_art(false),
-        )
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
+    let options = lofty::config::ParseOptions::new()
+        .read_tags(false)
+        .read_cover_art(false);
+    let tagged = super::tags::read(path, options)?;
     Ok(from_properties(
         &tagged.file_type(),
         tagged.properties(),

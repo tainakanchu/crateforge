@@ -135,7 +135,7 @@ fn build_track(id: i64, path: &str, t: crate::importer::FileTags) -> Track {
         location_path: Some(path.to_string()),
         track_type: Some("File".to_string()),
         disabled: false,
-        compilation: false,
+        compilation: t.compilation,
         disc_number: t.disc_number,
         disc_count: t.disc_count,
         track_number: t.track_number,
@@ -203,9 +203,11 @@ mod tests {
         assert!(reg.get(ia2).is_none());
     }
 
-    /// 一時再生曲の表示にも、タグのアルバムアーティストを使う。
+    /// 一時再生曲の表示にも、取り込みと同じくタグのアルバムアーティスト・全部のジャンル・コンピレーションの
+    /// フラグを使う。
     #[test]
-    fn register_shows_album_artist_tag() {
+    fn register_shows_the_same_tags_as_import() {
+        use lofty::tag::ItemKey;
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("song.wav");
         crate::importer::tests::comp_wav(&f, "Song", "Guest", Some("Various Artists"));
@@ -213,5 +215,20 @@ mod tests {
         let t = reg.get(reg.register(&f)).unwrap().track;
         assert_eq!(t.artist.as_deref(), Some("Guest"));
         assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
+        assert_eq!((t.genre, t.compilation), (None, false));
+
+        let flagged = dir.path().join("flagged.wav");
+        std::fs::copy(&f, &flagged).unwrap();
+        crate::metadata::tags::tests::add_items(
+            &flagged,
+            &[
+                (ItemKey::Genre, "House"),
+                (ItemKey::Genre, "Techno"),
+                (ItemKey::FlagCompilation, "1"),
+            ],
+        );
+        let t = reg.get(reg.register(&flagged)).unwrap().track;
+        assert_eq!(t.genre.as_deref(), Some("House Techno"));
+        assert!(t.compilation);
     }
 }
