@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   compareWithSort,
@@ -6,6 +7,7 @@ import {
   naturalCompare,
   sortKeyOf,
 } from "../../src/lib/sortKey.ts";
+import { trackList } from "./trackList.test-stories.ts";
 
 // サーバーの natural_sort.rs (sort_key / natural_cmp) と同じ規則 (#156)。
 
@@ -34,6 +36,7 @@ test("自然順: 数字は数値として、文字は大文字小文字を無視
 });
 
 test("日本語の曲名はかな順に近く、漢字は読みを付けるとその位置に", () => {
+  covers(trackList.stories.nameSortOrder);
   const rows: [string | null, string][] = [
     [null, "さくら"],
     [null, "アイ"],

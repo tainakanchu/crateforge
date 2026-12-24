@@ -5,9 +5,11 @@
  * - 「さらに表示」で 200 件を超えて読んだあとの読み直しでも件数を減らさず、「さらに表示」を残す
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { covers } from "behoove";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ActivitySummary, UndoResult } from "../../src/types";
+import { activityUi } from "./activityUi.test-stories.ts";
 
 const activityApi = vi.hoisted(() => ({
   listActivity: vi.fn(),
@@ -99,6 +101,7 @@ afterEach(() => {
 
 describe("ActivityDialog", () => {
   test("取り消すと元の行は取り消し済みでその場に残り (展開も保つ)、取り消しの記録が先頭に入る", async () => {
+    covers(activityUi.stories.historyUndoKeepsRowInPlace);
     all = [summary(3), summary(2), summary(1)];
     serve();
     await mount();
@@ -147,6 +150,7 @@ describe("ActivityDialog", () => {
   });
 
   test("200 件を超えて読んだあとの読み直しでも件数を減らさず、「さらに表示」を残す", async () => {
+    covers(activityUi.stories.historyReloadKeepsLoadedRows);
     all = Array.from({ length: 400 }, (_, i) => summary(400 - i));
     serve();
     await mount();
@@ -181,6 +185,7 @@ describe("ActivityDialog", () => {
   }, 30_000);
 
   test("読み直しの途中に「さらに表示」で足したページは、読み直しが終わっても消えない", async () => {
+    covers(activityUi.stories.historyReloadKeepsLoadedRows);
     all = Array.from({ length: 400 }, (_, i) => summary(400 - i));
     serve();
     await mount();

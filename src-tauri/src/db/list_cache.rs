@@ -557,6 +557,7 @@ mod tests {
         assert!(s.lookup("k", None, t.at(270)).is_some());
     }
 
+    // covers: relativeDate.staleResultIsReevaluated
     #[test]
     fn expires_and_evicts() {
         let t = Clock::new();
@@ -578,6 +579,7 @@ mod tests {
         assert!(s.lookup("k", Some(1), t.at(80_000)).is_none());
     }
 
+    // covers: relativeDate.staleResultIsReevaluated, trackList.orderReusedUntilListChanges
     #[test]
     fn relevant_tables() {
         for table in [

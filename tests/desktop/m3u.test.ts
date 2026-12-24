@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { covers } from "behoove";
 import {
   currentM3uTarget,
   m3uExportBlockedReason,
@@ -8,6 +9,7 @@ import {
   summarizeM3uImport,
 } from "../../src/lib/m3u.ts";
 import type { M3uImportReport, Playlist } from "../../src/types";
+import { m3u } from "./m3u.test-stories.ts";
 
 const pl = (over: Partial<Playlist> = {}): Playlist => ({
   id: 1,
@@ -74,6 +76,7 @@ describe("summarizeM3uImport (#290)", () => {
   });
 
   it("lists missing / failed / URLs", () => {
+    covers(m3u.stories.unusableEntriesAreReported);
     const r = report({
       matched: 1,
       imported: 0,
@@ -88,6 +91,7 @@ describe("summarizeM3uImport (#290)", () => {
   });
 
   it("says nothing could be imported when no playlist was created", () => {
+    covers(m3u.stories.unusableEntriesAreReported);
     const r = report({ playlist: null, matched: 0, imported: 0, missing: ["/a", "/b"] });
     expect(summarizeM3uImport(r)).toBe("取り込める曲がありませんでした（見つからない 2）");
   });

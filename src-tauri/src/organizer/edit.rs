@@ -118,6 +118,7 @@ mod tests {
         (dir, db, src)
     }
 
+    // covers: organize.editMovesAndRenames
     #[test]
     fn moves_file_and_updates_db_location_when_root_set() {
         let (dir, db, src) = setup();
@@ -143,6 +144,7 @@ mod tests {
         assert_eq!(again, RelocateOutcome::Unchanged);
     }
 
+    // covers: organize.editWithoutRootKeepsFile
     #[test]
     fn skips_when_root_unset_or_disabled() {
         let (dir, db, src) = setup();

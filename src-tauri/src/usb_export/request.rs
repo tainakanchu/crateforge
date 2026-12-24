@@ -701,6 +701,7 @@ mod tests {
     use crate::traktor_nml::{NmlCue, NmlEntry};
     use crate::usb_export::wire::CueKind;
 
+    // covers: usbExport.libraryValuesAreExported
     #[test]
     fn rating_maps_to_stars() {
         assert_eq!(rating_to_stars(None), None);
@@ -714,6 +715,7 @@ mod tests {
         assert_eq!(rating_to_stars(Some(-5)), Some(0));
     }
 
+    // covers: usbExport.libraryValuesAreExported
     #[test]
     fn camelot_converts_to_rekordbox_spelling() {
         assert_eq!(camelot_to_rekordbox("8A").as_deref(), Some("Am"));
@@ -880,6 +882,9 @@ mod tests {
         }
     }
 
+    // covers: usbExport.selectionExpandsFoldersAndSmartPlaylists
+    // covers: usbExport.libraryValuesAreExported, usbExport.missingTracksAreKeptOnUsb
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn builds_the_tree_tracks_and_metadata() {
         let f = fixture();
@@ -1023,6 +1028,9 @@ mod tests {
         )
     }
 
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
+    // covers: usbExport.cdjEditsOverwrittenUnlessPreferred
+    // covers: usbExport.olderPlayersConvertAndPlanNotes
     #[test]
     fn traktor_cues_and_grids_are_attached_to_matched_tracks() {
         let f = fixture();
@@ -1174,6 +1182,7 @@ mod tests {
         let ra = pid(&f.db, f.a);
         assert_eq!(built.request.playlists[0].tracks, vec![ra.clone(), ra]);
     }
+    // covers: usbExport.missingTracksAreKeptOnUsb
     #[test]
     fn missing_files_are_sent_and_matched_by_path_only() {
         let f = fixture();
@@ -1254,6 +1263,7 @@ mod tests {
         assert_eq!(built.request.tracks[0].cues, None);
         assert_eq!(built.report.traktor.as_ref().unwrap().unmatched, 1);
     }
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn ambiguous_traktor_entries_are_reported_and_not_used() {
         let f = fixture();
@@ -1310,6 +1320,7 @@ mod tests {
         assert_eq!(built.report.traktor.as_ref().unwrap().ambiguous, 0);
         assert_eq!(built.request.tracks[0].cues, Some(vec![]));
     }
+    // covers: usbExport.libraryValuesAreExported
     #[test]
     fn blank_user_key_falls_back_to_the_analysed_key() {
         assert_eq!(

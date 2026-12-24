@@ -121,6 +121,7 @@ mod tests {
         }
     }
 
+    // covers: usbExport.olderPlayersConvertAndPlanNotes
     #[test]
     fn classifies_like_rbxport() {
         // 変換しない: MP3、整数 PCM の WAV (レート不問)、44.1/48 kHz の AIFF。
@@ -162,6 +163,7 @@ mod tests {
         assert!(needs_conversion(&facts("/m/noext", None)));
     }
 
+    // covers: usbExport.olderPlayersConvertAndPlanNotes
     #[test]
     fn estimates_added_size() {
         // 60 秒・44.1 kHz・16 bit → 60 × 44100 × 2ch × 2 = 10,584,000 バイト。

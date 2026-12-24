@@ -93,6 +93,7 @@ const SORTS: [(Option<&str>, Option<&str>); 6] = [
     (Some("year"), Some("asc")),
 ];
 
+// covers: genre.queryMatchesWholeTagOnly, trackList.countAndIdsMatchPages
 #[test]
 fn windowed_list_library_and_search_count_and_ids_match_pages() {
     let db = db();
@@ -133,6 +134,7 @@ fn windowed_list_library_and_search_count_and_ids_match_pages() {
     assert_eq!(db.count_tracks(Some("no-such-track")).unwrap(), 0);
 }
 
+// covers: trackList.countAndIdsMatchPages
 #[test]
 fn windowed_list_static_playlist_count_and_ids_match_pages() {
     let db = db();
@@ -180,6 +182,7 @@ fn windowed_list_static_playlist_count_and_ids_match_pages() {
         .is_empty());
 }
 
+// covers: smartPlaylist.genreTagVersusWholeText, trackList.countAndIdsMatchPages
 #[test]
 fn windowed_list_smart_playlist_count_and_ids_match_pages() {
     let db = db();
@@ -239,6 +242,8 @@ fn windowed_list_smart_playlist_count_and_ids_match_pages() {
     );
 }
 
+// covers: trackList.countAndIdsMatchPages, albumsGrid.namedAlbumPerArtistAndTitle
+// covers: albumsGrid.albumsCountOnlyTracksInScope
 #[test]
 fn windowed_list_albums_count_matches_pages_in_every_scope() {
     let db = db();
@@ -331,6 +336,7 @@ fn windowed_list_albums_count_matches_pages_in_every_scope() {
     assert_eq!(db.get_album_tracks(&first.album_key).unwrap().len(), 2);
 }
 
+// covers: trackList.countAndIdsMatchPages
 #[test]
 fn windowed_list_artists_count_matches_pages() {
     let db = db();
@@ -367,6 +373,7 @@ fn windowed_list_artists_count_matches_pages() {
 
 /// 並びのキーが同値の行があっても、ページと ID 列の並びが一致する (L1)。
 /// 既定の並び (曲名) は track_id、プレイリストの手動順は rowid で一意にしている。
+// covers: trackList.countAndIdsMatchPages
 #[test]
 fn windowed_list_ties_are_ordered_deterministically() {
     let db = Database::open_memory().unwrap();
@@ -429,6 +436,8 @@ fn windowed_list_ties_are_ordered_deterministically() {
 /// ID 列のキャッシュ: 読み取りと、一覧に関係しない書き込み (再生位置の保存など) では覚えた列を
 /// 使い回し、一覧に関係する書き込みがあれば捨てる。
 /// (SQLite の commit hook は読み取りでは呼ばれず、書き込みトランザクションのコミットで呼ばれる。)
+// covers: relativeDate.staleResultIsReevaluated, smartPlaylist.evaluatesCurrentLibrary
+// covers: trackList.orderReusedUntilListChanges
 #[test]
 fn windowed_list_id_cache_survives_reads_and_drops_on_write() {
     use std::cell::Cell;
@@ -497,6 +506,7 @@ fn windowed_list_id_cache_survives_reads_and_drops_on_write() {
 
 /// ファイルの DB: キャッシュはコネクションをまたいで共有し、ほかのコネクション・別プロセスの
 /// 書き込みは data_version (監視用コネクション) で検知する。
+// covers: relativeDate.staleResultIsReevaluated, trackList.orderReusedUntilListChanges
 #[test]
 fn windowed_list_id_cache_across_connections_uses_data_version() {
     use std::cell::Cell;
@@ -555,6 +565,7 @@ fn windowed_list_id_cache_across_connections_uses_data_version() {
 }
 
 /// スマートプレイリストは、件数・並び順の違うページ・ID 列・アルバムの範囲で評価を 1 回だけ行う。
+// covers: relativeDate.staleResultIsReevaluated
 #[test]
 fn windowed_list_smart_playlist_is_evaluated_once_for_count_and_pages() {
     let db = db();
@@ -598,6 +609,7 @@ fn get_tracks_by_ids_keeps_input_order_in_one_query() {
 }
 
 /// 複数曲のレーティングは 1 回で全部変わる (全選択でも 1 トランザクション)。値は 0〜100 に収める。
+// covers: rating.keepsDateModified
 #[test]
 fn set_rating_many_updates_all_in_one_transaction() {
     let db = db();

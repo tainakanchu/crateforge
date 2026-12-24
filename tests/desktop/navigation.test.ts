@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import { goView, openPlaylist } from "../../src/lib/navigation.ts";
 import {
@@ -6,6 +7,7 @@ import {
   invokeCommandHandler,
   registerCommandHandler,
 } from "../../src/commands/handlers.ts";
+import { shortcuts } from "./shortcuts.test-stories.ts";
 
 function fakeStore() {
   const calls: string[] = [];
@@ -19,6 +21,7 @@ function fakeStore() {
 }
 
 test("goView: Triage を閉じ、プレイリスト選択と検索を解除してビューを切り替える", () => {
+  covers(shortcuts.stories.clearsSearch);
   const s = fakeStore();
   goView(s, "inbox");
   assert.deepEqual(s.calls, ["exitTriage", "view:inbox", "playlist:null", 'query:""']);

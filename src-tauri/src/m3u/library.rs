@@ -203,6 +203,8 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    // covers: organize.importStaysInPlaceWithoutRoot, m3u.usesLibraryTrackOrImportsFile
+    // covers: m3u.unusableEntriesAreReported, m3u.repeatedEntriesAreKept
     #[test]
     fn import_matches_library_imports_new_and_reports_missing() {
         let dir = tempfile::tempdir().unwrap();
@@ -245,6 +247,7 @@ mod tests {
         assert_eq!(t[0].location_path.as_deref(), Some(s(&fresh).as_str()));
     }
 
+    // covers: m3u.linkedFileIsSameTrack
     #[cfg(unix)]
     #[test]
     fn import_finds_library_track_through_symlink_and_hardlink() {
@@ -264,6 +267,7 @@ mod tests {
         assert_eq!((r.matched, r.imported), (2, 0));
     }
 
+    // covers: m3u.exportFollowsPlaylistOrder, m3u.exportFileFormat, m3u.exportPathStyles
     #[test]
     fn export_writes_relative_m3u8_that_imports_back() {
         let dir = tempfile::tempdir().unwrap();

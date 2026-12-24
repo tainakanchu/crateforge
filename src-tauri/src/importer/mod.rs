@@ -997,6 +997,7 @@ mod tests {
             .collect()
     }
 
+    // covers: fileImport.folderScan
     #[test]
     fn collects_audio_files_recursively_sorted() {
         let tmp = TempDir::new().unwrap();
@@ -1020,6 +1021,7 @@ mod tests {
         );
     }
 
+    // covers: fileImport.folderScan
     #[test]
     fn skips_hidden_files_and_dirs() {
         let tmp = TempDir::new().unwrap();
@@ -1036,6 +1038,7 @@ mod tests {
 
     /// 置き換えの退避先 `_replaced/` は走査しない (再取り込みの候補に出さない)。
     /// 利用者が明示的に root として渡した場合は対象にする。
+    // covers: fileImport.folderScan
     #[test]
     fn skips_replaced_backup_dir() {
         let tmp = TempDir::new().unwrap();
@@ -1050,6 +1053,7 @@ mod tests {
         assert_eq!(explicit.len(), 1);
     }
 
+    // covers: fileImport.folderScan
     #[test]
     fn accepts_plain_files_and_dedupes_overlapping_roots() {
         let tmp = TempDir::new().unwrap();
@@ -1581,6 +1585,7 @@ mod tests {
 
     /// タグの無いファイル: アーティスト / アルバムはフォルダ名から推測せず空のまま、
     /// 曲名はファイル名 (拡張子なし) になる。
+    // covers: fileImport.titleArtistAlbumFromTags
     #[test]
     fn untagged_file_keeps_artist_album_empty_and_titles_from_filename() {
         let tmp = TempDir::new().unwrap();
@@ -1649,6 +1654,8 @@ mod tests {
 
     /// 整理 ON でコピー取り込みしたフォルダを再度取り込もうとすると、
     /// パスが違っても取り込み済みとして見つかる (以前は重複して入っていた)。
+    // covers: fileImport.findsImportedAndBrokenFiles, fileImport.titleArtistAlbumFromTags
+    // covers: organize.importCopiesIntoRoot
     #[test]
     fn plan_import_detects_reimport_of_organized_copy() {
         let tmp = TempDir::new().unwrap();
@@ -1679,6 +1686,7 @@ mod tests {
     }
 
     /// 同じパスの既存曲は一致に出さず、already_imported_same_path で知らせる。
+    // covers: organize.importStaysInPlaceWithoutRoot
     #[test]
     fn plan_import_flags_same_path_without_self_hit() {
         let tmp = TempDir::new().unwrap();
@@ -1693,6 +1701,7 @@ mod tests {
     }
 
     /// 取り込む側のファイルがゼロ埋め破損の疑いなら source_broken で知らせる。
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn plan_import_flags_zero_filled_source() {
         let tmp = TempDir::new().unwrap();
@@ -1712,6 +1721,7 @@ mod tests {
         assert!(!by("good.wav").source_broken);
     }
 
+    // covers: fileImport.replaceKeepsTrack, organize.importCopiesIntoRoot
     #[test]
     fn import_with_actions_imports_skips_and_replaces() {
         let tmp = TempDir::new().unwrap();
@@ -1788,6 +1798,7 @@ mod tests {
 
     /// D11: 登録済みと同じパスに「取り込む」が指定されても二重登録しない (バックエンドの防御)。
     /// 同じ指示が 1 回の呼び出しに 2 回あっても 1 件だけ登録する。
+    // covers: fileImport.sameFileNotDuplicated
     #[test]
     fn import_with_actions_refuses_already_registered_path() {
         let tmp = TempDir::new().unwrap();
@@ -1817,6 +1828,7 @@ mod tests {
     /// D11 の再現: シンボリックリンク経由など、表記の違う同じファイルを再取り込みすると
     /// 「取り込み済み (別ファイル)」として確認に出て、「すべて取り込む」で二重登録されていた。
     /// 同じ実体は already_imported_same_path として扱い、取り込み側でも拒否する。
+    // covers: fileImport.sameFileNotDuplicated
     #[cfg(unix)]
     #[test]
     fn same_file_via_symlink_is_treated_as_same_path() {
@@ -1866,6 +1878,7 @@ mod tests {
     /// (ダイアログは 6 行「取り込む 6」なのに実際は 7 曲入る)。
     /// 名前に依らず同一実体を「登録済み (同じファイル)」として扱い、ダイアログ相当の指示
     /// (すべて取り込む) で取り込まれる件数が、計画から数えた件数と一致することを固定する。
+    // covers: fileImport.sameFileNotDuplicated
     #[cfg(unix)]
     #[test]
     fn differently_named_file_link_and_hardlink_are_same_file() {
@@ -1951,6 +1964,7 @@ mod tests {
 
     /// 逆向き: 別名のリンク / ハードリンクのパスで登録済み → 実体のパスで取り込み直しても
     /// 同じファイルとして扱う。同じ呼び出しの中のハードリンク同士も 1 件だけ登録する。
+    // covers: fileImport.sameFileNotDuplicated
     #[cfg(unix)]
     #[test]
     fn registered_via_link_name_then_real_path_is_same_file() {
@@ -1983,6 +1997,7 @@ mod tests {
 
     /// 記録済みサイズが古い (タグ書き込みで変わった等) と索引の候補から漏れるが、
     /// タグ照合の一致が自分自身 (同じ実体) なら「同じパス」として扱う (E1)。
+    // covers: fileImport.sameFileNotDuplicated
     #[cfg(unix)]
     #[test]
     fn hardlink_with_stale_recorded_size_is_caught_by_match_hit() {

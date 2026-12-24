@@ -215,6 +215,9 @@ fn smart_ids(db: &Database, q: &str) -> BTreeSet<i64> {
     ids.into_iter().collect()
 }
 
+// covers: genre.matchFollowsFoldLevel, search.termsMatchTextFields, search.rangesAndSingleValues
+// covers: search.savedSearchMatchesSameTracks, smartPlaylist.textIgnoresVariantsAndCase
+// covers: smartPlaylist.bpmAndKeyPreferUserValues, smartPlaylist.genreTagVersusWholeText
 #[test]
 fn saved_search_matches_the_same_tracks_as_the_search() {
     let db = library();
@@ -238,6 +241,7 @@ fn saved_search_matches_the_same_tracks_as_the_search() {
 }
 
 /// 表せないトークンを含むクエリは保存できない (黙って落とさない)。
+// covers: search.inexpressibleTermsBlockSaving
 #[test]
 fn unrepresentable_queries_are_refused() {
     for q in [

@@ -340,6 +340,7 @@ mod tests {
         assert_eq!(paths_from_urls(&urls), vec![a]);
     }
 
+    // covers: m3u.usesLibraryTrackOrImportsFile
     #[test]
     fn path_key_normalizes_per_platform_style() {
         // Linux は大文字小文字を区別する。

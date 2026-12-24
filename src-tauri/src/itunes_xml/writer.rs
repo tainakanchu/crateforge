@@ -458,6 +458,7 @@ mod tests {
     }
 
     /// スマートプレイリストは評価結果 (ライブのメンバー) を Playlist Items に書き出す。
+    // covers: smartPlaylist.evaluatesCurrentLibrary
     #[test]
     fn export_writes_evaluated_smart_members() {
         use crate::models::{SmartCriteria, SmartOp, SmartRule};

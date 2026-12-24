@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import { fuzzyScore } from "../../src/lib/fuzzy.ts";
 import {
@@ -29,6 +30,9 @@ import {
 } from "../../src/commands/registry.ts";
 import type { CommandId } from "../../src/commands/registry.ts";
 import { SHORTCUT_GROUPS } from "../../src/commands/shortcutGroups.ts";
+import { activityUi } from "./activityUi.test-stories.ts";
+import { commandPalette } from "./commandPalette.test-stories.ts";
+import { rating } from "./rating.test-stories.ts";
 
 // ---- フェイクの ctx (API・画面操作の呼び出しを記録する) ----
 
@@ -115,6 +119,7 @@ const typeQuery = (state: PaletteState, query: string) =>
 // ---- fuzzy ----
 
 test("fuzzy: サブシーケンスなら一致、順序が違えば不一致", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   assert.notEqual(fuzzyScore("fsm", "find similar"), null);
   assert.equal(fuzzyScore("msf", "find similar"), null);
   assert.equal(fuzzyScore("", "anything"), 0);
@@ -131,6 +136,7 @@ test("fuzzy: 先頭一致・単語頭・連続一致が上", () => {
 });
 
 test("fuzzy: 部分文字列は必ず一致する (後ろの単語の頭へ飛んで取りこぼさない)", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   // 以前の実装はこれらをすべて null にしていた。
   const cases: [string, string][] = [
     ["ab", "xab a"],
@@ -146,6 +152,7 @@ test("fuzzy: 部分文字列は必ず一致する (後ろの単語の頭へ飛�
 });
 
 test("fuzzy: 登録コマンドのラベル・別名のどの部分文字列でも一致する", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   const texts = new Set<string>();
   for (const id of COMMAND_IDS) {
     const meta = command(id);
@@ -167,6 +174,7 @@ test("fuzzy: 登録コマンドのラベル・別名のどの部分文字列で�
 });
 
 test("fuzzy: 飛び飛びのサブシーケンスも、どの当て方でも一致する", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   // 先頭から貪欲に当てると失敗し、別の当て方なら成立する例。
   assert.notEqual(fuzzyScore("aab", "a xa ab"), null);
   assert.notEqual(fuzzyScore("sp", "s xs p"), null);
@@ -174,6 +182,7 @@ test("fuzzy: 飛び飛びのサブシーケンスも、どの当て方でも一�
 });
 
 test("fuzzy: 貼り付けた長いクエリでも、全候補の絞り込みがすぐ終わる", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   const { ctx } = fakeContext({ selectedTrackIds: [1] });
   const long = "あいうえお playlist ".repeat(200); // 約 3400 文字
   const playlists = Array.from({ length: 3000 }, (_, i) => ({
@@ -214,12 +223,14 @@ test("二段階: プレイリスト名の途中の文字 (mer) でも Summer Mix
 });
 
 test("順位: sim → 似た曲を探す が先頭", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   const { ctx } = fakeContext({ selectedTrackIds: [10] });
   const list = paletteEntries(typeQuery({ ...PALETTE_CLOSED, open: true }, "sim"), ctx);
   assert.equal(list[0].commandId, "findSimilar");
 });
 
 test("順位: 別名 (英語) とラベル (日本語) の両方で引ける", () => {
+  covers(commandPalette.stories.findsByLabelOrAlias);
   const { ctx } = fakeContext({ selectedTrackIds: [10] });
   const open = { ...PALETTE_CLOSED, open: true };
   assert.equal(paletteEntries(typeQuery(open, "get info"), ctx)[0].commandId, "getInfo");
@@ -228,6 +239,7 @@ test("順位: 別名 (英語) とラベル (日本語) の両方で引ける", (
 });
 
 test("順位: 使えない候補は一致度が高くても使える候補の後ろ", () => {
+  covers(commandPalette.stories.unavailableCommandsDoNotRun);
   const entry = (key: string, label: string, disabled: boolean): PaletteEntry => ({
     key,
     label,
@@ -248,6 +260,7 @@ test("順位: 使えない候補は一致度が高くても使える候補の後
 // ---- enabled / disabled ----
 
 test("選択が無いと曲のコマンドは無効 (理由つき)、選択があれば有効", () => {
+  covers(commandPalette.stories.unavailableCommandsDoNotRun);
   const trackCommands: CommandId[] = [
     "play",
     "preview",
@@ -273,6 +286,7 @@ test("選択が無いと曲のコマンドは無効 (理由つき)、選択が�
 });
 
 test("無効なコマンドもパレットには出る (グレーアウト用の理由つき)・実行はしない", async () => {
+  covers(commandPalette.stories.unavailableCommandsDoNotRun);
   const { ctx, calls } = fakeContext();
   const entries = rootEntries(ctx);
   const similar = entries.find((e) => e.commandId === "findSimilar")!;
@@ -285,6 +299,7 @@ test("無効なコマンドもパレットには出る (グレーアウト用の
 });
 
 test("その他の有効条件: Smooth は Crate 3 曲以上・右ペイン・表示モード", () => {
+  covers(commandPalette.stories.unavailableCommandsDoNotRun);
   assert.notEqual(commandEnabled("smoothCrate", fakeContext({ crateCount: 2 }).ctx), true);
   assert.equal(commandEnabled("smoothCrate", fakeContext({ crateCount: 3 }).ctx), true);
   assert.notEqual(commandEnabled("toggleRightPane", fakeContext({ rightRailVisible: true }).ctx), true);
@@ -297,6 +312,7 @@ test("その他の有効条件: Smooth は Crate 3 曲以上・右ペイン・�
 // ---- 二段階 ----
 
 test("二段階: プレイリストに追加… → プレイリストを選ぶと addTracksToPlaylist が正しい引数で呼ばれる", async () => {
+  covers(commandPalette.stories.goesThroughSecondStep, commandPalette.stories.addToPlaylistChoices);
   const { ctx, calls } = fakeContext({ selectedTrackIds: [7, 8] });
   let state: PaletteState = paletteReducer(PALETTE_CLOSED, { type: "open" });
   state = typeQuery(state, "add to playlist");
@@ -328,6 +344,7 @@ test("二段階: プレイリストに追加… → プレイリストを選ぶ�
 });
 
 test("二段階: Backspace (空欄) / Esc で 1 段戻り、元のクエリに戻る。最初の段の Esc で閉じる", () => {
+  covers(commandPalette.stories.goesThroughSecondStep);
   const { ctx } = fakeContext({ selectedTrackIds: [7] });
   let state = typeQuery(paletteReducer(PALETTE_CLOSED, { type: "open" }), "rating");
   state = pressKey(state, ctx, keyEv("Enter")).state;
@@ -351,6 +368,7 @@ test("二段階: Backspace (空欄) / Esc で 1 段戻り、元のクエリに�
 });
 
 test("二段階: Rating → ★4 で選択曲に rating 80 を付ける", async () => {
+  covers(rating.stories.starScale, commandPalette.stories.goesThroughSecondStep);
   const { ctx, calls } = fakeContext({ selectedTrackIds: [5, 6] });
   let state = typeQuery(paletteReducer(PALETTE_CLOSED, { type: "open" }), "rating");
   state = pressKey(state, ctx, keyEv("Enter")).state;
@@ -364,6 +382,7 @@ test("二段階: Rating → ★4 で選択曲に rating 80 を付ける", async 
 // ---- 破壊的な操作 ----
 
 test("削除は確認 UI を開くだけで、API を直接呼ばない", async () => {
+  covers(commandPalette.stories.deleteAsksForConfirmation);
   const { ctx, calls } = fakeContext({ selectedTrackIds: [3, 4] });
   assert.equal(COMMAND_SPECS.deleteTracks?.destructive, true);
   const state = typeQuery(paletteReducer(PALETTE_CLOSED, { type: "open" }), "delete");
@@ -430,6 +449,7 @@ test("登録したコマンドは全部ラベルとアイコンを持ち、パ�
 // ---- 開閉キー ----
 
 test("Ctrl/Cmd+K だけがパレットの開閉。単独の K・Shift / Alt 付きは対象外", () => {
+  covers(commandPalette.stories.toggleWithCtrlK, commandPalette.stories.staysClosedOverDialogs);
   const ev = (mods: Partial<PaletteKeyEvent>, key = "k") => ({ ...keyEv(key), ...mods });
   assert.equal(isPaletteToggleKey(ev({ ctrlKey: true })), true);
   assert.equal(isPaletteToggleKey(ev({ metaKey: true }, "K")), true);
@@ -442,6 +462,7 @@ test("Ctrl/Cmd+K だけがパレットの開閉。単独の K・Shift / Alt 付�
 });
 
 test("↑↓ は折り返して移動、Ctrl+N / Ctrl+P も同じ。IME 変換中の Enter は実行しない", () => {
+  covers(commandPalette.stories.choosesByKeyboard);
   let state: PaletteState = { ...PALETTE_CLOSED, open: true };
   const move = (e: PaletteKeyEvent) => {
     const i = paletteKeyIntent(e, state, 3)!;
@@ -468,6 +489,7 @@ test("↑↓ は折り返して移動、Ctrl+N / Ctrl+P も同じ。IME 変換�
 // ---- 結合: キーボードだけで 開く → 絞り込む → 選ぶ → 実行 → 閉じる ----
 
 test("キーボードだけで: Ctrl+K → 「sim」→ ↓↑ → Enter で似た曲を探す → 閉じる", async () => {
+  covers(commandPalette.stories.choosesByKeyboard);
   const { ctx, calls } = fakeContext({ selectedTrackIds: [42, 43] });
   assert.equal(isPaletteToggleKey(keyEv("k", { ctrlKey: true })), true);
   let state = paletteReducer(PALETTE_CLOSED, {
@@ -521,6 +543,7 @@ test("M3U8 に書き出し (#290): 表示中のプレイリスト (スマート�
 // ---- 元に戻す (#126) ----
 
 test("undo: パレットから直近の操作を戻す (実処理は ui.undoLatest)、Ctrl/Cmd+Z は一覧に載る", async () => {
+  covers(activityUi.stories.undoCommandRevertsLatestDesktop);
   const { ctx, calls } = fakeContext();
   assert.ok(paletteCommandIds().includes("undo"));
   assert.equal(commandEnabled("undo", ctx), true);

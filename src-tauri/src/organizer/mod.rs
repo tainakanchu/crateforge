@@ -738,6 +738,7 @@ mod tests {
         assert_eq!(p2, Path::new("/lib/Unknown Artist/Unknown Album/T.mp3"));
     }
 
+    // covers: organize.compilationsFolder
     #[test]
     fn target_path_compilation_goes_to_compilations() {
         let root = Path::new("/lib");
@@ -847,6 +848,7 @@ mod tests {
         assert_eq!(key_name_to_initial_key("A minor ish"), None);
     }
 
+    // covers: genre.failedFileWriteKeepsDbUpdate
     #[test]
     fn write_tags_to_location_skips_missing_paths() {
         // パス無し / 空 / 実体無し は「書き込み失敗」ではない。
@@ -885,6 +887,7 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"data");
     }
 
+    // covers: organize.importAvoidsSameName
     #[test]
     fn relocate_resolves_collision() {
         let dir = unique_tmp_dir();

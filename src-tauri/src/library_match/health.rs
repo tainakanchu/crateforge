@@ -300,6 +300,7 @@ mod tests {
         assert_eq!(probe(p.to_str(), true), FileHealth::Ok);
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn mp3_zero_filled_tail_is_broken() {
         let tmp = TempDir::new().unwrap();
@@ -321,6 +322,7 @@ mod tests {
         assert!(looks_zero_filled(&p).unwrap());
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn wav_silence_is_not_flagged() {
         let tmp = TempDir::new().unwrap();
@@ -385,6 +387,7 @@ mod tests {
         assert!(!looks_zero_filled(&p).unwrap());
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn m4a_moov_then_mdat_zero_tail_is_broken() {
         let tmp = TempDir::new().unwrap();

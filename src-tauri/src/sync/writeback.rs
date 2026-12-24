@@ -1866,6 +1866,7 @@ mod tests {
         assert_eq!(json["skippedTracks"][0]["trackName"], "Gone");
     }
 
+    // covers: activity.oneEntryPerOperation, activity.pulledValuesUndo
     #[tokio::test(flavor = "current_thread")]
     async fn router_writeback_merges_resolves_playlists_and_is_idempotent() {
         let master_dir = tempfile::tempdir().unwrap();
@@ -2673,6 +2674,7 @@ mod tests {
         assert!(!old_client.carries_key_override());
     }
 
+    // covers: activity.pulledValuesUndo
     #[tokio::test(flavor = "current_thread")]
     async fn router_writeback_carries_key_override_both_ways() {
         let master_dir = tempfile::tempdir().unwrap();

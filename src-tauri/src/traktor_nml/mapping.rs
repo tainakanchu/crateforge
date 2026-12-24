@@ -224,6 +224,7 @@ mod tests {
         }
     }
 
+    // covers: usbExport.traktorCuesAndGridConverted
     #[test]
     fn maps_the_sample_collection_entry() {
         let entries = crate::traktor_nml::parse_str(crate::traktor_nml::tests::SAMPLE).unwrap();
@@ -270,6 +271,7 @@ mod tests {
         assert_eq!(none.grid, None);
     }
 
+    // covers: usbExport.traktorCuesAndGridConverted
     #[test]
     fn cue_types_map_to_hot_memory_and_loops() {
         let m = map_entry(
@@ -326,6 +328,7 @@ mod tests {
         assert_eq!(m.cues[0].comment.as_deref(), Some("first"));
     }
 
+    // covers: usbExport.traktorCuesAndGridConverted
     #[test]
     fn multiple_grid_markers_become_sorted_unique_anchors() {
         let m = map_entry(

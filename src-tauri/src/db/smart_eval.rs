@@ -401,6 +401,7 @@ mod tests {
         );
     }
 
+    // covers: smartPlaylist.playlistMembershipReference
     #[test]
     fn static_and_folder_membership() {
         let db = db();
@@ -417,6 +418,7 @@ mod tests {
     }
 
     /// D9: サイドバー用に全スマートのライブ件数をまとめて返す (静的・フォルダは含まない)。
+    // covers: smartPlaylist.evaluatesCurrentLibrary
     #[test]
     fn smart_playlist_counts_lists_only_smart() {
         let db = db();
@@ -445,6 +447,7 @@ mod tests {
     }
 
     /// スマートがスマートを参照する (iTunes の Favorite J-POP → Favorite SONGS と同じ形)。
+    // covers: smartPlaylist.playlistMembershipReference
     #[test]
     fn smart_of_smart() {
         let db = db();
@@ -495,6 +498,7 @@ mod tests {
     }
 
     /// 循環 (30 → 31 → 30) は循環した参照を空集合として扱い、無限再帰しない。
+    // covers: smartPlaylist.playlistMembershipReference
     #[test]
     fn cycle_is_treated_as_empty() {
         let db = db();
@@ -514,6 +518,7 @@ mod tests {
     }
 
     /// 参照先の limit (criteria 自身の並びで切った結果) が尊重される。
+    // covers: smartPlaylist.playlistMembershipReference, smartPlaylist.limitKeepsFirstInSortOrder
     #[test]
     fn referenced_limit_is_respected() {
         let db = db();
@@ -531,6 +536,7 @@ mod tests {
 
     /// 外向きの読み出し (get_playlist_tracks / get_playlist_track_ids) はスマートならライブ評価、
     /// 静的な行が必要な経路向けの get_static_* は保存行のまま。
+    // covers: smartPlaylist.evaluatesCurrentLibrary
     #[test]
     fn outward_reads_are_live_for_smart_playlists() {
         let db = db();
@@ -566,6 +572,7 @@ mod tests {
     }
 
     /// limit 付きスマートは、UI の並び替えをしても選ばれる曲は変わらない。
+    // covers: smartPlaylist.limitKeepsFirstInSortOrder
     #[test]
     fn ui_sort_does_not_change_limited_selection() {
         let db = db();

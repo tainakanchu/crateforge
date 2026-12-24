@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import { Virtualizer } from "@tanstack/react-virtual";
 import {
@@ -11,6 +12,7 @@ import {
   remeasureGridRows,
   shouldRemeasureGrid,
 } from "../../src/lib/gridRows.ts";
+import { albumsGrid } from "./albumsGrid.test-stories.ts";
 
 test("gridMetrics: 幅 0 (未計測) は 2 列・最小カード幅", () => {
   assert.deepEqual(gridMetrics(0), { cols: 2, cardW: GRID_MIN_CARD });
@@ -53,6 +55,7 @@ test("gridLayout: 行数は最初から全件ぶん (3,152 件 × 5 列 = 631 �
 });
 
 test("gridLayout: 展開行は展開した項目を含む行の直後に 1 つだけ入る", () => {
+  covers(albumsGrid.stories.expansionStaysBelowItsCard);
   const layout = gridLayout(7, 3, { key: "e", index: 4 });
   assert.deepEqual(
     rowsOf(layout).map((r) => r.type),
@@ -122,6 +125,7 @@ test("relocateExpanded: 同じ位置に同じ項目があればそのまま", ()
 });
 
 test("relocateExpanded: 位置がずれたら取得済みの項目から探して移す", () => {
+  covers(albumsGrid.stories.expansionStaysBelowItsCard);
   const keys = ["x", "a", "b", "c"];
   const loaded = keys.map((k, i): [number, string] => [i, k]);
   assert.deepEqual(relocateExpanded({ key: "b", index: 1 }, 4, (i) => keys[i], loaded), {
@@ -131,6 +135,7 @@ test("relocateExpanded: 位置がずれたら取得済みの項目から探し�
 });
 
 test("relocateExpanded: 見つからなければ閉じる。未取得の位置は判定を保留する", () => {
+  covers(albumsGrid.stories.expansionStaysBelowItsCard);
   const keys = ["a", "c"];
   const loaded = keys.map((k, i): [number, string] => [i, k]);
   assert.equal(relocateExpanded({ key: "b", index: 1 }, 2, (i) => keys[i], loaded), null);

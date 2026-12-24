@@ -922,6 +922,7 @@ fn smart_playlist_paging_has_no_gaps_for_any_page_size() {
 
 /// 解析の更新 (Energy 条件)・Key 上書き (Key 条件)・criteria の編集・曲の削除のあと、
 /// 覚えていた列ではなく新しい内容を返す。
+// covers: smartPlaylist.evaluatesCurrentLibrary, smartPlaylist.bpmAndKeyPreferUserValues
 #[test]
 fn smart_playlist_follows_energy_key_criteria_and_delete() {
     let db = library();

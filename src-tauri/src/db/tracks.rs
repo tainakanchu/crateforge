@@ -2817,6 +2817,8 @@ mod tests {
 
     /// ジャンルのタグ単位一致は共通テストベクタ (tests/vectors/genre-match.json) で固定する。
     /// 純関数 `genre_has_tags` と、SQL 経由 (`genre:` 検索 = `has_genre_tag`) の両方が同じ結果になること。
+    // covers: genre.splitsIntoTags, genre.queryMatchesWholeTagOnly, genre.multipleTagsMustAllMatch
+    // covers: genre.matchFollowsFoldLevel, smartPlaylist.genreTagVersusWholeText
     #[test]
     fn genre_match_vectors() {
         use crate::text_fold::FoldLevel;
@@ -2866,6 +2868,8 @@ mod tests {
     }
 
     /// 検索構文の `genre:` はタグ単位の完全一致 (部分一致ではない)。フリーテキストは従来どおり部分一致。
+    // covers: genre.queryMatchesWholeTagOnly, genre.multipleTagsMustAllMatch
+    // covers: search.termsMatchTextFields
     #[test]
     fn genre_field_is_tag_exact() {
         let db = Database::open_memory().unwrap();
@@ -2895,6 +2899,8 @@ mod tests {
     }
 
     /// edit_genre_tags: タグの集合が変わらなければ何も書かない。複数の追加・削除は 1 回で反映。
+    // covers: genre.joinsTagsWithSingleSpace, genre.removeDropsOnlyThatTag
+    // covers: genre.unchangedTracksAreNotWritten
     #[test]
     fn edit_genre_tags_skips_no_op_and_applies_all_at_once() {
         use super::GenreTagEdit;
@@ -2955,6 +2961,7 @@ mod tests {
 
     /// rating だけの編集は date_modified を進めない (set_rating と同じ規則)。
     /// ほかの項目と一緒なら、その項目のぶん date_modified は進む。範囲外は検証で弾く。
+    // covers: rating.keepsDateModified
     #[test]
     fn update_track_rating_does_not_touch_date_modified() {
         let db = Database::open_memory().unwrap();
@@ -3054,6 +3061,7 @@ mod tests {
     /// Standard 高速パス: 検索が `search_text` 1 列を見て、字体ゆれ (ひらがな⇔カタカナ・
     /// 全角英字・繁体字) を吸収して従来と同じ結果を返すこと。insert_track 経路で
     /// search_text が必ず埋まることも同時に保証する。
+    // covers: search.termsMatchTextFields, search.foldsVariantsByDefault
     #[test]
     fn search_fast_path_folds_variants() {
         use crate::itunes_xml::parser::{PlistValue, RawTrack};
@@ -3344,6 +3352,8 @@ mod tests {
     }
 
     /// ジャンルは空白 (と `;` `,`) で分割する。`/` は区切りではない。
+    // covers: genre.splitsIntoTags, genre.joinsTagsWithSingleSpace, genre.addAppendsTagOnce
+    // covers: genre.removeDropsOnlyThatTag, genre.genresEndpointCountsPerTag
     #[test]
     fn genre_tags_split_on_whitespace_and_legacy_separators() {
         assert_eq!(
@@ -3386,6 +3396,7 @@ mod tests {
     }
 
     /// `tag:` 検索: value のみ / namespace+value の両方。
+    // covers: search.tagFilter
     #[test]
     fn search_tracks_tag_filter() {
         let db = Database::open_memory().unwrap();
@@ -3418,6 +3429,7 @@ mod tests {
     }
 
     /// `tag:` は artist:/genre: と同様に大文字小文字を区別しない。
+    // covers: search.tagFilter
     #[test]
     fn search_tracks_tag_filter_is_case_insensitive() {
         let db = Database::open_memory().unwrap();
@@ -3511,6 +3523,7 @@ mod tests {
 
     /// テキスト系フィールド (artist/album/albumartist/genre/comment) の部分一致。
     /// 引用符付きの値と、フリーテキストとの AND 結合も確認する。
+    // covers: search.termsAreAnded, search.termsMatchTextFields
     #[test]
     fn fielded_text_operators() {
         let db = fielded_db();
@@ -3539,6 +3552,7 @@ mod tests {
     }
 
     /// year: は単一値と範囲 (2015-2020) の両方を受ける。
+    // covers: search.rangesAndSingleValues
     #[test]
     fn fielded_year_operator() {
         let db = fielded_db();
@@ -3550,6 +3564,7 @@ mod tests {
     }
 
     /// rating: は星 (0..5) で受け、0..100 の rating 列に写す。未評価は 0 星。
+    // covers: rating.unratedTracks
     #[test]
     fn fielded_rating_operator() {
         let db = fielded_db();
@@ -3564,6 +3579,7 @@ mod tests {
 
     /// #199 案 A: 整数 n は n〜n.5 星、小数点付きはその値だけ。比較は区間の外側・内側。
     /// 3 星 (60)・3.5 星 (70)・4 星 (80) の曲で各演算子を確かめる。
+    // covers: rating.starConditionRange
     #[test]
     fn fielded_rating_whole_vs_explicit_decimal() {
         let db = fielded_db();
@@ -3589,6 +3605,7 @@ mod tests {
 
     /// #172 半星: rating 列は 10 刻み (70 = 3.5 星)。`rating:` は 0.5 刻みの星と
     /// 比較演算子 (>= > <= <) を受ける。整数星 n は従来どおり n〜n.5 星を含む。
+    // covers: rating.starScale
     #[test]
     fn fielded_rating_half_stars() {
         let db = fielded_db();
@@ -3616,6 +3633,7 @@ mod tests {
 
     /// D10: 曲名・アーティスト・アルバムのソートは自然順 ("Bulk Song 2" < "Bulk Song 10")。
     /// 一覧 (get_tracks)・検索 (search_tracks)・アルバム順の 3 経路で同じ照合順序を使う。
+    // covers: trackList.nameSortOrder
     #[test]
     fn text_sort_is_natural_order() {
         let db = Database::open_memory().unwrap();
@@ -3654,6 +3672,7 @@ mod tests {
 
     /// 日本語の曲名は畳んだキー (カタカナ→ひらがな・全角半角・大文字小文字) でかな順に近く並び、
     /// 読み (Sort Name) があれば表示値より優先する (#156)。一覧・検索・静的プレイリスト・既定の並び。
+    // covers: trackList.nameSortOrder
     #[test]
     fn japanese_titles_sort_by_folded_key_and_sort_name() {
         let db = Database::open_memory().unwrap();
@@ -3717,6 +3736,7 @@ mod tests {
 
     /// アーティスト・アルバム順でも読み (Sort Artist / Sort Album / Sort Album Artist) を使い、
     /// 同じアルバム内は従来どおり収録順 (#156)。
+    // covers: trackList.nameSortOrder
     #[test]
     fn artist_and_album_sorts_use_sort_fields() {
         let db = Database::open_memory().unwrap();
@@ -3842,6 +3862,7 @@ mod tests {
     /// 文字列列のソートでは NULL・空文字・空白のみを「値なし」として昇順・降順とも末尾に置く
     /// (コンピレーションの空アルバムアーティストが先頭に来ていた不具合)。
     /// 一覧 (get_tracks)・検索 (search_tracks)・静的プレイリスト (build_order_by "t.") の 3 経路。
+    // covers: trackList.blankValuesLast
     #[test]
     fn text_sort_puts_null_and_blank_last_both_directions() {
         let db = Database::open_memory().unwrap();
@@ -3937,6 +3958,7 @@ mod tests {
     }
 
     /// 数値列は従来どおり NULL のみを末尾に置く (TRIM を挟まない)。
+    // covers: trackList.nameSortOrder
     #[test]
     fn numeric_sort_key_keeps_is_null() {
         let sql = super::build_order_by(Some("year"), Some("desc"), "", "x");
@@ -3952,6 +3974,7 @@ mod tests {
     }
 
     /// 実効 BPM (タグ ?? 解析値) で検索・ソートする。タグがあれば解析値より優先。
+    // covers: search.bpmAndKeyPreferUserValues
     #[test]
     fn effective_bpm_search_and_sort() {
         let db = fielded_db();
@@ -3986,6 +4009,7 @@ mod tests {
     }
 
     /// analyzed: yes/no で track_analysis 行の有無を絞り込む。
+    // covers: search.rangesAndSingleValues, search.analyzedAndMissingFilters
     #[test]
     fn fielded_analyzed_operator() {
         let db = fielded_db();
@@ -4000,6 +4024,7 @@ mod tests {
     }
 
     /// missing: yes/no で file_exists (リンク切れ) を絞り込む。値は analyzed: と同じ真偽表記。
+    // covers: search.analyzedAndMissingFilters
     #[test]
     fn fielded_missing_operator() {
         let db = fielded_db();
@@ -4035,6 +4060,8 @@ mod tests {
 
     /// key:compat:<camelot> がハーモニック互換キー (同キー / 平行調 / ホイール ±1) を
     /// まとめて拾うこと。互換判定は analyzer::similarity::camelot_compatible と同じ。
+    // covers: search.keyMatchesInAnyNotation, search.bpmAndKeyPreferUserValues
+    // covers: search.unreadableValueIsFreeText
     #[test]
     fn key_compat_operator() {
         let db = Database::open_memory().unwrap();
@@ -4072,6 +4099,7 @@ mod tests {
 
     /// Key の手動上書き (#172): 検索・解析読み出しは実効キー (上書き ?? 解析値) を使い、
     /// 再解析の upsert でも上書きが消えないこと。date_modified (XML LWW 時計) は進めない。
+    // covers: search.bpmAndKeyPreferUserValues
     #[test]
     fn key_override_is_effective_and_survives_reanalysis() {
         use crate::models::TrackEdit;
@@ -4150,6 +4178,7 @@ mod tests {
     }
 
     /// 互換キー集合そのものの単体確認 (SQL を介さない)。
+    // covers: search.keyMatchesInAnyNotation
     #[test]
     fn compatible_camelot_keys_set() {
         use super::compatible_camelot_keys;
@@ -4248,6 +4277,7 @@ mod tests {
     /// E5: 曲ごとにアーティストが違うアルバム (album_artist 無しのコンピ) は、MAX で
     /// 特定アーティストに見せず "Various Artists" にする。album_artist が揃っていれば
     /// それを、空なら artist を出す (大文字小文字のゆれは同じ人とみなす)。
+    // covers: albumsGrid.albumGroupingIgnoresCase
     #[test]
     fn get_albums_legacy_uses_various_artists_for_mixed_artists() {
         let db = Database::open_memory().unwrap();
@@ -4408,6 +4438,7 @@ mod tests {
 
     /// compilation=1 の曲は曲ごとのアーティストではなく "Various Artists" に巻き上げる。
     /// album_count は ALBUM_KEY_EXPR の distinct 数 (コンピは album だけで 1 枚に束ねる)。
+    // covers: albumsGrid.namedAlbumPerArtistAndTitle
     #[test]
     fn get_artists_rolls_up_compilations() {
         let db = Database::open_memory().unwrap();
@@ -4488,6 +4519,7 @@ mod tests {
     /// 不明なアルバム (#281): アルバムが空の曲は、アーティストごと (`unka:<名前>`) に分かれ、
     /// アーティストも無い曲は親フォルダごと (`unkd:<フォルダ>`)、パスも無い曲は `unkd:` 1 つ。
     /// アーティスト展開 (get_artist_albums) も同じまとまり・同じキーになる。
+    // covers: albumsGrid.untaggedAlbumPerArtistOrFolder
     #[test]
     fn unknown_album_groups_per_artist_and_folder() {
         let db = Database::open_memory().unwrap();
@@ -4571,6 +4603,7 @@ mod tests {
     }
 
     /// 検索 / プレイリストの範囲でも、不明なアルバムは同じキーで束ね、同じキーで引ける。
+    // covers: albumsGrid.albumsCountOnlyTracksInScope
     #[test]
     fn unknown_album_keys_respect_scope() {
         let db = Database::open_memory().unwrap();
@@ -4595,6 +4628,7 @@ mod tests {
 
     /// 束ねキーの共通テストベクタ (tests/vectors/album-key.json)。SQL の ALBUM_KEY_EXPR と
     /// TS 版 (デスクトップ / clients) が同じキーを作ることを、同じ表で確かめる。
+    // covers: albumsGrid.namedAlbumPerArtistAndTitle, albumsGrid.memoryListsGroupTheSameWay
     #[test]
     fn album_key_vectors() {
         let json: serde_json::Value =
@@ -4693,6 +4727,7 @@ mod tests {
     }
 
     /// D4: 検索クエリでアーティストを絞り、件数も一致した曲で数える。0 件なら空。
+    // covers: search.termsMatchTextFields, trackList.artistsFilteredByQuery
     #[test]
     fn get_artists_matching_filters_by_search_query() {
         let db = Database::open_memory().unwrap();
@@ -4772,6 +4807,7 @@ mod tests {
         );
     }
 
+    // covers: organize.detectsRootFromTrackPaths
     #[test]
     fn windows_library_root() {
         let paths = vec![
@@ -4785,6 +4821,7 @@ mod tests {
         );
     }
 
+    // covers: organize.detectsRootFromTrackPaths
     #[test]
     fn outlier_podcasts_does_not_pull_root_up() {
         let mut paths = Vec::new();
@@ -4843,6 +4880,7 @@ mod tests {
         assert_eq!(common_dir_prefix(&p).as_deref(), Some("/lib/Music"));
     }
 
+    // covers: organize.detectsRootFromTrackPaths
     #[test]
     fn misplaced_artist_dirs_and_podcasts_are_ignored() {
         // 実ライブラリ相当: Music 配下が大半で、iTunes Media 直下に誤配置のアーティスト
@@ -4865,6 +4903,7 @@ mod tests {
         );
     }
 
+    // covers: organize.detectsRootFromTrackPaths
     #[test]
     fn unix_library_root() {
         let paths = vec![
@@ -4889,6 +4928,7 @@ mod tests {
 
     /// コンピレーション束ね: compilation=1・同じアルバム・アーティストが曲ごとに異なる3曲
     /// → get_albums が1行、track_count=3、album_artist="Various Artists"、is_compilation=true。
+    // covers: albumsGrid.namedAlbumPerArtistAndTitle
     #[test]
     fn album_row_compilation_bundled() {
         let db = Database::open_memory().unwrap();
@@ -4911,6 +4951,7 @@ mod tests {
     }
 
     /// 通常アルバム: 同じ album_artist + album の複数曲 → 1行に束ねる。
+    // covers: albumsGrid.namedAlbumPerArtistAndTitle
     #[test]
     fn album_row_normal_album_bundled() {
         let db = Database::open_memory().unwrap();
@@ -4930,6 +4971,7 @@ mod tests {
     }
 
     /// 空 album: アルバムもアーティストもパスも無い曲は 1 行の「不明なアルバム」(unkd: キー、album = "") にまとまる。
+    // covers: albumsGrid.untaggedAlbumPerArtistOrFolder
     #[test]
     fn album_row_empty_album_grouped_as_unknown() {
         let db = Database::open_memory().unwrap();
@@ -4950,6 +4992,7 @@ mod tests {
     }
 
     /// 空 albumArtist 非コンピ: album_artist 空・artist 同じ・album 同じ → artist にフォールバックして1行。
+    // covers: albumsGrid.namedAlbumPerArtistAndTitle
     #[test]
     fn album_row_fallback_to_artist() {
         let db = Database::open_memory().unwrap();
@@ -4970,6 +5013,7 @@ mod tests {
     }
 
     /// multi-disc 並び: get_album_tracks が disc1→disc2 の順(disc_number昇順→track_number昇順)になる。
+    // covers: albumsGrid.tracksInDiscThenTrackOrder
     #[test]
     fn album_tracks_multi_disc_order() {
         let db = Database::open_memory().unwrap();

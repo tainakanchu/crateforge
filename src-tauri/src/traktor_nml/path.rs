@@ -342,6 +342,7 @@ mod tests {
         );
     }
 
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn finds_by_exact_path() {
         let idx = NmlIndex::new(
@@ -379,6 +380,7 @@ mod tests {
         ));
     }
 
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn falls_back_to_name_and_size_when_unique() {
         let idx = NmlIndex::new(
@@ -400,6 +402,7 @@ mod tests {
         assert_eq!(idx.find("/new/place/a.mp3", None), Lookup::NotFound);
     }
 
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn ambiguous_name_and_size_is_not_matched() {
         let idx = NmlIndex::new(

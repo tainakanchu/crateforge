@@ -536,6 +536,7 @@ mod tests {
         out.criteria.expect("criteria")
     }
 
+    // covers: search.termsAreAnded
     #[test]
     fn tokenize_query_handles_quotes() {
         assert_eq!(
@@ -549,6 +550,7 @@ mod tests {
         );
     }
 
+    // covers: search.unreadableValueIsFreeText
     #[test]
     fn unparseable_fields_fall_back_to_free_text() {
         for tok in [
@@ -578,6 +580,7 @@ mod tests {
         );
     }
 
+    // covers: search.termsMatchTextFields
     #[test]
     fn converts_text_and_fields() {
         let c =
@@ -607,6 +610,7 @@ mod tests {
         assert_eq!(c.rules, vec![r("genre", SmartOp::HasTag, "Deep House")]);
     }
 
+    // covers: search.rangesAndSingleValues
     #[test]
     fn converts_numeric_ranges() {
         let c = crit("bpm:120-128 bpm:128 year:2001-1997 energy:60-100 energy:0.5");
@@ -697,6 +701,7 @@ mod tests {
             .all(|r| r.field == "key" && r.op == SmartOp::Is));
     }
 
+    // covers: search.inexpressibleTermsBlockSaving
     #[test]
     fn refuses_unrepresentable_tokens_without_dropping() {
         let out = to_smart_criteria("house tag:mood:dreamy 100% key:xyz artist:a_b bpm:120-128");

@@ -7,9 +7,13 @@
  * - パレットが開いている間は、Ctrl/Cmd 系も含めてショートカットを効かせない
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { covers } from "behoove";
 import { act, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Track } from "../../src/types";
+import { activityUi } from "./activityUi.test-stories.ts";
+import { commandPalette } from "./commandPalette.test-stories.ts";
+import { shortcuts } from "./shortcuts.test-stories.ts";
 
 const calls = vi.hoisted(() => ({ ids: [] as string[], through: false }));
 const env = vi.hoisted(() => ({ tauri: false }));
@@ -147,6 +151,11 @@ const CASES: [string, KeyboardEventInit, string, boolean][] = [
 
 describe("App のキーボードショートカット → コマンド", () => {
   test("各キーが対応するコマンドを 1 回だけ呼ぶ", async () => {
+    covers(
+      shortcuts.stories.searchAndLibraryKeys,
+      shortcuts.stories.playbackKeys,
+      shortcuts.stories.openPanelKeys,
+    );
     await mountApp();
     for (const [k, init, id, tauriOnly] of CASES) {
       calls.ids.length = 0;
@@ -157,6 +166,10 @@ describe("App のキーボードショートカット → コマンド", () => {
   }, 30_000);
 
   test("Ctrl/Cmd+Z は 1 回押すごとに元に戻す。押しっぱなしの自動リピートでは呼ばない", async () => {
+    covers(
+      activityUi.stories.undoCommandRevertsLatestDesktop,
+      activityUi.stories.undoShortcutOncePerPress,
+    );
     await mountApp();
     await key(document.body, "z", { ctrlKey: true });
     expect(calls.ids).toEqual(["undo"]);
@@ -173,6 +186,7 @@ describe("App のキーボードショートカット → コマンド", () => {
   }, 30_000);
 
   test("入力欄の中では単独キーは効かず、Ctrl/Cmd 系は効く", async () => {
+    covers(shortcuts.stories.singleKeysIgnoredWhileTyping);
     await mountApp();
     const search = document.getElementById("search-input")!;
     expect(search).not.toBeNull();
@@ -183,6 +197,7 @@ describe("App のキーボードショートカット → コマンド", () => {
   }, 30_000);
 
   test("パレットが開いている間は、Ctrl/Cmd 系も含めてショートカットを効かせない", async () => {
+    covers(commandPalette.stories.toggleWithCtrlK, commandPalette.stories.suspendsPlaybackKeys);
     await mountApp();
     await key(document.body, "k", { ctrlKey: true });
     const input = document.querySelector<HTMLInputElement>(".cmdk-input")!;
@@ -200,6 +215,7 @@ describe("App のキーボードショートカット → コマンド", () => {
   }, 30_000);
 
   test("本物のコマンドを通すと: Ctrl+L でライブラリへ、/ で検索欄にフォーカス", async () => {
+    covers(shortcuts.stories.searchAndLibraryKeys, shortcuts.stories.clearsSearch);
     const { useStore } = await import("../../src/store/useStore");
     calls.through = true;
     await mountApp();

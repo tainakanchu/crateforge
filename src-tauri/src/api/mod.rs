@@ -1720,6 +1720,8 @@ mod tests {
     }
 
     // ===== ケース 5: genre はタグ単位の完全一致 (docs/genre/design.md §3) =====
+    // covers: genre.queryMatchesWholeTagOnly, genre.multipleTagsMustAllMatch
+    // covers: genre.emptyGenreParamDoesNotFilter
     #[tokio::test]
     async fn case05_tracks_genre() {
         let (dir, app) = setup();
@@ -2649,6 +2651,7 @@ mod tests {
     }
 
     // ===== ケース 11: genres =====
+    // covers: genre.genresEndpointCountsPerTag
     #[tokio::test]
     async fn case11_genres() {
         let (_dir, app) = setup();
@@ -3021,6 +3024,7 @@ mod tests {
     }
 
     // ===== メタデータ書き込み: 重複 add は 1 回のまま (#39-2) =====
+    // covers: genre.addAppendsTagOnce
     #[tokio::test]
     async fn case_genre_tag_add_dedup() {
         let (_dir, app) = setup();
@@ -3045,6 +3049,7 @@ mod tests {
     }
 
     // ===== メタデータ書き込み: 複数曲一括 add (#39-3) =====
+    // covers: genre.addAppendsTagOnce
     #[tokio::test]
     async fn case_genre_tag_add_bulk() {
         let (_dir, app) = setup();
@@ -3069,6 +3074,7 @@ mod tests {
     }
 
     // ===== メタデータ書き込み: タグ除去 (#39-4) =====
+    // covers: genre.removeDropsOnlyThatTag
     #[tokio::test]
     async fn case_genre_tag_remove() {
         let (_dir, app) = setup();
@@ -3100,6 +3106,7 @@ mod tests {
     }
 
     // ===== メタデータ書き込み: 空タグは 400 (#39-5) =====
+    // covers: genre.blankTagIsRejected
     #[tokio::test]
     async fn case_genre_tag_empty_is_400() {
         let (_dir, app) = setup();
@@ -3124,6 +3131,7 @@ mod tests {
     }
 
     // ===== メタデータ書き込み: PATCH で genre 置換 (#39-6) =====
+    // covers: genre.patchReplacesWholeGenre
     #[tokio::test]
     async fn case_patch_genre() {
         let (_dir, app) = setup();
@@ -3239,6 +3247,7 @@ mod tests {
     }
 
     // ===== 曲ごとに違う編集の一括 PATCH /api/tracks/batch =====
+    // covers: genre.patchReplacesWholeGenre
     #[tokio::test]
     async fn case_patch_tracks_batch() {
         let (_dir, app, state) = setup_with_state();
@@ -3361,6 +3370,7 @@ mod tests {
     }
 
     // ===== メタデータ書き込み: 範囲外の rating は 400、rating だけの PATCH は dateModified を進めない =====
+    // covers: rating.outOfRangeRating, rating.keepsDateModified
     #[tokio::test]
     async fn case_patch_rating_range_and_date_modified() {
         let (dir, app) = setup();
@@ -3440,6 +3450,7 @@ mod tests {
     // ===== メタデータ書き込み: 整理先が設定されていれば PATCH でも移動 + リネーム =====
     // GUI の update_track と同じく、編集後のメタデータで整理先へ移動し、
     // レスポンスの locationPath / locationRaw も新パスになる。単体・一括の両方を確認する。
+    // covers: organize.editMovesAndRenames
     #[tokio::test]
     async fn case_patch_relocates_when_organize_root_set() {
         let (dir, app) = setup();
@@ -3836,6 +3847,7 @@ mod tests {
 
     /// 一括 PATCH は `persistentIds` でも対象を指定できる。未知の PID は notFound (文字列)。
     /// `trackIds` と `persistentIds` は両方・どちらも無しなら 400。
+    // covers: genre.patchReplacesWholeGenre
     #[tokio::test]
     async fn case_bulk_patch_by_persistent_ids() {
         let (_dir, app, _) = setup_aliased();
@@ -3931,6 +3943,7 @@ mod tests {
     }
 
     /// 半星 (#172): 10 刻みの値 (70 = 3.5 星) はそのまま保存され、範囲外は 0-100 に丸める。
+    // covers: rating.starScale, rating.outOfRangeRating
     #[tokio::test]
     async fn case_set_rating_half_star() {
         let (_dir, app) = setup();
@@ -5667,6 +5680,7 @@ mod tests {
     }
 
     /// #B4: プレイリスト一覧・単体のスマートプレイリストの trackCount はライブ評価の件数。
+    // covers: smartPlaylist.evaluatesCurrentLibrary
     #[tokio::test]
     async fn smart_playlist_track_count_in_list() {
         let dir = tempfile::tempdir().unwrap();
@@ -6232,6 +6246,7 @@ mod tests {
         }
     }
 
+    // covers: fileImport.folderScan, fileImport.sameFileNotDuplicated
     #[tokio::test]
     async fn case_import_plan_and_import_paths() {
         let (dir, app) = setup();
@@ -6333,6 +6348,7 @@ mod tests {
         assert_eq!(after.as_array().unwrap().len(), 3);
     }
 
+    // covers: fileImport.titleArtistAlbumFromTags
     #[tokio::test]
     async fn case_import_items_follow_instructions() {
         let (dir, app) = setup();

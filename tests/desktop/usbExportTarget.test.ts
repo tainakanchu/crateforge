@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   LEGACY_MAX_TRACKS,
@@ -9,10 +10,12 @@ import {
   resolveTargetPlayer,
   targetPlayerKey,
 } from "../../src/lib/usbExport.ts";
+import { usbExport } from "./usbExport.test-stories.ts";
 
 // ---- 対象のプレーヤー (#283, docs/ui-spec.md の USB 書き出し) ----
 
 test("USB ごとの記録のキーはボリューム名 (名前の無い USB・フォルダは null)", () => {
+  covers(usbExport.stories.targetPlayerRememberedPerUsb);
   assert.equal(targetPlayerKey({ name: " DJ STICK " }), "DJ STICK");
   assert.equal(targetPlayerKey({ name: "  " }), null);
   assert.equal(targetPlayerKey(null), null);
@@ -20,6 +23,7 @@ test("USB ごとの記録のキーはボリューム名 (名前の無い USB・�
 });
 
 test("USB の記録 → 無ければ最後に使った設定", () => {
+  covers(usbExport.stories.targetPlayerRememberedPerUsb);
   const s = { targetPlayer: "modern" as const, targetPlayerByDevice: { OLD: "legacy" as const } };
   assert.equal(resolveTargetPlayer(s, "OLD"), "legacy");
   assert.equal(resolveTargetPlayer(s, "NEW"), "modern");
@@ -28,6 +32,7 @@ test("USB の記録 → 無ければ最後に使った設定", () => {
 });
 
 test("選ぶと最後に使った設定とその USB の記録を更新する", () => {
+  covers(usbExport.stories.targetPlayerRememberedPerUsb);
   const s = { targetPlayer: "modern" as const, targetPlayerByDevice: { A: "modern" as const } };
   assert.deepEqual(rememberTargetPlayer(s, "B", "legacy"), {
     targetPlayer: "legacy",
@@ -43,6 +48,7 @@ test("選ぶと最後に使った設定とその USB の記録を更新する", 
 });
 
 test("古い機種が読めないファイルシステムは exFAT / NTFS だけ (不明は何も言わない)", () => {
+  covers(usbExport.stories.olderPlayersConvertAndPlanNotes);
   assert.equal(legacyUnreadableFileSystem("exFAT"), "exFAT");
   assert.equal(legacyUnreadableFileSystem("exfat"), "exFAT");
   assert.equal(legacyUnreadableFileSystem("NTFS"), "NTFS");
@@ -57,11 +63,13 @@ test("古い機種が読めないファイルシステムは exFAT / NTFS だけ
 const base = { fileSystem: "FAT32", conversion: null, toCopy: 0, free: null, totalTracks: 100 };
 
 test("問題が無ければ何も出さない", () => {
+  covers(usbExport.stories.olderPlayersConvertAndPlanNotes);
   assert.deepEqual(legacyCheckLines(base), []);
   assert.deepEqual(legacyCheckLines({ ...base, conversion: { tracks: 0, addedBytes: 0 } }), []);
 });
 
 test("当てはまる行だけを出す", () => {
+  covers(usbExport.stories.olderPlayersConvertAndPlanNotes);
   const lines = legacyCheckLines({
     fileSystem: "exFAT",
     conversion: { tracks: 1234, addedBytes: 1.8 * 1024 ** 3 },
@@ -79,6 +87,7 @@ test("当てはまる行だけを出す", () => {
 });
 
 test("変換で空き容量を超えそうなら警告に変える (空き不明なら情報のまま)", () => {
+  covers(usbExport.stories.olderPlayersConvertAndPlanNotes);
   const conversion = { tracks: 3, addedBytes: 600 };
   assert.deepEqual(legacyCheckLines({ ...base, conversion, toCopy: 500, free: 1000 }), [
     { tone: "warn", text: "3 曲を AIFF に変換します（約 +600 B）。空き容量が足りない見込みです" },

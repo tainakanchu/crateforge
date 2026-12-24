@@ -415,6 +415,7 @@ impl ConflictDetails {
 mod tests {
     use super::*;
 
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn request_omits_absent_cues_but_keeps_empty_ones() {
         let absent = TrackInput {

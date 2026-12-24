@@ -107,6 +107,7 @@ mod tests {
     use super::*;
     use FoldLevel::{Light, Off, Standard};
 
+    // covers: search.foldsVariantsByDefault
     #[test]
     fn standard_folds_han_variants() {
         // 繁/簡/日 が同じ代表字に畳まれる。
