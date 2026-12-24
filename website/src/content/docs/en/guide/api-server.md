@@ -247,6 +247,7 @@ Tracks whose tags have no artist / album are kept empty rather than filled in fr
 Each such entry has an `albumKey` (folder entries also have the parent folder in `folderPath`), and `GET /api/tracks?albumKey=<albumKey>` returns just that entry's tracks
 (clients should label them, e.g. "Unknown Artist" / "Unknown Album").
 Tracks without an artist can also be fetched with `GET /api/tracks?artist=` (empty), and all tracks without an album with `GET /api/tracks?album=&albumExact=true`.
+A track without an album artist tag gets its artist as the album artist on import.
 
 Boolean query parameters accept `1` / `0` as well as `true` / `false`.
 When the client sends `Accept-Encoding: gzip`, large JSON responses (such as the full track list) are gzip-compressed.

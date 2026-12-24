@@ -35,7 +35,8 @@ without re-importing the XML (also select an older library XML to resolve refere
 With **"取り込み ▾" → "ファイルを追加…" (Add Files)** in the toolbar, you can import your own music files directly (multiple selection supported).
 
 - Supported formats: **FLAC / MP3 / M4A / WAV / Ogg / Opus / AIFF** and more.
-- Tags (title / artist / album / genre / year, etc.) are read with `lofty`.
+- Tags (title / artist / album / album artist / genre / year, etc.) are read with `lofty`.
+- A track without an album artist tag uses its artist as the album artist.
 - The **BPM tag** (TBPM / tmpo / Vorbis BPM) is also read on import.
 
 ## Importing whole folders ("フォルダを追加" (Add Folder) / drag and drop)
@@ -87,6 +88,7 @@ Zip files cannot be picked in the "ファイルを追加" (Add Files) dialog; th
 
 If you set an "organize folder (library root)" under **Settings → "ライブラリ" (Library)** (while it is unset, the status row "整理先フォルダ: 未設定" at the end of the "取り込み ▾" menu also opens that page), files are placed under
 `<organize folder>/<album artist>/<album>/` with iTunes-style renaming on import and edit.
+Tracks of one album that share an album artist go into one folder even if their artists differ; a track without the tag goes into a folder named after its artist.
 
 Using **"Auto-detect"** on the same page infers the organize folder from the paths of existing tracks and sets it.
 

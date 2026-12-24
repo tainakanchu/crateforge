@@ -202,4 +202,16 @@ mod tests {
         );
         assert!(reg.get(ia2).is_none());
     }
+
+    /// 一時再生曲の表示にも、タグのアルバムアーティストを使う。
+    #[test]
+    fn register_shows_album_artist_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("song.wav");
+        crate::importer::tests::comp_wav(&f, "Song", "Guest", Some("Various Artists"));
+        let reg = TransientTracks::default();
+        let t = reg.get(reg.register(&f)).unwrap().track;
+        assert_eq!(t.artist.as_deref(), Some("Guest"));
+        assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
+    }
 }

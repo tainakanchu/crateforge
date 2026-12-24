@@ -246,6 +246,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 這些項目帶有 `albumKey`（依資料夾分的項目另有上層資料夾 `folderPath`），可用 `GET /api/tracks?albumKey=<albumKey>` 只取得該項目的曲目
 （「未知的演出者」「未知的專輯」等顯示名稱請由用戶端自行加上）。
 沒有演出者的曲目也可透過 `GET /api/tracks?artist=`（空值）取得，所有沒有專輯的曲目可透過 `GET /api/tracks?album=&albumExact=true` 取得。
+沒有專輯演出者標籤的曲目，匯入時會以演出者作為專輯演出者。
 
 查詢參數的布林值除了 `true` / `false` 之外，也接受 `1` / `0`。
 用戶端送出 `Accept-Encoding: gzip` 時，較大的 JSON 回應（例如全部曲目清單）會以 gzip 壓縮回傳。

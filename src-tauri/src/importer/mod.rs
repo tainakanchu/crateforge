@@ -412,9 +412,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
         Some(t) => (
             nonempty_tag(t.title().map(|s| s.to_string())),
             nonempty_tag(t.artist().map(|s| s.to_string())),
-            // lofty doesn't expose album_artist uniformly; we let it default to None
-            // and fall back to artist in the DB call below.
-            None,
+            read_album_artist(t),
             nonempty_tag(t.album().map(|s| s.to_string())),
             nonempty_tag(t.genre().map(|s| s.to_string())),
             t.year().map(|y| y as i64),
@@ -946,6 +944,12 @@ fn read_grouping(tag: &Tag) -> Option<String> {
         .map(str::to_string)
 }
 
+/// アルバムアーティストを読む (ID3 TPE2・MP4 aART・Vorbis ALBUMARTIST・APE "Album Artist")。
+/// 空 / 空白のみは未設定。
+fn read_album_artist(tag: &Tag) -> Option<String> {
+    nonempty_tag(tag.get_string(&ItemKey::AlbumArtist).map(str::to_string))
+}
+
 /// 並べ替え用の読み (Sort 項目) を読む (#156)。lofty の ItemKey がタグ種別ごとの
 /// フレーム (ID3 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・Vorbis TITLESORT など) に対応づける。
 pub(crate) fn read_sort_fields(tag: &Tag) -> crate::models::SortFields {
@@ -972,7 +976,7 @@ fn read_bpm(tag: &Tag) -> Option<i64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
@@ -2029,5 +2033,212 @@ mod tests {
         let s = import_folders(&db, &[b.clone()], |_, _| {});
         assert_eq!((s.imported, s.skipped), (1, 0));
         assert_eq!(db.get_all_tracks().unwrap().len(), 2);
+    }
+
+    /// アルバム "Comp" のタグ付き WAV を作る (アルバムアーティストのテスト用。他モジュールでも使う)。
+    pub(crate) fn comp_wav(path: &Path, title: &str, artist: &str, album_artist: Option<&str>) {
+        crate::library_match::replace::tests::write_wav(path, 2);
+        organizer::write_tags(
+            path,
+            &organizer::TagWrite {
+                title: Some(title),
+                artist: Some(artist),
+                album_artist,
+                album: Some("Comp"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn artists_of(db: &Database, track_id: i64) -> (Option<String>, Option<String>) {
+        let t = db.get_track_by_track_id(track_id).unwrap().unwrap();
+        (t.artist, t.album_artist)
+    }
+
+    fn pair(artist: &str, album_artist: &str) -> (Option<String>, Option<String>) {
+        (Some(artist.into()), Some(album_artist.into()))
+    }
+
+    /// どの取り込み口でも、タグのアルバムアーティストが DB に入る。
+    #[test]
+    fn every_import_entry_point_stores_album_artist_tag() {
+        type Entry = fn(&Database, &Path);
+        let entries: [(&str, Entry); 5] = [
+            ("import_file", |db, f| {
+                import_file(db, f).unwrap();
+            }),
+            ("import_files", |db, f| {
+                import_files(db, &[f.to_string_lossy().into_owned()]);
+            }),
+            ("import_folders", |db, f| {
+                import_folders(db, &[f.to_path_buf()], |_, _| {});
+            }),
+            ("import_in_place", |db, f| {
+                import_in_place(db, f).unwrap();
+            }),
+            ("import_with_actions", |db, f| {
+                let item = ImportActionItem {
+                    path: f.to_string_lossy().into(),
+                    action: ItemAction::Import,
+                    replace_track_id: None,
+                };
+                import_with_actions(db, &[item], |_, _| {});
+            }),
+        ];
+        let tmp = TempDir::new().unwrap();
+        let f = tmp.path().join("song.wav");
+        comp_wav(&f, "Song", "Guest", Some("Various Artists"));
+        for (name, import) in entries {
+            let db = Database::open_memory().unwrap();
+            import(&db, &f);
+            let tracks = db.get_all_tracks().unwrap();
+            assert_eq!(tracks.len(), 1, "{name}");
+            assert_eq!(
+                artists_of(&db, tracks[0].track_id),
+                pair("Guest", "Various Artists"),
+                "{name}"
+            );
+        }
+    }
+
+    /// アルバムアーティストのタグが無い / 空白のみなら、アーティストで代用する。
+    #[test]
+    fn missing_or_blank_album_artist_falls_back_to_artist() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_memory().unwrap();
+        for (file, album_artist) in [("none.wav", None), ("blank.wav", Some("   "))] {
+            let f = tmp.path().join(file);
+            comp_wav(&f, "Song", "Guest", album_artist);
+            assert_eq!(
+                read_source_tags(&f).unwrap().album_artist,
+                None,
+                "前提: {file}"
+            );
+            assert_eq!(read_file_tags(&f).unwrap().album_artist, None, "{file}");
+            let id = import_file(&db, &f).unwrap();
+            assert_eq!(artists_of(&db, id), pair("Guest", "Guest"), "{file}");
+        }
+    }
+
+    /// 整理先のフォルダ名はアルバムアーティスト。タグが無ければアーティスト。
+    #[test]
+    fn organize_folder_uses_album_artist_tag() {
+        let tmp = TempDir::new().unwrap();
+        let lib = tmp.path().join("lib");
+        let db = Database::open_memory().unwrap();
+        db.set_state("library_root", &lib.to_string_lossy())
+            .unwrap();
+        for (title, artist, album_artist, folder) in [
+            ("One", "Guest", Some("Various Artists"), "Various Artists"),
+            ("Two", "Other", Some("Various Artists"), "Various Artists"),
+            ("Three", "Solo", None, "Solo"),
+        ] {
+            let f = tmp.path().join(format!("in/{title}.wav"));
+            comp_wav(&f, title, artist, album_artist);
+            let id = import_file(&db, &f).unwrap();
+            let t = db.get_track_by_track_id(id).unwrap().unwrap();
+            let p = PathBuf::from(t.location_path.unwrap());
+            assert_eq!(
+                p.parent().unwrap(),
+                lib.join(folder).join("Comp"),
+                "{title}"
+            );
+        }
+    }
+
+    /// 別の項目 (コメント) を編集しても、ファイルのアルバムアーティストは変わらない。
+    #[test]
+    fn editing_comment_keeps_album_artist_in_file() {
+        use lofty::tag::Accessor;
+        for organize in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let db = Database::open_memory().unwrap();
+            if organize {
+                db.set_state("library_root", &tmp.path().join("lib").to_string_lossy())
+                    .unwrap();
+            }
+            let f = tmp.path().join("in/song.wav");
+            comp_wav(&f, "Song", "Guest", Some("Various Artists"));
+            let id = import_file(&db, &f).unwrap();
+            let before = db.get_track_by_track_id(id).unwrap().unwrap();
+            let location = before.location_path.unwrap();
+
+            let edit = crate::library::edit::check_edit(&crate::models::TrackEdit {
+                comments: Some("memo".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let out = crate::library::edit::apply_checked_edit(&db, id, &edit)
+                .unwrap()
+                .unwrap();
+            assert!(!out.file_write_failed, "organize={organize}");
+            assert_eq!(
+                out.track.location_path.as_deref(),
+                Some(location.as_str()),
+                "organize={organize}"
+            );
+            assert!(Path::new(&location).is_file());
+
+            let tags = read_source_tags(Path::new(&location)).unwrap();
+            assert_eq!(
+                (tags.artist, tags.album_artist),
+                pair("Guest", "Various Artists"),
+                "organize={organize}"
+            );
+            let tagged = Probe::open(&location).unwrap().read().unwrap();
+            let comment = tagged.primary_tag().unwrap().comment();
+            assert_eq!(comment.as_deref(), Some("memo"), "organize={organize}");
+        }
+    }
+
+    /// 置き換えても、取り込み済みの曲のアルバムアーティストが新ファイルのタグとフォルダに残る。
+    #[test]
+    fn replacing_keeps_imported_album_artist() {
+        let tmp = TempDir::new().unwrap();
+        let lib = tmp.path().join("lib");
+        let db = Database::open_memory().unwrap();
+        db.set_state("library_root", &lib.to_string_lossy())
+            .unwrap();
+        let old = tmp.path().join("in/old.wav");
+        comp_wav(&old, "Song", "Guest", Some("Various Artists"));
+        let id = import_file(&db, &old).unwrap();
+
+        let new = tmp.path().join("in/new.wav");
+        comp_wav(&new, "Song", "Guest", None);
+        let item = ImportActionItem {
+            path: new.to_string_lossy().into(),
+            action: ItemAction::Replace,
+            replace_track_id: Some(id),
+        };
+        let s = import_with_actions(&db, &[item], |_, _| {});
+        assert_eq!((s.replaced, s.failed), (1, 0));
+
+        let p = PathBuf::from(s.results[0].new_path.clone().unwrap());
+        assert_eq!(p.parent().unwrap(), lib.join("Various Artists/Comp"));
+        assert_eq!(
+            read_source_tags(&p).unwrap().album_artist.as_deref(),
+            Some("Various Artists")
+        );
+    }
+
+    /// アルバムアーティストのタグ名の対応: Vorbis ALBUMARTIST・MP4 aART。空白のみは未設定。
+    #[test]
+    fn album_artist_maps_from_vorbis_and_mp4_tags() {
+        use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
+        for (value, expected) in [("Various Artists", Some("Various Artists")), ("  ", None)] {
+            let mut vc = lofty::ogg::VorbisComments::default();
+            vc.push("ALBUMARTIST".to_string(), value.to_string());
+            let tag: Tag = vc.into();
+            assert_eq!(read_album_artist(&tag).as_deref(), expected);
+
+            let mut ilst = Ilst::default();
+            ilst.insert(Atom::new(
+                AtomIdent::Fourcc(*b"aART"),
+                AtomData::UTF8(value.to_string()),
+            ));
+            let tag: Tag = ilst.into();
+            assert_eq!(read_album_artist(&tag).as_deref(), expected);
+        }
     }
 }

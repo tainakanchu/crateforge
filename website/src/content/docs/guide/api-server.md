@@ -248,6 +248,7 @@ loginctl enable-linger $USER           # ログアウト後・再起動後も動
 `GET /api/tracks?albumKey=<albumKey>` でその行の曲だけを取得できます
 （「不明なアーティスト」「不明なアルバム」といった表示名はクライアント側で付けてください）。
 アーティストの無い曲は `GET /api/tracks?artist=`（空）、アルバムの無い曲全部は `GET /api/tracks?album=&albumExact=true` でも取得できます。
+アルバムアーティストのタグが無い曲は、取り込み時にアーティストをアルバムアーティストにします。
 
 クエリの真偽値は `true` / `false` のほか `1` / `0` も受け付けます。
 クライアントが `Accept-Encoding: gzip` を送ると、大きな JSON 応答（全曲一覧など）は gzip 圧縮して返します。
