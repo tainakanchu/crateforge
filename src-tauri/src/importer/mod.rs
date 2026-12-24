@@ -1583,6 +1583,37 @@ mod tests {
         assert_eq!(tags.sort.artist.as_deref(), Some("あーてぃすと"));
     }
 
+    /// 仕様: 取り込んだファイルは、タグで決まる `<整理先>/<アルバムアーティスト>/<アルバム>/` に置く。
+    /// いまはこのタグを読まず、アーティストのフォルダに置く。直したら should_panic を外す。
+    // covers: organize.importUsesAlbumArtistFolder
+    #[test]
+    #[should_panic(expected = "アルバムアーティストのフォルダに置く")]
+    fn spec_import_places_file_in_album_artist_folder() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("in/song.wav");
+        tagged_wav(&src, "Song", "Guest", "Album", 1);
+        organizer::write_tags(
+            &src,
+            &organizer::TagWrite {
+                album_artist: Some("Main"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let root = tmp.path().join("lib");
+        let db = Database::open_memory().unwrap();
+        db.set_state("library_root", &root.to_string_lossy())
+            .unwrap();
+
+        let id = import_file(&db, &src).unwrap();
+        let t = db.get_track_by_track_id(id).unwrap().unwrap();
+        assert_eq!(
+            PathBuf::from(t.location_path.unwrap()),
+            root.join("Main/Album/Song.wav"),
+            "アルバムアーティストのフォルダに置く"
+        );
+    }
+
     /// タグの無いファイル: アーティスト / アルバムはフォルダ名から推測せず空のまま、
     /// 曲名はファイル名 (拡張子なし) になる。
     // covers: fileImport.titleArtistAlbumFromTags

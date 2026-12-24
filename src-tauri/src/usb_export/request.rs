@@ -979,6 +979,32 @@ mod tests {
             .any(|w| w.contains("見つからない曲が 1 曲")));
     }
 
+    /// 仕様: 以前書き出した曲が見つからなくても、USB 上の曲を残して続けるので、中止と案内しない。
+    /// いまの注意書きは「書き出しが中止されます」と言う。直したら should_panic を外す。
+    // covers: usbExport.missingTrackNoticeSaysExportContinues
+    #[test]
+    #[should_panic(expected = "中止とは案内しない")]
+    fn spec_missing_track_notice_does_not_say_the_export_stops() {
+        let f = fixture();
+        let opts = UsbExportOptions {
+            playlist_ids: vec![f.sub.playlist_id],
+            ..Default::default()
+        };
+        let built = build_request(
+            &f.db,
+            &opts,
+            None,
+            &existing(&["/music/a.mp3", "/music/b.flac"]),
+        )
+        .unwrap();
+        assert_eq!(built.report.missing, 1);
+        let notice = built.report.warnings.join("\n");
+        assert!(
+            !notice.contains("中止されます"),
+            "中止とは案内しない: {notice}"
+        );
+    }
+
     #[test]
     fn selecting_nothing_is_an_error() {
         let f = fixture();

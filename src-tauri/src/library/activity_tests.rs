@@ -795,6 +795,33 @@ fn huge_operation_is_recorded_without_undo() {
     assert!(j.commit(&db).unwrap().undoable);
 }
 
+/// 仕様: 5000 件の上限は対象の曲数で数えるので、2501 曲の 2 項目を変えても戻せる。
+/// いまは変更の数 (曲 × 項目) で数え、戻せない記録になる。直したら should_panic を外す。
+// covers: activity.over5000IsNotUndoable
+#[test]
+#[should_panic(expected = "上限以下の曲数なら戻せる")]
+fn spec_undo_limit_counts_tracks_not_changed_fields() {
+    let n = MAX_UNDO_ITEMS as i64 / 2 + 1;
+    let db = db_with_tracks(n);
+    let e = edit(|e| {
+        e.name = Some("New".into());
+        e.year = Some(Some(1999));
+    });
+    let mut j = desktop();
+    for id in 1..=n {
+        j.apply_track_edit(&db, id, &e).unwrap().unwrap();
+    }
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.item_count, n);
+    assert!(rec.undoable, "上限以下の曲数なら戻せる");
+
+    undo_ok(&db, rec.id);
+    for id in [1, n] {
+        let t = track(&db, id);
+        assert_eq!((t.name, t.year), (Some(format!("T{id}")), Some(2000)));
+    }
+}
+
 // covers: activity.followUpChangesMerge, activity.over5000IsNotUndoable, activity.retentionLimits
 #[test]
 fn constants_are_fixed() {
@@ -1865,6 +1892,41 @@ fn sort_field_edit_is_recorded_and_undone() {
     assert_eq!(tags.sort.name, None, "cleared by undo");
     assert_eq!(tags.sort.artist.as_deref(), Some("old"));
     assert_eq!(tags.sort.album.as_deref(), Some("たぐのよみ"), "untouched");
+}
+
+/// 仕様: 編集を元に戻すと、編集前に空だった年・トラック番号・BPM はファイルのタグでも空に戻る。
+/// いまはファイルに編集後の値が残る (空の数値を書かない)。直したら should_panic を外す。
+// covers: activity.undoRestoresFileTags
+#[test]
+#[should_panic(expected = "ファイルのタグも空に戻る")]
+fn spec_undo_clears_file_tags_that_were_empty_before_the_edit() {
+    let db = db_with_tracks(1);
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("song.wav");
+    crate::library_match::replace::tests::write_wav(&f, 1);
+    db.conn
+        .execute(
+            "UPDATE tracks SET location_path = ?1, year = NULL WHERE track_id = 1",
+            [f.to_string_lossy()],
+        )
+        .unwrap();
+    let in_file = || {
+        let tags = crate::importer::read_file_tags(&f).unwrap();
+        (tags.year, tags.track_number, tags.bpm)
+    };
+
+    let e = edit(|e| {
+        e.year = Some(Some(1999));
+        e.track_number = Some(Some(5));
+        e.bpm = Some(Some(128));
+    });
+    let rec = edit_and_commit(&db, &e);
+    assert_eq!(in_file(), (Some(1999), Some(5), Some(128)));
+
+    undo_ok(&db, rec.id);
+    let t = track(&db, 1);
+    assert_eq!((t.year, t.track_number, t.bpm), (None, None, None));
+    assert_eq!(in_file(), (None, None, None), "ファイルのタグも空に戻る");
 }
 
 fn location_of(db: &Database, id: i64) -> String {

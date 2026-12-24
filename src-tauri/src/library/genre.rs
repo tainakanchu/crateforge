@@ -116,6 +116,7 @@ pub(crate) fn write_genre_tag(db: &Database, track_id: i64, genre: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::tracks::split_genre_tags;
 
     fn add_track(db: &Database, track_id: i64, genre: Option<&str>, path: Option<&str>) {
         db.conn
@@ -184,6 +185,25 @@ mod tests {
         assert_eq!(out.updated, 2);
         assert_eq!(genre(&db, 1).as_deref(), Some("House Acid Dub"));
         assert_eq!(genre(&db, 2).as_deref(), Some("Acid Dub"));
+    }
+
+    /// 仕様: `Deep House` は Deep と House の 2 タグなので、足しても既にある House は重ねない。
+    /// いまは 1 つのタグとして足し、House が 2 つになる。直したら should_panic を外す。
+    // covers: genre.addSpacedNameDoesNotRepeatTag
+    #[test]
+    #[should_panic(expected = "House は 1 つだけ")]
+    fn spec_adding_a_spaced_name_does_not_repeat_a_tag() {
+        let db = Database::open_memory().unwrap();
+        add_track(&db, 1, Some("House"), None);
+
+        // 分けて足すか、断るかは問わない。
+        let _ = edit_genre_tags(&db, &[1], &["Deep House"], &[]);
+        let genre = genre(&db, 1).unwrap();
+        let houses = split_genre_tags(&genre)
+            .iter()
+            .filter(|t| t.eq_ignore_ascii_case("House"))
+            .count();
+        assert_eq!(houses, 1, "House は 1 つだけ: {genre}");
     }
 
     // covers: genre.blankTagIsRejected

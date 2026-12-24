@@ -714,6 +714,22 @@ mod tests {
         assert!(out.unsupported.iter().all(|u| !u.reason.is_empty()));
     }
 
+    /// 仕様: 全角の `％` `＿` も検索では半角と同じワイルドカードになるので、条件にせず断る。
+    /// いまは半角しか見ずに条件を作り、検索と違う曲に一致する。直したら should_panic を外す。
+    // covers: search.fullwidthWildcardsBlockSaving
+    #[test]
+    #[should_panic(expected = "全角のワイルドカードも断る")]
+    fn spec_refuses_fullwidth_wildcards() {
+        let out = to_smart_criteria("１００％ artist:ａ＿ｂ");
+        let toks: Vec<&str> = out.unsupported.iter().map(|u| u.token.as_str()).collect();
+        assert_eq!(
+            toks,
+            vec!["１００％", "artist:ａ＿ｂ"],
+            "全角のワイルドカードも断る"
+        );
+        assert!(out.criteria.is_none());
+    }
+
     #[test]
     fn empty_query_is_all_tracks() {
         let c = crit("   ");
