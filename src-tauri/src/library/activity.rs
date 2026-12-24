@@ -832,9 +832,11 @@ impl Journal {
         track_id: i64,
         edit: &CheckedTrackEdit,
     ) -> Result<Option<TrackEditOutcome>, EditError> {
-        let before = db.get_track_by_track_id(track_id).ok().flatten();
         let out = crate::library::edit::apply_checked_edit(db, track_id, edit)?;
-        if let (Some(before), Some(out)) = (&before, &out) {
+        if let Some(out) = &out {
+            // 変更前の値は編集の側が読んだものを使う。ここで先に読むと、アルバムアーティストの読み直し
+            // (`library::album_artist`) まで編集として記録され、Undo が代用値をファイルへ書き戻す。
+            let before = &out.before;
             self.set_kind("track_edit", None);
             self.push_track_diff(before, &out.track);
             // 整理でファイルが動いた: 移動前後のパスと移動後のファイルの指紋を残す。
@@ -2744,10 +2746,14 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
                     .and_then(|t| t.genre);
                 crate::library::genre::write_genre_tag(db, id, genre.as_deref())
             }
-            TagWriteBack::All(id, touched) => match db.get_track_by_track_id(id).ok().flatten() {
-                Some(t) => crate::library::edit::write_back_tags(db, &t, touched),
-                None => false,
-            },
+            TagWriteBack::All(id, touched) => {
+                // 更新前の版で記録した編集を戻すときも、代用値のアルバムアーティストを書かないように。
+                crate::library::album_artist::settle(db, id);
+                match db.get_track_by_track_id(id).ok().flatten() {
+                    Some(t) => crate::library::edit::write_back_tags(db, &t, touched),
+                    None => false,
+                }
+            }
         };
         if failed {
             crate::logging::write_line(

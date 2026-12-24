@@ -1662,6 +1662,10 @@ impl Database {
         let sql = format!("UPDATE tracks SET {} WHERE track_id = ?", sets.join(", "));
         let params = rusqlite::params_from_iter(values);
         tx.execute(&sql, params)?;
+        if edits.album_artist.is_some() {
+            // 値が決まったので、あとからファイルのタグで上書きしない (読み直しの待ちから外す)。
+            super::album_artist::forget(&tx, track_id)?;
+        }
         if touches_search {
             // 同じ接続なのでこのトランザクションの中で実行される。
             self.recompute_search_text(track_id)?;
@@ -2604,6 +2608,10 @@ pub fn delete_track_cascade(conn: &Connection, track_id: i64) -> Result<bool> {
         )?;
         conn.execute(
             "DELETE FROM sync_track WHERE persistent_id = ?1",
+            params![pid],
+        )?;
+        conn.execute(
+            "DELETE FROM album_artist_recheck WHERE persistent_id = ?1",
             params![pid],
         )?;
     }

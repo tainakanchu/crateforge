@@ -92,6 +92,15 @@ Tracks of one album that share an album artist go into one folder even if their 
 
 Using **"Auto-detect"** on the same page infers the organize folder from the paths of existing tracks and sets it.
 
+:::note
+Tracks imported with v0.27.0 or older may have the artist name as their album artist.
+After the update, the tags of tracks whose album artist equals the artist are re-read once in the background, and the value is corrected
+if the file has the same artist but a different album artist (tracks imported from an iTunes XML are included on the same condition). Only the value in the library is corrected;
+files are not rewritten or moved (with an organize folder set, a corrected track moves the next time you edit it).
+Files that could not be read (for example, on an unplugged drive) are checked later.
+However, if a track was edited with an older version and the tag in its file was overwritten with the artist name, the original value no longer exists and cannot be restored. Enter it again.
+:::
+
 ## Writing tags back to files
 
 When you edit a track ("情報を見る / 編集" (Get Info / Edit) / `Ctrl + I`), Crateforge updates the database **and writes the tags back to the

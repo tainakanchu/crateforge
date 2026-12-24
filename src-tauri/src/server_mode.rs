@@ -314,7 +314,10 @@ pub fn run(args: ServerArgs) -> i32 {
     // 7. ペアリング要求を標準出力とログに出す (承認する画面が無いので、承認のしかたも添える)。
     spawn_pairing_logger(events, |_| {});
 
-    // 8. Ctrl+C / SIGTERM でグレースフルに止める。`ServerControl::stop` は中で block_on するので、
+    // 8. 以前の版で取り込んだ曲のアルバムアーティストを、ファイルのタグと照らし合わせて直す。
+    crate::library::album_artist::spawn_startup_recheck(ctx.clone());
+
+    // 9. Ctrl+C / SIGTERM でグレースフルに止める。`ServerControl::stop` は中で block_on するので、
     //    待ち合わせの block_on を抜けてから呼ぶ (入れ子の block_on は panic する)。
     crate::rt::block_on(wait_for_shutdown_signal());
     //    標準出力へ書くのは止めた後 (標準出力が閉じていても止める処理を飛ばさないように)。

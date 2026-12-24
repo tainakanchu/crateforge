@@ -104,7 +104,7 @@ TracksView (カード表示)、AlbumsView、ArtistsView。Inbox と「最近再�
 - **一覧リビジョン**: このプロセスの書き込みトランザクションのうち、一覧に関係するテーブルを触った
   ものがコミットされるたびに進める (各コネクションの update hook で触ったテーブルを見て、commit hook
   で進める)。一覧に関係しないテーブル (`app_state` / `play_queue` / `playback_state` /
-  `recent_tracks` / `sync_*`) だけの書き込みでは進めない。**再生中の 5 秒ごとの再生位置の保存で
+  `recent_tracks` / `sync_*` / `album_artist_recheck` など) だけの書き込みでは進めない。**再生中の 5 秒ごとの再生位置の保存で
   キャッシュが消えない**。`app_state` の設定のうち一覧に効くもの (検索の字体ゆれ吸収レベル) は
   一覧のキーに含める。行単位の通知が出ない書き込み (WHERE なしの DELETE など。update hook が 1 度も
   呼ばれないコミット) は、何を触ったか分からないので一覧に関係するとみなす。

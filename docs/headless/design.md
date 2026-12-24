@@ -49,6 +49,8 @@
   が `None` のときは作らない。`/api/remote/*` は 503（`remote playback is not available in server mode`）。
 - 解析ワーカー（`Analyzer`）は作るが、起動時に自動で走らせない。`POST /api/tracks/analyze` で投入されたときだけ動く
   （CPU の弱いサーバー機で常時 1 コアを使わないため）。
+- アルバムアーティストの 1 回だけの読み直し（`library::album_artist`）は、解析と違って起動後にバックグラウンドで走る。
+  確認対象の曲のタグを読むだけで、終われば何もしないので軽い。
 
 ## 4. サーバー常駐の流れ（`server_mode.rs`）
 

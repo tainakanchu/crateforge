@@ -3,6 +3,8 @@
 //! 呼び出し側が新しいファイル (エンコード結果 / 整理先へのコピー) を用意したあと、
 //! [`finalize_replacement`] が次を行う:
 //!
+//! 0. アルバムアーティストが代用値かもしれない曲は、旧ファイル (読めなければ新ファイル) のタグで
+//!    DB の値を確かめる ([`crate::library::album_artist`]。この後で失敗しても戻さない)。
 //! 1. 既存行のメタデータ (ユーザー編集が優先) を新ファイルのタグへ書く。
 //! 2. 旧ファイルのアートワークが読めれば新ファイルへ埋め込む。
 //! 3. 新ファイルから長さ・技術メタデータを読む。
@@ -25,6 +27,7 @@ use serde::Serialize;
 
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
+use crate::library::album_artist;
 use crate::metadata::tech;
 use crate::models::Track;
 use crate::organizer;
@@ -178,6 +181,7 @@ pub fn finalize_replacement(
         }
     };
 
+    album_artist::settle_for_replacement(db, track_id, &new_path);
     let track = match db.get_track_by_track_id(track_id) {
         Ok(Some(t)) => t,
         Ok(None) => {
@@ -211,7 +215,7 @@ pub fn finalize_replacement(
     let w = organizer::TagWrite {
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
-        album_artist: track.album_artist.as_deref(),
+        album_artist: album_artist::value_for_tags(db, &track),
         composer: track.composer.as_deref(),
         album: track.album.as_deref(),
         genre: track.genre.as_deref(),

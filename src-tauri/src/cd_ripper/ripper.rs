@@ -7,6 +7,7 @@ use crate::app_ctx::EventSink;
 use crate::cd_ripper::encoder::{self, EncodeMeta};
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
+use crate::library::album_artist;
 use crate::library_match::replace::{self, NewFile, OldFileDisposition};
 use crate::models::{EncodeFormat, ItemAction, RipProgress, RipRequest, RipStage};
 use crate::organizer;
@@ -266,6 +267,14 @@ pub fn rip_cd(
 
         // 置き換え: 既存行のメタデータで決まる場所へ置き、既存行を付け替える。
         if let Some(existing) = replace_target {
+            // 代用値かもしれないアルバムアーティストを確かめてから、置く場所を決める行を読み直す
+            // (旧ファイルを読めない曲は、いまエンコードしたファイルのタグで確かめる)。
+            album_artist::settle_for_replacement(db, existing.track_id, &out_path);
+            let existing = db
+                .get_track_by_track_id(existing.track_id)
+                .ok()
+                .flatten()
+                .unwrap_or(existing);
             let (path, desired) = if use_organizer {
                 let root_path = PathBuf::from(organize_root.as_ref().unwrap());
                 let target = replace::target_for_track(&root_path, &existing, &out_path);

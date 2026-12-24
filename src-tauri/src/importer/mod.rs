@@ -904,6 +904,8 @@ fn replace_from_file(
     organize_root: Option<&Path>,
     library_root: Option<&Path>,
 ) -> Result<ReplaceOutcome, String> {
+    // 整理先のフォルダは既存行の値で決まるので、代用値かもしれないアルバムアーティストは先に確かめる。
+    crate::library::album_artist::settle_for_replacement(db, track_id, source);
     let track = db
         .get_track_by_track_id(track_id)
         .map_err(|e| e.to_string())?
@@ -948,6 +950,35 @@ fn read_grouping(tag: &Tag) -> Option<String> {
 /// 空 / 空白のみは未設定。
 fn read_album_artist(tag: &Tag) -> Option<String> {
     nonempty_tag(tag.get_string(&ItemKey::AlbumArtist).map(str::to_string))
+}
+
+/// ファイルのアーティストとアルバムアーティスト ([`read_artist_tags`])。空白だけのタグは None。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ArtistTags {
+    pub artist: Option<String>,
+    pub album_artist: Option<String>,
+}
+
+/// ファイルのアーティストとアルバムアーティストだけを読む (DB には触れない)。取り込み済みの曲の読み直し
+/// ([`crate::library::album_artist`]) 用で、長さとカバーは読まない。見るタグと値は [`read_file_tags`] と同じ。
+/// ファイルが無い / 読めなければ Err、タグに無い項目は None。
+pub(crate) fn read_artist_tags(path: &Path) -> Result<ArtistTags, String> {
+    let tagged = Probe::open(path)
+        .map_err(|e| format!("open failed: {}", e))?
+        .options(
+            lofty::config::ParseOptions::new()
+                .read_properties(false)
+                .read_cover_art(false),
+        )
+        .read()
+        .map_err(|e| format!("probe failed: {}", e))?;
+    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
+        return Ok(ArtistTags::default());
+    };
+    Ok(ArtistTags {
+        artist: nonempty_tag(tag.artist().map(|s| s.to_string())),
+        album_artist: read_album_artist(tag),
+    })
 }
 
 /// 並べ替え用の読み (Sort 項目) を読む (#156)。lofty の ItemKey がタグ種別ごとの
@@ -2220,6 +2251,48 @@ pub(crate) mod tests {
             read_source_tags(&p).unwrap().album_artist.as_deref(),
             Some("Various Artists")
         );
+    }
+
+    /// アーティスト 2 項目だけの読み取りは、どの形式でも取り込みと同じ値を返す。無い・読めないファイルは
+    /// Err (「タグが無い」と区別する)。
+    #[test]
+    fn artist_tags_read_agrees_with_import() {
+        let tmp = TempDir::new().unwrap();
+        let tones: [(&str, &[u8]); 4] = [
+            ("mp3", include_bytes!("../analyzer/testdata/tone.mp3")),
+            ("flac", include_bytes!("../analyzer/testdata/tone.flac")),
+            ("m4a", include_bytes!("../analyzer/testdata/tone.m4a")),
+            ("ogg", include_bytes!("../analyzer/testdata/tone.ogg")),
+        ];
+        for (ext, bytes) in tones {
+            let f = tmp.path().join(format!("tone.{ext}"));
+            fs::write(&f, bytes).unwrap();
+            for album_artist in [None, Some("Various Artists"), Some("  ")] {
+                if let Some(v) = album_artist {
+                    let w = organizer::TagWrite {
+                        artist: Some("Guest"),
+                        album_artist: Some(v),
+                        ..Default::default()
+                    };
+                    organizer::write_tags(&f, &w).unwrap();
+                }
+                let tags = read_artist_tags(&f).unwrap();
+                let expected = album_artist
+                    .filter(|v| !v.trim().is_empty())
+                    .map(str::to_string);
+                assert_eq!(tags.album_artist, expected, "{ext} {album_artist:?}");
+                let imported = read_file_tags(&f).unwrap();
+                assert_eq!(
+                    (tags.artist, tags.album_artist),
+                    (imported.artist, imported.album_artist),
+                    "{ext} {album_artist:?}"
+                );
+            }
+        }
+        let broken = tmp.path().join("broken.flac");
+        fs::write(&broken, b"not audio").unwrap();
+        assert!(read_artist_tags(&broken).is_err());
+        assert!(read_artist_tags(&tmp.path().join("missing.flac")).is_err());
     }
 
     /// アルバムアーティストのタグ名の対応: Vorbis ALBUMARTIST・MP4 aART。空白のみは未設定。

@@ -314,6 +314,10 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 ctx.app_cache_dir.join(artwork::thumb::CACHE_DIR_NAME),
             );
 
+            // 以前の版で取り込んだ曲のアルバムアーティストを、ファイルのタグと照らし合わせて直す
+            // (曲ごとに 1 回だけ。読めなかった曲は次の起動か、編集の直前に確かめる)。
+            library::album_artist::spawn_startup_recheck(ctx.clone());
+
             // zip ドロップ取り込み (整理 ON) の一時展開フォルダの残骸を消す。通常は取り込み後に
             // 消しているが、取り込み中の終了やクラッシュで残った分の保険。ドロップより前に
             // 終わらせたいので同期で消す (普段は空)。
