@@ -280,7 +280,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 寫回的內容也包含 **BPM** 與 **Key**（與桌面端的編輯相同）。
 
 - **BPM** — 以整數寫入 TBPM（ID3v2）/ tmpo（MP4）/ `BPM`（Vorbis Comments）。
-  優先採用曲目自身的 BPM，未設定時則採用解析結果。M4A 只保留整數的 tmpo。
+  優先採用曲目自身的 BPM，未設定時則採用解析結果。M4A 會寫成單一整數 tmpo。
 - **Key** — 將實際採用的調性（有手動覆寫則用覆寫值，否則用解析結果）寫入 **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY），
   使用音樂記法（例如 `Am`）而非 Camelot。
 

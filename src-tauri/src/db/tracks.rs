@@ -1668,6 +1668,7 @@ impl Database {
             album_artist: edits.album_artist.is_some(),
             genre: edits.genre.is_some(),
             compilation: edits.compilation.is_some(),
+            bpm: edits.bpm.is_some(),
         };
         tag_recheck::forget(&tx, track_id, decided)?;
         if touches_search {

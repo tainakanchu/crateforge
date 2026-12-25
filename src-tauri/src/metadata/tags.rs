@@ -35,17 +35,24 @@ use crate::db::tracks::{merge_tag, split_genre_tags};
 
 /// 音声ファイルを開いて、`options` で選んだもの (タグ・長さなど・カバー) を読む。
 pub(crate) fn read(path: &Path, options: ParseOptions) -> Result<TaggedFile, String> {
+    read_with_integer_bpm(path, options).map(|(file, _)| file)
+}
+
+/// [`read`] と同じものと、M4A に整数で書いてある BPM。整数の BPM は、v0.27.0 までの取り込みが読んでいなかった。
+pub(crate) fn read_with_integer_bpm(
+    path: &Path,
+    options: ParseOptions,
+) -> Result<(TaggedFile, Option<i64>), String> {
     if FileType::from_path(path) == Some(FileType::Mp4) {
         let mut mp4 = read_as::<Mp4File>(path, options)?;
-        if let Some(ilst) = mp4.ilst_mut() {
-            tempo_to_text(ilst);
-        }
-        return Ok(mp4.into());
+        let bpm = mp4.ilst_mut().and_then(tempo_to_text);
+        return Ok((mp4.into(), bpm));
     }
-    open(path)?
+    let file = open(path)?
         .options(options)
         .read()
-        .map_err(|e| format!("probe failed: {}", error_chain(&e)))
+        .map_err(|e| format!("probe failed: {}", error_chain(&e)))?;
+    Ok((file, None))
 }
 
 /// 形式が分かっているファイルを、その形式の型で読む。
@@ -152,9 +159,9 @@ pub(crate) fn save(tag: &mut Tag, path: &Path) -> Result<(), String> {
         RawTag::Vorbis(raw) => {
             comments_with_changes(raw, &read_primary(path)?, tag).save_to_path(path, options)
         }
-        RawTag::Mp4(raw) => {
+        RawTag::Mp4(_) => {
             prepare_for_save(tag);
-            ilst_with_integer_tempo(&raw, &read_primary(path)?, tag).save_to_path(path, options)
+            ilst_with_integer_tempo(tag).save_to_path(path, options)
         }
         RawTag::Other => {
             prepare_for_save(tag);
@@ -286,25 +293,26 @@ fn integer_tempo(ilst: &Ilst) -> Option<i64> {
         .find(|&bpm| bpm > 0)
 }
 
-/// 整数の BPM を文字列に直す。lofty が汎用の [`Tag`] の項目 ([`ItemKey::IntegerBpm`]) にするのは、文字列の BPM だけ。
+/// 整数の BPM を文字列に直し、その値を返す。lofty が汎用の [`Tag`] の項目 ([`ItemKey::IntegerBpm`]) にするのは、
+/// 文字列の BPM だけ。
 ///
 /// 両方あれば整数を使う。ほかのアプリが読むのも整数で、文字列は v0.27.0 までの版がタグの書き戻しで後ろに足したもの
 /// (BPM を編集していない曲なら、解析値が入っている)。
-fn tempo_to_text(ilst: &mut Ilst) {
-    if let Some(bpm) = integer_tempo(ilst) {
-        ilst.replace_atom(Atom::new(TEMPO, AtomData::UTF8(bpm.to_string())));
-    }
+fn tempo_to_text(ilst: &mut Ilst) -> Option<i64> {
+    let bpm = integer_tempo(ilst)?;
+    ilst.replace_atom(Atom::new(TEMPO, AtomData::UTF8(bpm.to_string())));
+    Some(bpm)
 }
 
 /// `tag` を MP4 の形に直す。lofty は BPM を文字列で書く (ほかのアプリは読めないか、違う数に読む) ので、整数の
-/// `tmpo` 1 つにする。ファイルに文字列しか無いときは、BPM が変わるまで触らない。
-fn ilst_with_integer_tempo(raw: &Ilst, before: &Tag, tag: &Tag) -> Ilst {
+/// `tmpo` 1 つにする。以前の版が文字列で書いた BPM は、値が同じでもここで整数になる。
+fn ilst_with_integer_tempo(tag: &Tag) -> Ilst {
     let mut ilst = Ilst::from(tag.clone());
-    if integer_tempo(raw).is_none() && !is_changed(before, tag, ItemKey::IntegerBpm, "") {
+    let Some(text) = tag.get_string(ItemKey::IntegerBpm) else {
         return ilst;
-    }
+    };
     let _ = ilst.remove(&TEMPO);
-    if let Some(bpm) = tag.get_string(ItemKey::IntegerBpm).and_then(parse_bpm) {
+    if let Some(bpm) = parse_bpm(text) {
         // iTunes と同じ 2 バイトで書く。lofty の `SignedInteger` は 4 バイトになり、先頭の 2 バイトを見る TagLib では
         // 0 と読まれる。
         let bpm = i16::try_from(bpm).unwrap_or(i16::MAX);

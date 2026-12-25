@@ -1,9 +1,9 @@
 //! 以前の版が取り込みで読み落とした値を、ファイルのタグと 1 回だけ照らし合わせて直す。
 //!
 //! v0.27.0 までの取り込みは、アルバムアーティストのタグを読まずにアーティスト名を入れ、ジャンルは 1 つ目の値だけを
-//! 読み、コンピレーションのフラグは読まなかった。編集・置き換え・変換は DB の値を曲のファイルへ書くので、その
-//! ままだとファイルに元々ある値が消える。読み落としたかもしれない曲 (待ちの表は [`crate::db::tag_recheck`]) を、
-//! 次のときに確かめる:
+//! 読み、コンピレーションのフラグと M4A の整数の BPM は読まなかった。編集・置き換え・変換は DB の値 (BPM が空なら
+//! 解析値) を曲のファイルへ書くので、そのままだとファイルに元々ある値が消える。読み落としたかもしれない曲 (待ちの
+//! 表は [`crate::db::tag_recheck`]) を、次のときに確かめる:
 //!
 //! - 更新後の起動で、バックグラウンドで全曲 ([`spawn_startup_recheck`])。
 //! - そのとき読めなかった曲 (ドライブが外れているなど) は、DB の値をファイルへ書く直前
@@ -17,12 +17,16 @@
 //! | アルバムアーティスト | ファイルのアーティストは DB の値と同じで、アルバムアーティストだけが違う | ファイルの値 |
 //! | ジャンル | ファイルに値が 2 つ以上あり、1 つ目が DB の値と同じ | 全部をまとめたもの |
 //! | コンピレーション | DB に印が無く、ファイルにフラグがある | 印を付ける |
+//! | BPM | DB が空で、M4A に整数の BPM がある | ファイルの値 |
 //!
 //! ファイルを読めた曲は、直しても直さなくても待ちから外す。ファイルが無い・読めない曲は待ちに残す。
 //!
 //! アルバムアーティストの代用値は取り込んだファイルのアーティストそのものなので、ファイルのアーティストとも違う
 //! DB の値は代用値ではない。iTunes XML から取り込んだ曲がこれに当たる: Shift_JIS を Latin-1 と宣言した古い
 //! タグは文字化けして読めるので、違うというだけでファイルの値にすると、XML から入った正しい名前を壊す。
+//!
+//! M4A に文字列の BPM しか無いときは直さない。以前の版も文字列なら取り込みで読んでいたので、DB が空なら、あとから
+//! 書き戻しで入った解析値。
 //!
 //! 待っているあいだに DB の値が変わった項目は直さない (利用者や同期が決めた値を残す)。
 //!
@@ -94,11 +98,13 @@ pub struct TagValues<'a> {
     pub album_artist: Option<&'a str>,
     pub genre: Option<&'a str>,
     pub compilation: Option<bool>,
+    /// 曲の BPM が空のとき、代わりに解析値を書いてよいか。
+    pub analyzed_bpm: bool,
 }
 
-/// 曲のファイルのタグへ書く、アルバムアーティスト・ジャンル・コンピレーション。直前の [`settle`] で確かめられ
-/// なかった項目 (一時的に読めなかった・DB に書けなかった) は None にして、読み落とした値を書かない。
-/// `track` は [`settle`] の後に読んだものを渡す。
+/// 曲のファイルのタグへ書く、アルバムアーティスト・ジャンル・コンピレーションと、BPM を解析値で代用してよいか。
+/// 直前の [`settle`] で確かめられなかった項目 (一時的に読めなかった・DB に書けなかった) は None / false にして、
+/// 読み落とした値を書かない。`track` は [`settle`] の後に読んだものを渡す。
 pub fn values_for_tags<'a>(db: &Database, track: &'a Track) -> TagValues<'a> {
     let Ok(pending) = db.pending_tags(track.track_id) else {
         return TagValues::default();
@@ -114,6 +120,7 @@ pub fn values_for_tags<'a>(db: &Database, track: &'a Track) -> TagValues<'a> {
             Some(_) => None,
         },
         compilation: (!pending.compilation).then_some(track.compilation),
+        analyzed_bpm: !pending.bpm,
     }
 }
 
@@ -241,6 +248,7 @@ fn corrections(pending: &PendingTags, tags: RecheckTags) -> TagCorrections {
         album_artist,
         genre,
         compilation: pending.compilation && tags.compilation,
+        bpm: tags.integer_bpm.filter(|_| pending.bpm),
     }
 }
 
@@ -287,6 +295,7 @@ pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    use lofty::mp4::DataType::{BeSignedInteger, Utf8};
     use lofty::tag::ItemKey;
     use tempfile::TempDir;
 
@@ -297,7 +306,10 @@ pub(crate) mod tests {
     use crate::library::activity::{detail, undo, Journal, Recorded, Source, UndoOutcome};
     use crate::library::edit::{apply_track_edit, check_edit, TrackEditOutcome};
     use crate::library_match::replace::{finalize_replacement, NewFile, OldFilePolicy};
-    use crate::metadata::tags::tests::{add_items, all_items, values};
+    use crate::metadata::tags::tests::{
+        add_items, all_items, sample_files, tempo_data, values, write_bpm_like_older_versions,
+        write_tempo,
+    };
     use crate::models::{ImportActionItem, ItemAction, TrackEdit};
 
     const VA: &str = "Various Artists";
@@ -375,6 +387,26 @@ pub(crate) mod tests {
             }
             assert_eq!(t.album_artist(), "Guest");
             assert!(t.pending());
+            t
+        }
+
+        /// `write_bpm` で BPM を書いた M4A。DB の BPM は空で、解析値は 64。
+        fn m4a(write_bpm: impl Fn(&Path)) -> Self {
+            let dir = TempDir::new().unwrap();
+            let db = Database::open_memory().unwrap();
+            let file = sample_files(dir.path()).remove(4);
+            write_bpm(&file);
+            let id = import_in_place(&db, &file).unwrap();
+            db.conn
+                .execute_batch(
+                    "UPDATE tracks SET bpm = NULL;
+                     INSERT INTO track_analysis (persistent_id, track_id, version, bpm)
+                     SELECT persistent_id, track_id, 2, 64.0 FROM tracks;",
+                )
+                .unwrap();
+            make_legacy(&db);
+            let t = Legacy { dir, db, id, file };
+            assert!(t.db.pending_tags(id).unwrap().unwrap().bpm, "前提");
             t
         }
 
@@ -619,6 +651,102 @@ pub(crate) mod tests {
                 "{items:?}"
             );
             assert_eq!(db.pending_tags(id).unwrap(), None);
+        }
+    }
+
+    /// M4A の BPM の書かれ方。以前の版は、整数を読まず、書き戻しで文字列を足した。
+    fn integer(f: &Path) {
+        write_tempo(f, BeSignedInteger, &[0, 128]);
+    }
+    fn integer_and_analyzed_text(f: &Path) {
+        integer(f);
+        write_bpm_like_older_versions(f, "64");
+    }
+
+    /// 空の BPM には、M4A の整数の BPM を入れる。文字列だけなら (以前の版が書いた解析値なので) 入れない。
+    #[test]
+    fn an_integer_bpm_in_an_m4a_fills_an_empty_bpm() {
+        type Case = (fn(&Path), Option<i64>);
+        let cases: [Case; 4] = [
+            (integer, Some(128)),
+            (integer_and_analyzed_text, Some(128)),
+            (|f| write_tempo(f, Utf8, b"64"), None),
+            (|f| write_tempo(f, BeSignedInteger, &[0, 0]), None),
+        ];
+        for (i, (write_bpm, expected)) in cases.into_iter().enumerate() {
+            let t = Legacy::m4a(write_bpm);
+            let before = std::fs::read(&t.file).unwrap();
+            let s = recheck_all(&t.db).unwrap();
+            let fixed = expected.is_some();
+            assert_eq!(
+                (s.pending, s.fixed, s.kept),
+                (1, usize::from(fixed), usize::from(!fixed)),
+                "{i}"
+            );
+            assert_eq!(t.track().bpm, expected, "{i}");
+            assert!(!t.pending(), "{i}");
+            assert_eq!(std::fs::read(&t.file).unwrap(), before, "{i}");
+        }
+    }
+
+    /// 待っている M4A のコメントだけを編集しても、元の BPM は解析値に置き換わらず、DB にも入る。
+    #[test]
+    fn editing_another_field_keeps_the_integer_bpm() {
+        for write_bpm in [integer, integer_and_analyzed_text] {
+            let t = Legacy::m4a(write_bpm);
+            let out = t.edit(&memo());
+            assert!(!out.file_write_failed);
+            assert_eq!(out.track.bpm, Some(128));
+            assert_eq!(values(&t.file, ItemKey::Comment), ["memo"]);
+            assert_eq!(tempo_data(&t.file), [(21, vec![0, 128])]);
+        }
+    }
+
+    /// ファイルの BPM を確かめられなかったら、解析値を書かない。次の機会に直る。
+    #[test]
+    fn a_failed_check_never_writes_the_analyzed_bpm() {
+        let t = Legacy::m4a(integer);
+        t.fail_checks();
+        let out = t.edit(&memo());
+        assert_eq!((out.file_write_failed, out.track.bpm), (false, None));
+        assert_eq!(values(&t.file, ItemKey::Comment), ["memo"]);
+        assert_eq!(tempo_data(&t.file), [(21, vec![0, 128])]);
+        t.db.conn.execute_batch("DROP TRIGGER boom;").unwrap();
+        assert_eq!(recheck_all(&t.db).unwrap().fixed, 1);
+        assert_eq!(t.track().bpm, Some(128));
+    }
+
+    /// ファイルが無いあいだに利用者が決めた BPM は、空にしたときも、あとからファイルの値で上書きしない。
+    #[test]
+    fn a_bpm_set_or_cleared_by_the_user_is_kept() {
+        // 空の曲には、これまでどおり解析値を書く。
+        for (bpm, written) in [(Some(140), 140), (None, 64)] {
+            let t = Legacy::m4a(integer);
+            t.unplug();
+            t.edit(&edit(|e| e.bpm = Some(bpm)));
+            t.plug();
+            recheck_all(&t.db).unwrap();
+            assert_eq!(t.track().bpm, bpm);
+            t.edit(&memo());
+            assert_eq!(t.track().bpm, bpm);
+            assert_eq!(tempo_data(&t.file), [(21, vec![0, written])]);
+        }
+    }
+
+    /// 置き換えた後のファイルには、いまのファイル (読めなければ新しいファイル) の BPM が残る。
+    #[test]
+    fn replacing_uses_the_integer_bpm() {
+        for (old_present, bpm) in [(true, 128), (false, 130)] {
+            let t = Legacy::m4a(integer);
+            let new = t.dir.path().join("new.m4a");
+            std::fs::copy(&t.file, &new).unwrap();
+            write_tempo(&new, BeSignedInteger, &[0, 130]);
+            if !old_present {
+                t.unplug();
+            }
+            let placed = t.replace_with(&new);
+            assert_eq!(t.track().bpm, Some(i64::from(bpm)));
+            assert_eq!(tempo_data(&placed), [(21, vec![0, bpm])]);
         }
     }
 

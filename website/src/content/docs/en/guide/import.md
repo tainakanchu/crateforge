@@ -97,10 +97,10 @@ Otherwise, tracks of one album that share an album artist go into one folder eve
 Using **"Auto-detect"** on the same page infers the organize folder from the paths of existing tracks and sets it.
 
 :::note
-Tracks imported with v0.27.0 or older may have the artist name as their album artist, and may lack the compilation flag and every genre after the first.
+Tracks imported with v0.27.0 or older may have the artist name as their album artist, and may lack the compilation flag, every genre after the first and, for M4A files, the BPM.
 After the update, their tags are re-read once in the background and the library is corrected (almost every track is read because of the flag, so the first pass takes a while).
 The album artist is corrected if the file has the same artist but a different album artist, the flag if the file has it and the library does not,
-and the genre if the file has two or more and the library value equals the first (tracks imported from an iTunes XML are included). Only the value in the library is corrected;
+the genre if the file has two or more and the library value equals the first, and the BPM of an M4A file if it is empty in the library (tracks imported from an iTunes XML are included). Only the value in the library is corrected;
 files are not rewritten or moved (with an organize folder set, a corrected track moves the next time you edit it).
 Files that could not be read (for example, on an unplugged drive) are checked later.
 However, values that editing with an older version removed from a file's tags cannot be restored. Enter them again.
@@ -119,7 +119,7 @@ The write-back includes the following as well.
 
 - **BPM** — written as an integer to TBPM (ID3v2) / tmpo (MP4) / `BPM` (Vorbis Comments).
   The track's own BPM takes priority, falling back to the [analysis](../dj-analysis/) result.
-  In M4A files only the integer tmpo (the same form iTunes uses) is kept; a text BPM written by v0.27.0 or older is removed.
+  M4A files get a single integer tmpo, the same form iTunes uses. A text BPM written by v0.27.0 or older becomes an integer the next time you edit the track.
 - **Key** — written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY) in musical notation
   (`Am` / `F#m` / `C`), not Camelot, because that is what rekordbox / Serato / Traktor read.
   A [manually overridden](../dj-analysis/) key takes precedence; otherwise the analyzed key is used.

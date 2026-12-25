@@ -1,9 +1,10 @@
 //! 以前の版が取り込みで読み落とした値の、読み直し待ち (`tag_recheck`) の読み書き。
 //!
 //! v0.27.0 までの取り込みは、アルバムアーティストのタグを読まずにアーティスト名を入れ、ジャンルは 1 つ目の値だけを
-//! 読み、コンピレーションのフラグは読まなかった。編集は DB の値をファイルのタグへ書き戻すので、そのままでは
-//! ファイルに元々ある値が消える。そこで、読み落としたかもしれない曲をこの表に 1 回だけ入れておき、ファイルの
-//! タグと照らし合わせたら外す。照らし合わせる手順は [`crate::library::tag_recheck`]。ここは表の読み書きだけを持つ。
+//! 読み、コンピレーションのフラグと M4A の整数の BPM は読まなかった。編集は DB の値をファイルのタグへ書き戻すので、
+//! そのままではファイルに元々ある値が消える。そこで、読み落としたかもしれない曲をこの表に 1 回だけ入れておき、
+//! ファイルのタグと照らし合わせたら外す。照らし合わせる手順は [`crate::library::tag_recheck`]。ここは表の読み書き
+//! だけを持つ。
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
@@ -20,13 +21,15 @@ pub struct PendingTags {
     pub genre: Option<String>,
     /// コンピレーションの印は付いていないが、ファイルのフラグを確かめていない。
     pub compilation: bool,
+    /// BPM は空だが、M4A に整数の BPM があるかを確かめていない。
+    pub bpm: bool,
     pub location_path: Option<String>,
 }
 
 impl PendingTags {
     /// 確かめる項目が 1 つも残っていないか。
     pub fn is_empty(&self) -> bool {
-        self.album_artist.is_none() && self.genre.is_none() && !self.compilation
+        self.album_artist.is_none() && self.genre.is_none() && !self.compilation && !self.bpm
     }
 }
 
@@ -36,6 +39,7 @@ pub struct TagCorrections {
     pub album_artist: Option<String>,
     pub genre: Option<String>,
     pub compilation: bool,
+    pub bpm: Option<i64>,
 }
 
 /// 値が決まったので、もう確かめなくてよい項目 ([`forget`])。
@@ -44,6 +48,7 @@ pub(super) struct Decided {
     pub album_artist: bool,
     pub genre: bool,
     pub compilation: bool,
+    pub bpm: bool,
 }
 
 /// 表がまだ無いときに **1 回だけ**、表を作って確かめる必要のある曲を入れる (1 トランザクション)。
@@ -51,7 +56,7 @@ pub(super) struct Decided {
 ///
 /// 列は確かめる項目ごと。`album_artist` / `genre` は入れたときの DB の値で、確かめる必要が無ければ NULL
 /// (アルバムアーティストは、アーティストと同じ曲だけが対象)。フラグはどの曲も読み落としうるので、印の付いて
-/// いない曲は全部入る。
+/// いない曲は全部入る。`bpm` は、BPM が空の M4A だけ (拡張子が MP4 のもの)。
 ///
 /// ファイルの場所がある曲だけを入れる。母艦から取り寄せた曲 (`sync_track.landing_root` がある) は除く: 母艦の
 /// DB が正で、同期は手元の DB だけを更新するので、手元のファイルのタグは母艦で変えた値より古いことがある。
@@ -60,24 +65,29 @@ pub(super) struct Decided {
 /// `WITHOUT ROWID` にしないこと。update hook が呼ばれず、この表だけの書き込みまで「一覧が変わった」と
 /// みなされる ([`super::list_cache`])。
 pub(crate) fn migrate_tag_recheck(conn: &Connection) -> Result<()> {
-    if super::column_exists(conn, "tag_recheck", "persistent_id")? {
+    // `bpm` の無い表は、リリース前の版が作ったもの。作り直して、もう一度だけ確かめる。
+    if super::column_exists(conn, "tag_recheck", "bpm")? {
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
-        "CREATE TABLE tag_recheck (
+        "DROP TABLE IF EXISTS tag_recheck;
+         CREATE TABLE tag_recheck (
              persistent_id TEXT PRIMARY KEY,
              album_artist TEXT,
              genre TEXT,
-             compilation INTEGER NOT NULL
+             compilation INTEGER NOT NULL,
+             bpm INTEGER NOT NULL
          );
-         INSERT INTO tag_recheck (persistent_id, album_artist, genre, compilation)
+         INSERT INTO tag_recheck (persistent_id, album_artist, genre, compilation, bpm)
          SELECT * FROM (
              SELECT t.persistent_id,
                     CASE WHEN trim(t.album_artist) <> '' AND t.album_artist = t.artist
                          THEN t.album_artist END AS album_artist,
                     CASE WHEN trim(t.genre) <> '' THEN t.genre END AS genre,
-                    coalesce(t.compilation, 0) = 0 AS compilation
+                    coalesce(t.compilation, 0) = 0 AS compilation,
+                    coalesce(t.bpm, 0) <= 0
+                        AND (t.location_path LIKE '%.m4_' OR t.location_path LIKE '%.mp4') AS bpm
              FROM tracks t
              WHERE t.location_path <> '' AND t.persistent_id <> ''
                AND NOT EXISTS (
@@ -85,7 +95,7 @@ pub(crate) fn migrate_tag_recheck(conn: &Connection) -> Result<()> {
                    WHERE st.persistent_id = t.persistent_id AND st.landing_root IS NOT NULL
                )
          )
-         WHERE album_artist IS NOT NULL OR genre IS NOT NULL OR compilation;",
+         WHERE album_artist IS NOT NULL OR genre IS NOT NULL OR compilation OR bpm;",
     )?;
     tx.commit()
 }
@@ -93,26 +103,28 @@ pub(crate) fn migrate_tag_recheck(conn: &Connection) -> Result<()> {
 /// 曲の `decided` の項目を、もう確かめないようにする (残りの項目は待ったまま)。利用者が値を決めたとき
 /// ([`Database::update_track`] / [`Database::edit_genre_tags`]) に、あとからファイルのタグで上書きしないように使う。
 pub(super) fn forget(conn: &Connection, track_id: i64, decided: Decided) -> Result<()> {
-    if !(decided.album_artist || decided.genre || decided.compilation) {
+    if !(decided.album_artist || decided.genre || decided.compilation || decided.bpm) {
         return Ok(());
     }
     conn.execute(
         "UPDATE tag_recheck
          SET album_artist = CASE WHEN ?2 THEN NULL ELSE album_artist END,
              genre = CASE WHEN ?3 THEN NULL ELSE genre END,
-             compilation = compilation AND NOT ?4
+             compilation = compilation AND NOT ?4,
+             bpm = bpm AND NOT ?5
          WHERE persistent_id = (SELECT persistent_id FROM tracks WHERE track_id = ?1)",
         params![
             track_id,
             decided.album_artist,
             decided.genre,
-            decided.compilation
+            decided.compilation,
+            decided.bpm
         ],
     )?;
     conn.execute(
         "DELETE FROM tag_recheck
          WHERE persistent_id = (SELECT persistent_id FROM tracks WHERE track_id = ?1)
-           AND album_artist IS NULL AND genre IS NULL AND NOT compilation",
+           AND album_artist IS NULL AND genre IS NULL AND NOT compilation AND NOT bpm",
         [track_id],
     )?;
     Ok(())
@@ -126,6 +138,7 @@ impl Database {
                 "SELECT CASE WHEN r.album_artist = t.album_artist THEN r.album_artist END,
                         CASE WHEN r.genre = t.genre THEN r.genre END,
                         r.compilation AND coalesce(t.compilation, 0) = 0,
+                        r.bpm AND coalesce(t.bpm, 0) <= 0,
                         t.location_path
                  FROM tracks t JOIN tag_recheck r ON r.persistent_id = t.persistent_id
                  WHERE t.track_id = ?1",
@@ -135,7 +148,8 @@ impl Database {
                     album_artist: r.get(0)?,
                     genre: r.get(1)?,
                     compilation: r.get(2)?,
-                    location_path: r.get(3)?,
+                    bpm: r.get(3)?,
+                    location_path: r.get(4)?,
                 })
             })
             .optional()
@@ -161,16 +175,16 @@ impl Database {
     /// 進めると XML 側の正当な更新まで止まる)。
     pub fn resolve_tag_recheck(&self, track_id: i64, new: &TagCorrections) -> Result<bool> {
         let tx = self.nested_txn(true)?;
-        let waiting: Option<(Option<String>, Option<String>, bool)> = tx
+        let waiting: Option<(Option<String>, Option<String>, bool, bool)> = tx
             .query_row(
                 "DELETE FROM tag_recheck
                  WHERE persistent_id = (SELECT persistent_id FROM tracks WHERE track_id = ?1)
-                 RETURNING album_artist, genre, compilation",
+                 RETURNING album_artist, genre, compilation, bpm",
                 [track_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((album_artist, genre, compilation)) = waiting else {
+        let Some((album_artist, genre, compilation, bpm)) = waiting else {
             // 何も書いていないので、コミットせずに捨てる。
             return Ok(false);
         };
@@ -197,6 +211,12 @@ impl Database {
                 "UPDATE tracks SET compilation = 1
                  WHERE track_id = ?1 AND coalesce(compilation, 0) = 0",
                 [track_id],
+            )? > 0;
+        }
+        if let Some(new) = new.bpm.filter(|_| bpm) {
+            fixed |= tx.execute(
+                "UPDATE tracks SET bpm = ?1 WHERE track_id = ?2 AND coalesce(bpm, 0) <= 0",
+                [new, track_id],
             )? > 0;
         }
         tx.commit()?;
@@ -329,6 +349,58 @@ pub(crate) mod tests {
         assert_eq!(queue_len(&db), 4);
     }
 
+    /// コンピレーションの印のある曲を足す (ほかの項目では待ちに入らない)。
+    fn insert_with_bpm(db: &Database, id: i64, file: &str, bpm: Option<i64>) {
+        insert(db, id, Some(&format!("P{id}")), None, None, true);
+        db.conn
+            .execute(
+                "UPDATE tracks SET location_path = ?1, bpm = ?2 WHERE track_id = ?3",
+                params![file, bpm, id],
+            )
+            .unwrap();
+    }
+
+    /// 整数の BPM を読み落とすのは M4A (拡張子が MP4 のもの) だけ。BPM が入っている曲は確かめない。
+    #[test]
+    fn migration_queues_m4a_files_without_a_bpm() {
+        let db = Database::open_memory().unwrap();
+        for (id, file, bpm) in [
+            (1, "/m/a.m4a", None),
+            (2, "/m/b.M4A", Some(0)),
+            (3, "/m/c.mp4", None),
+            (4, "/m/d.m4a", Some(128)),
+            (5, "/m/e.mp3", None),
+            (6, "/m/m4a", None),
+        ] {
+            insert_with_bpm(&db, id, file, bpm);
+        }
+        requeue(&db);
+        assert_eq!(pending(&db), vec![1, 2, 3]);
+        assert!(db.pending_tags(1).unwrap().unwrap().bpm);
+    }
+
+    /// リリース前の版が作った、BPM の列が無い表は作り直す。
+    #[test]
+    fn a_table_without_the_bpm_column_is_rebuilt_once() {
+        let db = Database::open_memory().unwrap();
+        insert_with_bpm(&db, 1, "/m/a.m4a", None);
+        db.conn
+            .execute_batch(
+                "DROP TABLE tag_recheck;
+                 CREATE TABLE tag_recheck (
+                     persistent_id TEXT PRIMARY KEY, album_artist TEXT, genre TEXT,
+                     compilation INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+        migrate_tag_recheck(&db.conn).unwrap();
+        assert_eq!(pending(&db), vec![1]);
+        db.resolve_tag_recheck(1, &TagCorrections::default())
+            .unwrap();
+        migrate_tag_recheck(&db.conn).unwrap();
+        assert_eq!(pending(&db), Vec::<i64>::new());
+    }
+
     /// 場所や persistent ID の無い曲と、母艦から取り寄せた曲は待ちに入れない。入れるのは 1 回だけ。
     #[test]
     fn migration_skips_tracks_that_cannot_or_must_not_be_checked() {
@@ -365,6 +437,7 @@ pub(crate) mod tests {
                 album_artist: text("Guest"),
                 genre: text("House"),
                 compilation: true,
+                bpm: false,
                 location_path: text("/m/1.mp3"),
             }
         );
@@ -468,6 +541,41 @@ pub(crate) mod tests {
             assert_eq!(fields(&db, 1), expected);
             assert_eq!(queue_len(&db), if expected.is_some() { 2 } else { 1 });
             assert!(fields(&db, 2).is_some(), "ほかの曲には触らない");
+        }
+    }
+
+    /// BPM を決めたら (空にしたときも) BPM だけが待ちから外れ、あとからファイルの値を入れない。
+    #[test]
+    fn deciding_the_bpm_leaves_the_others_waiting() {
+        let found = TagCorrections {
+            bpm: Some(128),
+            ..Default::default()
+        };
+        for (edited, expected) in [
+            (None, Some(128)),
+            (Some(Some(140)), Some(140)),
+            (Some(None), None),
+        ] {
+            let db = Database::open_memory().unwrap();
+            insert_with_bpm(&db, 1, "/m/a.m4a", None);
+            db.conn
+                .execute("UPDATE tracks SET compilation = 0", [])
+                .unwrap();
+            requeue(&db);
+            let edit = TrackEdit {
+                name: Some("New".into()),
+                bpm: edited,
+                ..Default::default()
+            };
+            db.update_track(1, &CheckedTrackEdit::new(&edit).unwrap())
+                .unwrap();
+            let waiting = db.pending_tags(1).unwrap().unwrap();
+            assert_eq!((waiting.bpm, waiting.compilation), (edited.is_none(), true));
+
+            let fixed = db.resolve_tag_recheck(1, &found).unwrap();
+            assert_eq!(fixed, edited.is_none());
+            let track = db.get_track_by_track_id(1).unwrap().unwrap();
+            assert_eq!(track.bpm, expected);
         }
     }
 

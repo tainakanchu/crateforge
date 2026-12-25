@@ -959,6 +959,8 @@ pub(crate) struct RecheckTags {
     /// ジャンルの値が 2 つ以上あるときの、全部をまとめたもの ([`tags::joined_genres`])。
     pub joined_genres: Option<String>,
     pub compilation: bool,
+    /// M4A に整数で書いてある BPM ([`tags::read_with_integer_bpm`])。
+    pub integer_bpm: Option<i64>,
 }
 
 /// [`RecheckTags`] だけを読む (DB には触れない)。ほぼ全曲に対して呼ぶので、長さとカバーは読まない。見るタグと
@@ -967,7 +969,7 @@ pub(crate) fn read_recheck_tags(path: &Path) -> Result<RecheckTags, String> {
     let options = ParseOptions::new()
         .read_properties(false)
         .read_cover_art(false);
-    let tagged = tags::read(path, options)?;
+    let (tagged, integer_bpm) = tags::read_with_integer_bpm(path, options)?;
     let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
         return Ok(RecheckTags::default());
     };
@@ -977,6 +979,7 @@ pub(crate) fn read_recheck_tags(path: &Path) -> Result<RecheckTags, String> {
         first_genre: nonempty_tag(tag.genre().map(|s| s.to_string())),
         joined_genres: tags::joined_genres(tag),
         compilation: tags::read_compilation(tag),
+        integer_bpm,
     })
 }
 

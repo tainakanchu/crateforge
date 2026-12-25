@@ -539,16 +539,16 @@ fn a_changed_bpm_is_the_only_one_in_an_m4a() {
     }
 }
 
-/// 関係のない書き込みでは、M4A の BPM は書いてあるとおりに残る。以前の版が整数に足した文字列だけは、残さない。
+/// 関係のない書き込みでは、M4A の BPM の値は変わらない。以前の版が書いた文字列は、同じ値の整数になる。
 #[test]
-fn an_unrelated_write_keeps_the_bpm_of_an_m4a_as_it_is_written() {
+fn an_unrelated_write_keeps_the_bpm_of_an_m4a_and_drops_the_text() {
     use DataType::{BeSignedInteger, Utf8};
     let older = |f: &Path, bpm: &str| {
         write_tempo(f, BeSignedInteger, &[0, 128]);
         write_bpm_like_older_versions(f, bpm);
     };
     type Case<'a> = (&'a dyn Fn(&Path), Option<f64>, (u32, Vec<u8>));
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
         // (ファイル, ライブラリの BPM, コメントとカバーを書いた後の tmpo)
         (
             &|f| write_tempo(f, BeSignedInteger, &[0, 128]),
@@ -560,12 +560,15 @@ fn an_unrelated_write_keeps_the_bpm_of_an_m4a_as_it_is_written() {
             None,
             integer(128),
         ),
+        // 以前の版は、整数が無ければ文字列だけを書いた。
+        (&|f| write_tempo(f, Utf8, b"140"), Some(140.0), integer(140)),
+        (&|f| write_tempo(f, Utf8, b"140"), None, integer(140)),
         (
             &|f| write_tempo(f, Utf8, b"128.50"),
             Some(129.0),
-            (1, b"128.50".to_vec()),
+            integer(129),
         ),
-        // 以前の版が足した文字列が、解析値のとき・利用者が決めた値のとき。
+        // 整数に足した文字列が、解析値のとき・利用者が決めた値のとき。
         (&|f| older(f, "64"), Some(128.0), integer(128)),
         (&|f| older(f, "140"), Some(140.0), integer(140)),
         (&|f| older(f, "140"), None, integer(128)),
@@ -589,14 +592,16 @@ fn an_unrelated_write_keeps_the_bpm_of_an_m4a_as_it_is_written() {
         assert_eq!(tempo_data(m4a), [expected], "{i}");
     }
 
-    // ほかに書くものが無ければ、余分な文字列があってもファイルに触らない。
+    // ほかに書くものが無ければ、文字列があってもファイルに触らない。
     let dir = TempDir::new().unwrap();
     let m4a = &sample_files(dir.path())[4];
-    older(m4a, "64");
     let w = TagWrite {
         bpm: Some(128.0),
         ..Default::default()
     };
+    write_tempo(m4a, Utf8, b"128");
+    assert_untouched(m4a, &w);
+    older(m4a, "64");
     assert_untouched(m4a, &w);
 }
 

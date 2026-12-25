@@ -187,19 +187,20 @@ pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched
     let sort_artist = sort(&track.sort_artist, touched.artist);
     let sort_album = sort(&track.sort_album, touched.album);
     let sort_album_artist = sort(&track.sort_album_artist, touched.album_artist);
+    let checked = tag_recheck::values_for_tags(db, track);
     // BPM / Key もファイルタグへ書く (#164)。BPM はトラック自身の値 (ユーザーが編集した
     // 可能性がある) を優先し、未設定なら解析結果へフォールバックする。Key は実効キー
     // (手動上書き ?? 解析値, #172) を DJ ソフトが読む音楽表記 ("Am" 等) に変換して InitialKey へ書く。
     let analysis = db.get_analysis(track.track_id).ok().flatten();
+    let analyzed_bpm = analysis.as_ref().filter(|_| checked.analyzed_bpm);
     let bpm = track
         .bpm
         .filter(|n| *n > 0)
         .map(|n| n as f64)
-        .or_else(|| analysis.as_ref().and_then(|a| a.bpm));
+        .or_else(|| analyzed_bpm.and_then(|a| a.bpm));
     let key =
         organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
 
-    let checked = tag_recheck::values_for_tags(db, track);
     let w = organizer::TagWrite {
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
