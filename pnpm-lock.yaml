@@ -62,8 +62,8 @@ importers:
         specifier: ^4.4.1
         version: 4.7.0(vite@6.4.6(jiti@2.7.0))
       behoove:
-        specifier: github:tainakanchu/behoove#e855237f33e0fcb58b59a948a68ed11d26b95a44
-        version: https://codeload.github.com/tainakanchu/behoove/tar.gz/e855237f33e0fcb58b59a948a68ed11d26b95a44(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))
+        specifier: github:tainakanchu/behoove#e44ee569b7367d2db04ceacd916d84a9279f8755
+        version: https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))
       jsdom:
         specifier: ^26
         version: 26.1.0
@@ -912,8 +912,8 @@ packages:
     engines: {node: '>=6.0.0'}
     hasBin: true
 
-  behoove@https://codeload.github.com/tainakanchu/behoove/tar.gz/e855237f33e0fcb58b59a948a68ed11d26b95a44:
-    resolution: {tarball: https://codeload.github.com/tainakanchu/behoove/tar.gz/e855237f33e0fcb58b59a948a68ed11d26b95a44}
+  behoove@https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755:
+    resolution: {tarball: https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755}
     version: 0.1.0
     engines: {node: '>=20'}
     hasBin: true
@@ -2063,7 +2063,7 @@ snapshots:
 
   baseline-browser-mapping@2.11.34: {}
 
-  behoove@https://codeload.github.com/tainakanchu/behoove/tar.gz/e855237f33e0fcb58b59a948a68ed11d26b95a44(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0))):
+  behoove@https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0))):
     dependencies:
       jiti: 2.7.0
       typescript: 5.9.3
