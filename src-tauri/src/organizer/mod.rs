@@ -21,6 +21,7 @@ mod edit;
 pub use edit::{relocate_after_edit, RelocateOutcome};
 
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
+use serde::{Deserialize, Serialize};
 
 use crate::metadata::tags;
 
@@ -282,6 +283,9 @@ pub struct TagWrite<'a> {
     pub title: Option<&'a str>,
     pub artist: Option<&'a str>,
     pub album_artist: Option<&'a str>,
+    /// `album_artist` が、利用者が決めた値か、元のファイルのタグにあった値か。false なら、取り込みがアーティストで
+    /// 代用しただけかもしれないので、アルバムアーティストの無いファイルには `artist` と同じ値を書き足さない。
+    pub album_artist_explicit: bool,
     pub composer: Option<&'a str>,
     pub album: Option<&'a str>,
     pub genre: Option<&'a str>,
@@ -389,6 +393,28 @@ pub fn key_name_to_initial_key(key_name: &str) -> Option<String> {
     ))
 }
 
+/// 書き込みで、ファイルのアルバムアーティストのタグの有無がどう変わったか。
+///
+/// タグの無い曲の DB の値は、取り込みがアーティストで代用した値なので、DB の値だけではタグがあったかどうかが
+/// 分からない。操作履歴に残し、取り消しでタグの有無も元に戻すのに使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AlbumArtistTag {
+    /// 無かったタグが付いた。
+    Added,
+    /// あったタグが消えた。
+    Removed,
+}
+
+impl AlbumArtistTag {
+    pub fn inverse(self) -> Self {
+        match self {
+            Self::Added => Self::Removed,
+            Self::Removed => Self::Added,
+        }
+    }
+}
+
 /// lofty で実ファイルのプライマリタグを更新して保存する。
 /// 他アプリ (rekordbox 等) でも編集後のメタデータが正しく見えるようにするため。
 ///
@@ -396,25 +422,44 @@ pub fn key_name_to_initial_key(key_name: &str) -> Option<String> {
 /// 値しか持たないので、同じ項目まで書き直すと、関係のない編集のたびに、ファイルにある 2 つ目以降の
 /// アーティストや BPM の小数が消える。同じかどうかは、取り込みがそのファイルから読む値と比べて決める。
 /// 違う項目が 1 つも無ければ、ファイルには触らない (更新日時も変わらない)。
-pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
+///
+/// アルバムアーティストのタグの有無が変わったら、それを返す。
+pub fn write_tags(path: &Path, w: &TagWrite) -> Result<Option<AlbumArtistTag>, String> {
     let mut tag = tags::read_primary(path)?;
-    if !apply_changes(&mut tag, w) {
-        return Ok(());
+    // 主タグがまだ無いファイル (APE だけの MP3 など) では、取り込みと同じく、ほかの種類のタグの値を見る。
+    let had = tags::read_album_artist(&tag).is_some()
+        || (tag.item_count() == 0 && tags::has_album_artist(path));
+    if !apply_changes(&mut tag, w, had) {
+        return Ok(None);
     }
-    tags::save(&mut tag, path).map_err(|e| format!("save tags failed: {e}"))
+    let has = tags::read_album_artist(&tag).is_some();
+    tags::save(&mut tag, path).map_err(|e| format!("save tags failed: {e}"))?;
+    Ok(match (had, has) {
+        (false, true) => Some(AlbumArtistTag::Added),
+        (true, false) => Some(AlbumArtistTag::Removed),
+        _ => None,
+    })
 }
 
-/// `w` のうち、いまの値と違う項目だけを `tag` に書く。何か変えたら true。
-fn apply_changes(tag: &mut Tag, w: &TagWrite) -> bool {
+/// `w` のうち、いまの値と違う項目だけを `tag` に書く。何か変えたら true。`has_album_artist` は、取り込みがこの
+/// ファイルからアルバムアーティストを読めるか。
+fn apply_changes(tag: &mut Tag, w: &TagWrite, has_album_artist: bool) -> bool {
     let mut changed = false;
     for (key, value) in [
         (ItemKey::TrackTitle, w.title),
         (ItemKey::TrackArtist, w.artist),
         (ItemKey::AlbumTitle, w.album),
-        (ItemKey::AlbumArtist, w.album_artist),
     ] {
         if let Some(v) = value {
             changed |= set_text(tag, key, v);
+        }
+    }
+    if let Some(v) = w.album_artist {
+        // 取り込みは、タグの無いファイルのアルバムアーティストをアーティストで代用する。その値は「同じ」とみなす。
+        // 書き足すと、アルバムアーティストの無いコンピレーションが、ほかのアプリで曲ごとのアルバムに分かれる。
+        let substitute = !has_album_artist && !w.album_artist_explicit && w.artist == Some(v);
+        if !substitute {
+            changed |= set_or_remove(tag, ItemKey::AlbumArtist, v);
         }
     }
     if let Some(v) = w.genre {
@@ -559,30 +604,41 @@ fn set_year(tag: &mut Tag, year: i64) -> bool {
     changed
 }
 
+/// [`write_tags_to_location`] の結果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WriteOutcome {
+    /// 書き込みを試みて失敗したか (呼び出し側は `fileWriteFailed` として利用者へ伝える)。
+    pub failed: bool,
+    /// アルバムアーティストのタグの有無が変わったか ([`write_tags`])。
+    pub album_artist_tag: Option<AlbumArtistTag>,
+}
+
 /// DB の `location_path` が指す実ファイルへタグを書き戻す。
 ///
 /// パスが無い / 空 / ファイルが存在しない場合は何もしない (= 失敗ではない)。
-/// 書き込みを試みて失敗したときだけ `true` を返す (呼び出し側は
-/// `fileWriteFailed` として利用者へ伝える)。
 ///
 /// この関数は整理 (フォルダ移動) を一切行わない。移動は整理先ルートが
 /// 設定されている場合にのみ [`organize_target`] + [`relocate`] で別途行う。
 /// GUI コマンドと HTTP API の双方がこの 1 か所を呼ぶことで、
 /// 「整理先未設定だとタグが書き戻されない」差異をなくす (#163)。
-pub fn write_tags_to_location(loc: Option<&str>, w: &TagWrite) -> bool {
-    let Some(loc) = loc else { return false };
-    if loc.trim().is_empty() {
-        return false;
+pub fn write_tags_to_location(loc: Option<&str>, w: &TagWrite) -> WriteOutcome {
+    let path = loc.filter(|l| !l.trim().is_empty()).map(Path::new);
+    let Some(path) = path.filter(|p| p.exists()) else {
+        return WriteOutcome::default();
+    };
+    match write_tags(path, w) {
+        Ok(album_artist_tag) => WriteOutcome {
+            failed: false,
+            album_artist_tag,
+        },
+        Err(e) => {
+            crate::elog!("write_tags failed for {}: {e}", path.display());
+            WriteOutcome {
+                failed: true,
+                album_artist_tag: None,
+            }
+        }
     }
-    let path = Path::new(loc);
-    if !path.exists() {
-        return false;
-    }
-    if let Err(e) = write_tags(path, w) {
-        crate::elog!("write_tags failed for {loc}: {e}");
-        return true;
-    }
-    false
 }
 
 #[cfg(test)]
@@ -898,14 +954,10 @@ mod tests {
     fn write_tags_to_location_skips_missing_paths() {
         // パス無し / 空 / 実体無し は「書き込み失敗」ではない。
         let w = TagWrite::default();
-        assert!(!write_tags_to_location(None, &w));
-        assert!(!write_tags_to_location(Some(""), &w));
-        assert!(!write_tags_to_location(Some("   "), &w));
         let missing = unique_tmp_dir().join("nope.mp3");
-        assert!(!write_tags_to_location(
-            Some(&missing.to_string_lossy()),
-            &w
-        ));
+        for loc in [None, Some(""), Some("   "), missing.to_str()] {
+            assert_eq!(write_tags_to_location(loc, &w), WriteOutcome::default());
+        }
     }
 
     #[test]

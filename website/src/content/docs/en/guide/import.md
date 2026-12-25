@@ -36,7 +36,7 @@ With **"取り込み ▾" → "ファイルを追加…" (Add Files)** in the to
 
 - Supported formats: **FLAC / MP3 / M4A / WAV / Ogg / Opus / AIFF** and more.
 - Tags (title / artist / album / album artist / genre / year, etc.) are read with `lofty`.
-- A track without an album artist tag uses its artist as the album artist.
+- A track without an album artist tag uses its artist as the album artist in the library (this is not written to the file).
 - The **compilation flag** (ID3 TCMP / MP4 cpil / Vorbis COMPILATION) is read too, and a flagged track is treated as a compilation
   (one album in the Albums view, and under **Various Artists** in the Artists view).
 - All genre values in a file are read (`House` and `Techno` → `House Techno`).
@@ -114,6 +114,15 @@ actual file (ID3 / Vorbis / MP4)**. No organize folder is required — **tags ar
 A field whose value in the file already matches the library is left alone, so an unrelated edit keeps multiple artists / album artists / genres / composers
 (the library shows only the first artist), the compilation flag, BPM decimals (`128.50`) and other kinds of comments (such as iTunes' gapless-playback data, `iTunSMPB`).
 If nothing differs, the file is not rewritten. When you change such a field yourself, only the new value remains in the file.
+
+For a **track without an album artist tag**, the artist that stands in as its album artist is not added to the file
+(adding it would make other apps split a compilation without an album artist into one album per track).
+
+- If you re-enter the album artist in "情報を見る / 編集" (Get Info / Edit) and save, it is written to the file even if it equals the artist.
+  [Undo](../activity/) brings the file back to having no such tag.
+- If you change only the artist, the album artist keeps its old value (the album is not split) and is written to the file too.
+- Files of tracks you edited with v0.27.0 or older may still have an album artist that was added this way.
+  It cannot be told apart from one you set yourself, so it is not removed automatically. To remove it, save the album artist as empty.
 
 The write-back includes the following as well.
 

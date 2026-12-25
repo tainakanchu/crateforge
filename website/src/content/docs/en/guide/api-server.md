@@ -247,7 +247,7 @@ Tracks whose tags have no artist / album are kept empty rather than filled in fr
 Each such entry has an `albumKey` (folder entries also have the parent folder in `folderPath`), and `GET /api/tracks?albumKey=<albumKey>` returns just that entry's tracks
 (clients should label them, e.g. "Unknown Artist" / "Unknown Album").
 Tracks without an artist can also be fetched with `GET /api/tracks?artist=` (empty), and all tracks without an album with `GET /api/tracks?album=&albumExact=true`.
-A track without an album artist tag gets its artist as the album artist on import.
+A track without an album artist tag gets its artist as the album artist on import (in the library only; it is not written to the file).
 
 Boolean query parameters accept `1` / `0` as well as `true` / `false`.
 When the client sends `Accept-Encoding: gzip`, large JSON responses (such as the full track list) are gzip-compressed.
@@ -258,6 +258,7 @@ When the client sends `Accept-Encoding: gzip`, large JSON responses (such as the
   name / artist / album / genre / year / composer / comments are also reflected in the actual file's tags, while `rating` / `disabled` / `playCount` / `skipCount` are DB-only.
   `rating` is 0–100; a value outside that range returns `400` (nothing is updated). Updating only `rating` does not advance `dateModified`.
   The sort names `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist` can be updated too (`""` clears one) and are written back to the tags.
+  For a track without an album artist tag, `albumArtist` is not written to the tags while it equals the artist. A `PATCH` that includes `albumArtist` writes it even then.
 - `PATCH /api/tracks` (`{trackIds, edit}` or `{persistentIds, edit}`) — bulk-update multiple tracks. Specify exactly one of `trackIds` / `persistentIds` (both or neither → `400`).
   Tracks that are not found are returned in `notFound` as the values you sent (trackId / persistentId).
 - `PATCH /api/tracks/batch` (`[{ trackId, edit, expect? }, ...]`) — apply a different edit to each track in one request. `edit` / `expect` take the same shape as the single-track `PATCH`.

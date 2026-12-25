@@ -248,7 +248,7 @@ loginctl enable-linger $USER           # ログアウト後・再起動後も動
 `GET /api/tracks?albumKey=<albumKey>` でその行の曲だけを取得できます
 （「不明なアーティスト」「不明なアルバム」といった表示名はクライアント側で付けてください）。
 アーティストの無い曲は `GET /api/tracks?artist=`（空）、アルバムの無い曲全部は `GET /api/tracks?album=&albumExact=true` でも取得できます。
-アルバムアーティストのタグが無い曲は、取り込み時にアーティストをアルバムアーティストにします。
+アルバムアーティストのタグが無い曲は、取り込み時にアーティストをアルバムアーティストにします（ライブラリの値だけで、ファイルには書きません）。
 
 クエリの真偽値は `true` / `false` のほか `1` / `0` も受け付けます。
 クライアントが `Accept-Encoding: gzip` を送ると、大きな JSON 応答（全曲一覧など）は gzip 圧縮して返します。
@@ -259,6 +259,7 @@ loginctl enable-linger $USER           # ログアウト後・再起動後も動
   name / artist / album / genre / year / composer / comments などは実ファイルのタグへ書き戻し、`rating` / `disabled` / `playCount` / `skipCount` は DB のみ。
   `rating` は 0〜100 で、範囲外は `400`（何も更新されません）。`rating` だけの更新では `dateModified` は進みません。
   並べ替え用の読み `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist` も更新でき（`""` で未設定に戻す）、タグにも書き戻します。
+  アルバムアーティストのタグが無い曲では、`albumArtist` がアーティストと同じあいだはタグに書きません。`albumArtist` を指定した `PATCH` なら、アーティストと同じ値でも書きます。
 - `PATCH /api/tracks`（`{trackIds, edit}` または `{persistentIds, edit}`） — 複数曲の一括更新。`trackIds` と `persistentIds` はどちらか一方だけ指定します（両方・どちらも無しは `400`）。
   見つからない曲は `notFound` に指定した値（trackId / persistentId）で返ります。
 - `PATCH /api/tracks/batch`（`[{ trackId, edit, expect? }, ...]`） — 曲ごとに違う編集をまとめて適用。`edit` / `expect` は単体の `PATCH` と同じ形です。

@@ -142,21 +142,24 @@ fn a_changed_field_holds_only_the_new_value() {
     }
 }
 
-/// 空文字: 作曲者・読み・キーは項目ごと消え、アーティストなどは空になる。
+/// 空文字: アルバムアーティスト・作曲者・読み・キーは項目ごと消え、アーティストなどは空になる。
 #[test]
 fn empty_values_clear_the_field() {
     let dir = TempDir::new().unwrap();
     for f in rich_files(dir.path()) {
         let w = TagWrite {
             artist: Some(""),
+            album_artist: Some(""),
             genre: Some(""),
             composer: Some(""),
             sort_artist: Some(""),
             key: Some(String::new()),
             ..library_values()
         };
-        write_tags(&f, &w).unwrap();
+        let tag = write_tags(&f, &w).unwrap();
+        assert_eq!(tag, Some(AlbumArtistTag::Removed), "{f:?}");
         for key in [
+            ItemKey::AlbumArtist,
             ItemKey::Composer,
             ItemKey::TrackArtistSortOrder,
             ItemKey::InitialKey,
@@ -204,6 +207,52 @@ fn nothing_to_write_leaves_the_file_untouched() {
             ..Default::default()
         };
         assert_untouched(&f, &w);
+    }
+}
+
+/// アルバムアーティストの無いファイルに、アーティストと同じ値を書くのは、代用した値ではないと分かっているときだけ。
+/// ファイルに値があれば、ほかの項目と同じく違うときに書く。タグの有無が変わったら知らせる。
+#[test]
+fn an_album_artist_equal_to_the_artist_is_added_only_if_explicit() {
+    use AlbumArtistTag::{Added, Removed};
+    // (ファイルの値, 書く値, 代用した値ではないか, 書いた後の値, 有無の変化)
+    let cases: [(&str, &str, bool, &str, Option<AlbumArtistTag>); 10] = [
+        ("", "Guest", false, "", None),
+        ("  ", "Guest", false, "  ", None),
+        ("", "Guest", true, "Guest", Some(Added)),
+        ("  ", "Guest", true, "Guest", Some(Added)),
+        ("", "Label", false, "Label", Some(Added)),
+        // 大文字と小文字が違えば、利用者が決めた値。
+        ("", "guest", false, "guest", Some(Added)),
+        ("Guest", "Guest", false, "Guest", None),
+        ("Label", "Guest", false, "Guest", None),
+        ("Label", "", false, "", Some(Removed)),
+        ("", "", false, "", None),
+    ];
+    for (current, value, explicit, expected, tag) in cases {
+        let dir = TempDir::new().unwrap();
+        for f in sample_files(dir.path()) {
+            add_items(&f, &[(ItemKey::TrackArtist, "Guest")]);
+            if !current.is_empty() {
+                add_items(&f, &[(ItemKey::AlbumArtist, current)]);
+            }
+            let w = TagWrite {
+                artist: Some("Guest"),
+                album_artist: Some(value),
+                album_artist_explicit: explicit,
+                comments: Some("memo"),
+                ..Default::default()
+            };
+            let case = format!("{current:?} {value:?} {explicit} {f:?}");
+            assert_eq!(write_tags(&f, &w).unwrap(), tag, "{case}");
+            assert_eq!(
+                values(&f, ItemKey::AlbumArtist).concat(),
+                expected,
+                "{case}"
+            );
+            assert_eq!(values(&f, ItemKey::Comment), ["memo"], "{case}");
+            assert_untouched(&f, &w);
+        }
     }
 }
 
@@ -868,6 +917,19 @@ fn tags_of_other_kinds_are_left_alone() {
     }
 }
 
+/// ID3v2 が無く、末尾に `tail` (ID3v1 か APE) だけがある MP3。
+fn mp3_with_only(dir: &Path, tail: &[u8]) -> PathBuf {
+    let mp3 = sample_files(dir).remove(1);
+    let mut tag = tags::read_primary(&mp3).unwrap();
+    tag.clear();
+    tag.save_to_path(&mp3, Default::default()).unwrap();
+    let mut bytes = fs::read(&mp3).unwrap();
+    assert!(!bytes.starts_with(b"ID3"), "前提: ID3v2 が無い");
+    bytes.extend_from_slice(tail);
+    fs::write(&mp3, &bytes).unwrap();
+    mp3
+}
+
 /// ID3v1 や APE しか無い MP3 には、新しく ID3v2 を付ける (元のタグは残す)。
 #[test]
 fn a_file_with_only_other_tags_gets_a_new_primary_tag() {
@@ -876,15 +938,8 @@ fn a_file_with_only_other_tags_gets_a_new_primary_tag() {
         id3v1_tag(b"Old", b"Guest"),
         ape_tag(&[("Title", "Old"), ("Artist", "Guest\0Second")]),
     ] {
-        let mp3 = sample_files(dir.path()).remove(1);
-        let mut tag = tags::read_primary(&mp3).unwrap();
-        tag.clear();
-        tag.save_to_path(&mp3, Default::default()).unwrap();
-        let mut bytes = fs::read(&mp3).unwrap();
-        assert!(!bytes.starts_with(b"ID3"), "前提: ID3v2 が無い");
-        bytes.extend_from_slice(&tail);
-        fs::write(&mp3, &bytes).unwrap();
-
+        let mp3 = mp3_with_only(dir.path(), &tail);
+        let bytes = fs::read(&mp3).unwrap();
         let w = TagWrite {
             title: Some("New"),
             artist: Some("Guest"),
@@ -896,6 +951,30 @@ fn a_file_with_only_other_tags_gets_a_new_primary_tag() {
         assert!(after.ends_with(&bytes), "音声と元のタグは同じ");
         assert_eq!(values(&mp3, ItemKey::TrackTitle), ["New"]);
         assert_eq!(values(&mp3, ItemKey::TrackArtist), ["Guest"]);
+    }
+}
+
+/// 主タグがまだ無いファイルでは、取り込みが読む、ほかの種類のタグの値で「アルバムアーティストがあるか」を決める。
+/// あれば、アーティストと同じ値でも、新しく付ける主タグに引き継ぐ。
+#[test]
+fn an_album_artist_in_another_tag_is_carried_over_to_the_new_primary_tag() {
+    let dir = TempDir::new().unwrap();
+    for (album_artist, expected) in [(None, None), (Some("Guest"), Some("Guest"))] {
+        let mut items = vec![("Artist", "Guest")];
+        items.extend(album_artist.map(|v| ("Album Artist", v)));
+        let mp3 = mp3_with_only(dir.path(), &ape_tag(&items));
+        let read = crate::importer::read_file_tags(&mp3).unwrap();
+        assert_eq!(read.album_artist.as_deref(), album_artist, "前提");
+        let w = TagWrite {
+            artist: Some("Guest"),
+            album_artist: Some("Guest"),
+            comments: Some("memo"),
+            ..Default::default()
+        };
+        assert_eq!(write_tags(&mp3, &w).unwrap(), None, "有無は変わらない");
+        assert_eq!(values(&mp3, ItemKey::Comment), ["memo"]);
+        let read = crate::importer::read_file_tags(&mp3).unwrap();
+        assert_eq!(read.album_artist.as_deref(), expected);
     }
 }
 

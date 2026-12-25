@@ -219,6 +219,7 @@ crate-api.sh POST /api/tracks/genre-tags/add '{"trackIds":[12,7],"tag":"台語"}
 - 並べ替え用の読み: `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist`（iTunes の Sort Name など。前後の空白は落とし、`""` で未設定に戻す。`null` は据え置き）。
 - `keyCamelotUser` — Key の手動上書き（Camelot 表記, 例 `"8A"`）。`null` で解除（解析値に戻る）。Camelot として解釈できない値は `400`（そのリクエストでは何も更新されない。一括 `PATCH /api/tracks` も同じ）。
 - ファイルタグへ書き戻すのは、更新後の 曲名・artist・albumArtist・composer・album・genre・comments・year・トラック/ディスク番号と総数・compilation・BPM（曲の BPM、未設定なら解析 BPM）・Key（実効キーを `Am` 等の音楽表記で）・並べ替え用の読み（ID3 TSOT/TSOP/TSOA/TSO2 など。そのリクエストで `""` にした読みはタグからも消す）。**`rating` / `disabled` / `playCount` / `skipCount` はファイルには書かれない**（DB のみ）。ファイルの値が既に同じ項目には手を付けない（複数のアーティスト・ジャンルなどは、その項目を変えない限り残る）。
+- アルバムアーティストのタグが無い曲の `albumArtist` は、取り込みが `artist` で代用した値。`artist` と同じあいだはファイルに書かず、そのリクエストで `albumArtist` を指定したときだけ、`artist` と同じ値でも書く。`artist` だけを変えると `albumArtist` は元の値のまま残り、`artist` と違う値になるのでファイルにも書く。
 → `{ "track": Track, "fileWriteFailed": bool, "relocateFailed": bool }`（更新後の全フィールド。移動した場合 `locationPath` は新パス）。存在しない trackId は `404`。
 ```
 # genre をまるごと置換 + ★5 を付ける

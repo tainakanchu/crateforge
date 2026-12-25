@@ -19,9 +19,12 @@ use crate::db::activity::{ActivityRow, ActivityTrackRow, NewActivity};
 use crate::db::tags::{format_tag, parse_tag_str};
 use crate::db::tracks::CheckedTrackEdit;
 use crate::db::Database;
-use crate::library::edit::{EditError, TrackEditOutcome};
+use crate::library::edit::{
+    write_back_tags, AlbumArtistTouched, EditError, SortTouched, Touched, TrackEditOutcome,
+};
 use crate::library::genre::{GenreTagError, GenreTagOutcome};
 use crate::models::{Playlist, SmartCriteria, Track, TrackEdit};
+use crate::organizer::AlbumArtistTag;
 
 /// 保持する件数の上限。
 pub const MAX_ENTRIES: i64 = 1000;
@@ -257,6 +260,11 @@ pub enum Change {
         field: String,
         before: Value,
         after: Value,
+        /// この編集で、ファイルのアルバムアーティストのタグが付いたか消えたか。タグの無い曲の値は取り込みが
+        /// アーティストで代用したもので、値を戻すだけではタグの有無まで戻らないので残す
+        /// ([`Journal::note_album_artist_tag`])。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        album_artist_tag: Option<AlbumArtistTag>,
     },
     TrackTag {
         track: TrackRef,
@@ -413,12 +421,21 @@ impl Change {
                 field,
                 before,
                 after,
-            } => ChangeView {
-                target: track.name.clone(),
-                field: field.clone(),
-                before: before.clone(),
-                after: after.clone(),
-            },
+                album_artist_tag,
+            } => {
+                // ライブラリの値は同じで、ファイルのタグだけが付いた・消えたときは、タグの無い側を空で見せる。
+                let (before, after) = match album_artist_tag.filter(|_| before == after) {
+                    Some(AlbumArtistTag::Added) => (Value::Null, after.clone()),
+                    Some(AlbumArtistTag::Removed) => (before.clone(), Value::Null),
+                    None => (before.clone(), after.clone()),
+                };
+                ChangeView {
+                    target: track.name.clone(),
+                    field: field.clone(),
+                    before,
+                    after,
+                }
+            }
             Change::TrackTag {
                 track,
                 tag,
@@ -534,11 +551,13 @@ impl Change {
                 field,
                 before,
                 after,
+                album_artist_tag,
             } => Change::TrackField {
                 track,
                 field,
                 before: after,
                 after: before,
+                album_artist_tag: album_artist_tag.map(AlbumArtistTag::inverse),
             },
             Change::TrackTag {
                 track,
@@ -820,8 +839,49 @@ impl Journal {
                     field: field.to_string(),
                     before: bv,
                     after: av,
+                    album_artist_tag: None,
                 });
             }
+        }
+    }
+
+    /// 1 曲の編集 (`first` 番目からの変更) で、ファイルのアルバムアーティストのタグが付いたか消えたことを残す。
+    ///
+    /// アルバムアーティストの変更に付け、それが無ければアーティストの変更に付ける (アーティストだけを変えると、
+    /// 代用していた値がアーティストと違う値になって書かれる)。どちらも無く、利用者がいまと同じ値に決めて
+    /// (`chosen`) タグが付いたときは、値の変わらない変更として足す (これが無いと、付けたタグを取り消せない)。
+    /// ほかの項目の編集のついでに、まだファイルに無かった値が書かれただけなら残さない (取り消しても書いたままに
+    /// する)。
+    fn note_album_artist_tag(
+        &mut self,
+        first: usize,
+        after: &Track,
+        tag: AlbumArtistTag,
+        chosen: bool,
+    ) {
+        let position = |name: &str| {
+            self.changes
+                .iter()
+                .skip(first)
+                .position(|c| matches!(c, Change::TrackField { field, .. } if field == name))
+        };
+        let found = position("albumArtist").or_else(|| position("artist"));
+        if let Some(i) = found {
+            if let Change::TrackField {
+                album_artist_tag, ..
+            } = &mut self.changes[first + i]
+            {
+                *album_artist_tag = Some(tag);
+            }
+        } else if chosen && tag == AlbumArtistTag::Added {
+            let value = Value::from(after.album_artist.clone());
+            self.changes.push(Change::TrackField {
+                track: TrackRef::of(after),
+                field: "albumArtist".into(),
+                before: value.clone(),
+                after: value,
+                album_artist_tag: Some(tag),
+            });
         }
     }
 
@@ -838,7 +898,12 @@ impl Journal {
             // (`library::tag_recheck`) まで編集として記録され、Undo が読み直す前の値をファイルへ書き戻す。
             let before = &out.before;
             self.set_kind("track_edit", None);
+            let first = self.changes.len();
             self.push_track_diff(before, &out.track);
+            if let Some(tag) = out.album_artist_tag {
+                let chosen = edit.as_edit().album_artist.is_some();
+                self.note_album_artist_tag(first, &out.track, tag, chosen);
+            }
             // 整理でファイルが動いた: 移動前後のパスと移動後のファイルの指紋を残す。
             if let Some(to) = out
                 .track
@@ -902,6 +967,7 @@ impl Journal {
                     field: "rating".into(),
                     before: bv,
                     after: after.clone(),
+                    album_artist_tag: None,
                 });
             }
         }
@@ -952,6 +1018,7 @@ impl Journal {
                     field: "genre".into(),
                     before: Value::from(c.before.clone()),
                     after: Value::from(c.after.clone()),
+                    album_artist_tag: None,
                 });
             }
         }
@@ -1711,7 +1778,7 @@ impl Entry {
     }
 }
 
-/// 合流: 同じ曲・同じ項目は最初の before を保って after を更新する。それ以外は足す。
+/// 合流: 同じ曲・同じ項目は最初の before (と、最初に変わったタグの有無) を保って after を更新する。それ以外は足す。
 fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
     for c in new {
         let slot = into.iter_mut().find(|e| match (&**e, &c) {
@@ -1746,13 +1813,22 @@ fn merge_changes(into: &mut Vec<Change>, new: Vec<Change>) {
         });
         match (slot, c) {
             (
-                Some(Change::TrackField { track, after, .. }),
+                Some(Change::TrackField {
+                    track,
+                    after,
+                    album_artist_tag,
+                    ..
+                }),
                 Change::TrackField {
-                    track: t, after: a, ..
+                    track: t,
+                    after: a,
+                    album_artist_tag: tag,
+                    ..
                 },
             ) => {
                 *track = t;
                 *after = a;
+                *album_artist_tag = album_artist_tag.or(tag);
             }
             (
                 Some(Change::TrackTag { track, after, .. }),
@@ -2511,9 +2587,9 @@ fn edit_from_values(fields: &BTreeMap<String, Value>) -> Option<TrackEdit> {
 enum TagWriteBack {
     /// genre だけ ([`crate::library::genre::write_genre_tag`]。記録時のジャンルタグ操作と同じ)。
     Genre(i64),
-    /// 全項目 ([`crate::library::edit::write_back_tags`]。記録時の曲の編集と同じ)。
-    /// 戻した読み (#156) が空ならタグからも消す。
-    All(i64, crate::library::edit::SortTouched),
+    /// 全項目 ([`write_back_tags`]。記録時の曲の編集と同じ)。戻した読み (#156) が空ならタグからも消し、
+    /// アルバムアーティストはタグの有無も戻す。
+    All(i64, Touched),
 }
 
 /// ファイルのタグに書く項目 (rating・disabled・再生回数はタグに書かない)。
@@ -2561,6 +2637,7 @@ fn revert(
 ) -> Result<Reverted, UndoError> {
     // 曲の項目は曲ごとにまとめて 1 回で戻す。
     let mut per_track: BTreeMap<i64, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut album_artist_tags: BTreeMap<i64, AlbumArtistTag> = BTreeMap::new();
     // 場所はメタデータより先に戻す (タグは戻した先のファイルへ書く)。
     for c in changes {
         if let Change::TrackLocation {
@@ -2591,9 +2668,13 @@ fn revert(
                 track,
                 field,
                 before,
+                album_artist_tag,
                 ..
             } => {
                 if let Some(t) = resolve_track(db, track)? {
+                    if let Some(tag) = album_artist_tag {
+                        album_artist_tags.entry(t.track_id).or_insert(*tag);
+                    }
                     per_track
                         .entry(t.track_id)
                         .or_default()
@@ -2713,8 +2794,14 @@ fn revert(
         if fields.keys().all(|f| f == "genre") {
             writes.push(TagWriteBack::Genre(track_id));
         } else if fields.keys().any(|f| TAG_FIELDS.contains(&f.as_str())) {
-            let touched =
-                crate::library::edit::SortTouched::of_fields(fields.keys().map(String::as_str));
+            let touched = Touched {
+                sort: SortTouched::of_fields(fields.keys().map(String::as_str)),
+                album_artist: match album_artist_tags.get(&track_id) {
+                    Some(AlbumArtistTag::Added) => AlbumArtistTouched::Unset,
+                    Some(AlbumArtistTag::Removed) => AlbumArtistTouched::Set,
+                    None => AlbumArtistTouched::No,
+                },
+            };
             writes.push(TagWriteBack::All(track_id, touched));
         }
     }
@@ -2740,7 +2827,7 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
                 // 更新前の版で記録した編集を戻すときも、読み落とした値でファイルを上書きしないように。
                 crate::library::tag_recheck::settle(db, id);
                 match db.get_track_by_track_id(id).ok().flatten() {
-                    Some(t) => crate::library::edit::write_back_tags(db, &t, touched),
+                    Some(t) => write_back_tags(db, &t, touched).failed,
                     None => false,
                 }
             }

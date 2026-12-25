@@ -125,7 +125,7 @@ pub(crate) fn write_genre_tag(db: &Database, track_id: i64, genre: Option<&str>)
         genre: Some(genre.unwrap_or("")),
         ..Default::default()
     };
-    if organizer::write_tags_to_location(location.as_deref(), &w) {
+    if organizer::write_tags_to_location(location.as_deref(), &w).failed {
         return true;
     }
     if let Some(loc) = location.as_deref() {

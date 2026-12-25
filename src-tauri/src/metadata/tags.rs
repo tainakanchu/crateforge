@@ -278,6 +278,25 @@ pub(crate) fn error_chain(error: &dyn Error) -> String {
     text
 }
 
+/// アルバムアーティストを読む (ID3 TPE2・MP4 aART・Vorbis ALBUMARTIST / ALBUM ARTIST・APE "Album Artist")。
+/// 無い・空白だけなら None。取り込みは、そのファイルの曲のアルバムアーティストをアーティストで代用する。
+pub(crate) fn read_album_artist(tag: &Tag) -> Option<&str> {
+    tag.get_string(ItemKey::AlbumArtist)
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// ファイルにアルバムアーティストのタグがあるか (取り込みと同じ読み方)。ファイルを読めなければ false。
+pub(crate) fn has_album_artist(path: &Path) -> bool {
+    let options = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    read(path, options).is_ok_and(|file| {
+        file.primary_tag()
+            .or_else(|| file.first_tag())
+            .is_some_and(|tag| read_album_artist(tag).is_some())
+    })
+}
+
 /// ジャンルを読む。空でない値が 1 つだけなら、その値のまま。2 つ以上あれば [`joined_genres`]。
 pub(crate) fn read_genre(tag: &Tag) -> Option<String> {
     joined_genres(tag).or_else(|| genre_values(tag).next().map(str::to_string))
