@@ -40,7 +40,7 @@ iTunes 的智慧型播放清單會將條件（`Smart Criteria` / `Smart Info`）
 - 也會讀取 **合輯旗標**（ID3 TCMP / MP4 cpil / Vorbis COMPILATION），帶有旗標的曲目視為合輯
   （在 Albums 檢視中彙整為一張專輯，在 Artists 檢視中歸入 **Various Artists**）。
 - 檔案中有多個類型時會全部讀取（`House` 與 `Techno` → `House Techno`）。
-- 匯入時也會讀取 **BPM 標籤**（TBPM / tmpo / Vorbis BPM）。
+- 匯入時也會讀取 **BPM 標籤**（TBPM / tmpo / Vorbis BPM），0 視為未設定。
 
 ## 整個資料夾匯入（フォルダを追加 / 拖放）
 
@@ -117,6 +117,7 @@ iTunes 的智慧型播放清單會將條件（`Smart Criteria` / `Smart Info`）
 
 - **BPM** — 以整數寫入 TBPM（ID3v2）/ tmpo（MP4）/ `BPM`（Vorbis Comments）。
   優先採用曲目自身的 BPM，未設定時則採用[解析](../dj-analysis/)結果。
+  M4A 只保留與 iTunes 相同的整數 tmpo，v0.27.0 以前寫入的文字 BPM 會刪除。
 - **Key** — 寫入 **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY），
   使用的是音樂記法（`Am` / `F#m` / `C` 等）而非 Camelot，因為 rekordbox / Serato / Traktor 讀的正是這種記法。
   若有[手動覆寫](../dj-analysis/)的 Key 則優先使用，否則使用解析結果。

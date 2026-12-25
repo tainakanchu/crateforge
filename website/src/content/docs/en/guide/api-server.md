@@ -281,7 +281,7 @@ and `locationPath` in the response points to the new path (a failed move does no
 **BPM** and **Key** are part of the write-back too (exactly as when editing on the desktop).
 
 - **BPM** — written as an integer to TBPM (ID3v2) / tmpo (MP4) / `BPM` (Vorbis Comments).
-  The track's own BPM takes priority, falling back to the analysis result.
+  The track's own BPM takes priority, falling back to the analysis result. In M4A files only the integer tmpo is kept.
 - **Key** — the effective key (the manual override if set, otherwise the analyzed key) is written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY)
   in musical notation (`Am`, etc.) rather than Camelot.
 

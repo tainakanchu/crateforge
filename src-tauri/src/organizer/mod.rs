@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 mod edit;
 pub use edit::{relocate_after_edit, RelocateOutcome};
 
-use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem};
 
 use crate::metadata::tags;
 
@@ -458,16 +458,11 @@ fn apply_changes(tag: &mut Tag, w: &TagWrite) -> bool {
         }
     }
     if let Some(bpm) = w.bpm.map(|b| b.round() as i64).filter(|&b| b > 0) {
-        // BPM の ItemKey はフォーマットで分かれる。ID3v2 (TBPM) / MP4 (tmpo) は
-        // 整数の `IntegerBpm`、Vorbis Comments (FLAC/Ogg) は "BPM" に対応する `Bpm`。
-        // lofty はマッピングの無い ItemKey を黙って捨てるため、タグ種別で選ぶ。
-        let key = match tag.tag_type() {
-            TagType::VorbisComments => ItemKey::Bpm,
-            _ => ItemKey::IntegerBpm,
-        };
         // 小数のある値 ("128.50") は、丸めて同じなら残す。
-        if tag.get_string(key).and_then(tags::parse_bpm) != Some(bpm) {
-            changed |= tag.insert_text(key, bpm.to_string());
+        if tags::read_bpm(tag) != Some(bpm) {
+            // MP4 には整数 (tmpo) と小数の 2 か所がある。前の値を小数のほうに残さない。
+            tag.remove_key(ItemKey::Bpm);
+            changed |= tag.insert_text(tags::bpm_key(tag.tag_type()), bpm.to_string());
         }
     }
     if let Some(k) = &w.key {

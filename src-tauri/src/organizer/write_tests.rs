@@ -3,7 +3,7 @@
 use std::fs;
 use std::time::{Duration, SystemTime};
 
-use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
+use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst};
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::OggPictureStorage;
 use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
@@ -11,7 +11,10 @@ use lofty::tag::TagExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::metadata::tags::tests::{add_items, all_items, sample_files, values};
+use crate::metadata::tags::tests::{
+    add_items, all_items, sample_files, tempo_data, values, write_bpm_like_older_versions,
+    write_tempo,
+};
 
 const PNG: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -469,12 +472,15 @@ fn only_the_main_comment_is_written_in_id3() {
     }
 }
 
-/// BPM は丸めて同じなら小数のまま残し、違えば整数で書く。
+/// BPM は丸めて同じなら小数のまま残し、違えば整数で書く。M4A の BPM はもともと整数。
 #[test]
 fn bpm_decimals_survive_until_the_bpm_changes() {
     let dir = TempDir::new().unwrap();
     for f in rich_files(dir.path()) {
-        for (bpm, expected) in [(129.0, "128.50"), (128.5, "128.50"), (130.2, "130")] {
+        let original = values(&f, bpm_key(&f)).concat();
+        let is_m4a = f.extension().unwrap() == "m4a";
+        assert_eq!(original, if is_m4a { "129" } else { "128.50" });
+        for (bpm, expected) in [(129.0, &*original), (128.5, &original), (130.2, "130")] {
             let w = TagWrite {
                 title: Some("x"),
                 bpm: Some(bpm),
@@ -484,6 +490,114 @@ fn bpm_decimals_survive_until_the_bpm_changes() {
             assert_eq!(values(&f, bpm_key(&f)), [expected], "{f:?}");
         }
     }
+}
+
+/// 標準の形 (iTunes と同じ 2 バイトの整数) の BPM。
+fn integer(bpm: u8) -> (u32, Vec<u8>) {
+    (21, vec![0, bpm])
+}
+
+/// M4A の BPM を変えると、どう書いてあっても整数 1 つになる。ほかの項目は変わらない。
+#[test]
+fn a_changed_bpm_is_the_only_one_in_an_m4a() {
+    use DataType::{BeSignedInteger, Reserved, Utf8};
+    let plants: [&dyn Fn(&Path); 7] = [
+        &|f| write_tempo(f, BeSignedInteger, &[0, 128]),
+        &|f| write_tempo(f, BeSignedInteger, &[0, 0, 0, 128]),
+        &|f| write_tempo(f, BeSignedInteger, &[0, 0]),
+        &|f| write_tempo(f, Reserved, &[0, 128]),
+        &|f| write_tempo(f, Utf8, b"128"),
+        &|f| {
+            write_tempo(f, BeSignedInteger, &[0, 128]);
+            write_bpm_like_older_versions(f, "64");
+        },
+        // 小数の BPM を別の項目に書くアプリもある。
+        &|f| {
+            add_items(f, &[(ItemKey::Bpm, "128.50")]);
+            write_tempo(f, BeSignedInteger, &[0, 128]);
+        },
+    ];
+    for (i, plant) in plants.iter().enumerate() {
+        let dir = TempDir::new().unwrap();
+        let m4a = &rich_files(dir.path())[4];
+        plant(m4a);
+        let others = || {
+            let mut items = others(m4a, ItemKey::IntegerBpm);
+            items.retain(|item| item.key() != ItemKey::Bpm);
+            items
+        };
+        let before = others();
+        let w = TagWrite {
+            bpm: Some(140.0),
+            ..library_values()
+        };
+        write_tags(m4a, &w).unwrap();
+        assert_eq!(tempo_data(m4a), [integer(140)], "{i}");
+        assert!(values(m4a, ItemKey::Bpm).is_empty(), "{i}");
+        assert_eq!(others(), before, "{i}");
+        assert_untouched(m4a, &w);
+    }
+}
+
+/// 関係のない書き込みでは、M4A の BPM は書いてあるとおりに残る。以前の版が整数に足した文字列だけは、残さない。
+#[test]
+fn an_unrelated_write_keeps_the_bpm_of_an_m4a_as_it_is_written() {
+    use DataType::{BeSignedInteger, Utf8};
+    let older = |f: &Path, bpm: &str| {
+        write_tempo(f, BeSignedInteger, &[0, 128]);
+        write_bpm_like_older_versions(f, bpm);
+    };
+    type Case<'a> = (&'a dyn Fn(&Path), Option<f64>, (u32, Vec<u8>));
+    let cases: [Case; 6] = [
+        // (ファイル, ライブラリの BPM, コメントとカバーを書いた後の tmpo)
+        (
+            &|f| write_tempo(f, BeSignedInteger, &[0, 128]),
+            Some(128.0),
+            integer(128),
+        ),
+        (
+            &|f| write_tempo(f, BeSignedInteger, &[0, 128]),
+            None,
+            integer(128),
+        ),
+        (
+            &|f| write_tempo(f, Utf8, b"128.50"),
+            Some(129.0),
+            (1, b"128.50".to_vec()),
+        ),
+        // 以前の版が足した文字列が、解析値のとき・利用者が決めた値のとき。
+        (&|f| older(f, "64"), Some(128.0), integer(128)),
+        (&|f| older(f, "140"), Some(140.0), integer(140)),
+        (&|f| older(f, "140"), None, integer(128)),
+    ];
+    for (i, (plant, bpm, expected)) in cases.into_iter().enumerate() {
+        let dir = TempDir::new().unwrap();
+        let m4a = &sample_files(dir.path())[4];
+        plant(m4a);
+        let w = TagWrite {
+            bpm,
+            comments: Some("memo"),
+            ..Default::default()
+        };
+        write_tags(m4a, &w).unwrap();
+        assert_eq!(values(m4a, ItemKey::Comment), ["memo"], "{i}");
+        assert_eq!(tempo_data(m4a), [expected.clone()], "{i}");
+        let name = m4a.to_string_lossy();
+        crate::artwork::set_picture(&name, PNG.to_vec()).unwrap();
+        assert_eq!(tempo_data(m4a), [expected.clone()], "{i}");
+        crate::artwork::remove_cover(&name).unwrap();
+        assert_eq!(tempo_data(m4a), [expected], "{i}");
+    }
+
+    // ほかに書くものが無ければ、余分な文字列があってもファイルに触らない。
+    let dir = TempDir::new().unwrap();
+    let m4a = &sample_files(dir.path())[4];
+    older(m4a, "64");
+    let w = TagWrite {
+        bpm: Some(128.0),
+        ..Default::default()
+    };
+    assert_untouched(m4a, &w);
 }
 
 /// 年は月日を保って差し替える。DATE と YEAR の両方があるファイルは両方を揃える。

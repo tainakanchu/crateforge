@@ -40,7 +40,7 @@ iTunes のスマートプレイリストは、条件（`Smart Criteria` / `Smart
 - **コンピレーションのフラグ**（ID3 TCMP / MP4 cpil / Vorbis COMPILATION）も読み取り、フラグのある曲はコンピレーションとして扱います
   （アルバム一覧では 1 枚にまとまり、アーティスト一覧では **Various Artists** に入ります）。
 - ジャンルが複数あるファイルは全部読み取ります（`House` と `Techno` → `House Techno`）。
-- 取り込み時に **BPM タグ**（TBPM / tmpo / Vorbis BPM）も読み取ります。
+- 取り込み時に **BPM タグ**（TBPM / tmpo / Vorbis BPM）も読み取ります（0 は未設定として扱います）。
 
 ## フォルダごと取り込む（フォルダを追加 / ドラッグ＆ドロップ）
 
@@ -118,6 +118,7 @@ v0.27.0 以前に取り込んだ曲は、アルバムアーティストにアー
 
 - **BPM** — TBPM（ID3v2）/ tmpo（MP4）/ `BPM`（Vorbis Comments）へ整数で書きます。
   曲自身の BPM を優先し、未設定なら[解析](../dj-analysis/)結果を使います。
+  M4A では iTunes と同じ整数の tmpo だけを残し、v0.27.0 以前が書いた文字列の BPM は消します。
 - **Key** — **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY）へ、
   Camelot ではなく音楽表記（`Am` / `F#m` / `C` など）で書きます。rekordbox / Serato / Traktor が読むのはこの表記です。
   [手動で上書き](../dj-analysis/)した Key があればそれを優先し、無ければ解析結果を使います。

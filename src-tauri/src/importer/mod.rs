@@ -426,7 +426,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
     let compilation = tag.is_some_and(tags::read_compilation);
 
     // BPM タグ (TBPM/tmpo/Vorbis BPM)。挿入後に set_track_bpm で埋める。
-    let bpm = tag.and_then(read_bpm);
+    let bpm = tag.and_then(tags::read_bpm);
     // グルーピング (ID3 GRP1/TIT1・MP4 ©grp・Vorbis GROUPING)。挿入後に埋める。
     let grouping = tag.and_then(read_grouping);
     let sort = tag.map(read_sort_fields).unwrap_or_default();
@@ -995,13 +995,6 @@ pub(crate) fn read_sort_fields(tag: &Tag) -> crate::models::SortFields {
         album: get(ItemKey::AlbumTitleSortOrder),
         album_artist: get(ItemKey::AlbumArtistSortOrder),
     }
-}
-
-/// タグから BPM を読む。TBPM/tmpo (IntegerBpm) を優先し、無ければ Vorbis "BPM"。
-fn read_bpm(tag: &Tag) -> Option<i64> {
-    tag.get_string(ItemKey::IntegerBpm)
-        .or_else(|| tag.get_string(ItemKey::Bpm))
-        .and_then(tags::parse_bpm)
 }
 
 #[cfg(test)]
@@ -2383,6 +2376,46 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!out.file_write_failed && !out.relocate_failed);
         out
+    }
+
+    /// M4A の整数の BPM (iTunes などが書く形) を取り込む。コメントだけの編集では、解析値が違っていても変わらず、BPM を
+    /// 変えると整数 1 つになる。
+    #[test]
+    fn integer_bpm_of_an_m4a_is_imported_and_edited_as_an_integer() {
+        use crate::metadata::tags::tests::{sample_files, tempo_data, write_tempo};
+        use lofty::mp4::DataType::BeSignedInteger;
+        let tmp = TempDir::new().unwrap();
+        let m4a = &sample_files(tmp.path())[4];
+        write_tempo(m4a, BeSignedInteger, &[0, 128]);
+        let db = Database::open_memory().unwrap();
+        let id = import_file(&db, m4a).unwrap();
+        let track = db.get_track_by_track_id(id).unwrap().unwrap();
+        assert_eq!(track.bpm, Some(128));
+        db.conn
+            .execute(
+                "INSERT INTO track_analysis (persistent_id, track_id, version, bpm)
+                 VALUES (?1, ?2, 2, 64.0)",
+                rusqlite::params![track.persistent_id, id],
+            )
+            .unwrap();
+
+        edit_comment(&db, id);
+        assert_eq!(tags::tests::values(m4a, ItemKey::Comment), ["memo"]);
+        assert_eq!(tempo_data(m4a), [(21, vec![0, 128])]);
+
+        let edit = crate::models::TrackEdit {
+            bpm: Some(Some(140)),
+            ..Default::default()
+        };
+        crate::library::edit::apply_track_edit(&db, id, &edit).unwrap();
+        assert_eq!(tempo_data(m4a), [(21, vec![0, 140])]);
+        assert_eq!(read_file_tags(m4a).unwrap().bpm, Some(140));
+
+        // 0 は未設定。
+        write_tempo(m4a, BeSignedInteger, &[0, 0]);
+        let id = import_file(&db, m4a).unwrap();
+        let track = db.get_track_by_track_id(id).unwrap().unwrap();
+        assert_eq!(track.bpm, None);
     }
 
     /// ジャンルは全部読んで 1 つのタグ集合にする (1 つだけの値は変えない)。取り込んだ後にコメントだけを

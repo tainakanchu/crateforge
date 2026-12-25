@@ -40,7 +40,7 @@ With **"取り込み ▾" → "ファイルを追加…" (Add Files)** in the to
 - The **compilation flag** (ID3 TCMP / MP4 cpil / Vorbis COMPILATION) is read too, and a flagged track is treated as a compilation
   (one album in the Albums view, and under **Various Artists** in the Artists view).
 - All genre values in a file are read (`House` and `Techno` → `House Techno`).
-- The **BPM tag** (TBPM / tmpo / Vorbis BPM) is also read on import.
+- The **BPM tag** (TBPM / tmpo / Vorbis BPM) is also read on import (0 counts as not set).
 
 ## Importing whole folders ("フォルダを追加" (Add Folder) / drag and drop)
 
@@ -119,6 +119,7 @@ The write-back includes the following as well.
 
 - **BPM** — written as an integer to TBPM (ID3v2) / tmpo (MP4) / `BPM` (Vorbis Comments).
   The track's own BPM takes priority, falling back to the [analysis](../dj-analysis/) result.
+  In M4A files only the integer tmpo (the same form iTunes uses) is kept; a text BPM written by v0.27.0 or older is removed.
 - **Key** — written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY) in musical notation
   (`Am` / `F#m` / `C`), not Camelot, because that is what rekordbox / Serato / Traktor read.
   A [manually overridden](../dj-analysis/) key takes precedence; otherwise the analyzed key is used.

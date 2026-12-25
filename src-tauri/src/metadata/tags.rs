@@ -20,7 +20,7 @@ use lofty::flac::FlacFile;
 use lofty::id3::v2::{Frame, Id3v2Tag, Id3v2TagFlags};
 use lofty::iff::aiff::AiffFile;
 use lofty::iff::wav::WavFile;
-use lofty::mp4::{Ilst, Mp4File};
+use lofty::mp4::{Atom, AtomData, AtomIdent, DataType, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OggPictureStorage, OpusFile, SpeexFile, VorbisFile};
@@ -35,9 +35,22 @@ use crate::db::tracks::{merge_tag, split_genre_tags};
 
 /// 音声ファイルを開いて、`options` で選んだもの (タグ・長さなど・カバー) を読む。
 pub(crate) fn read(path: &Path, options: ParseOptions) -> Result<TaggedFile, String> {
+    if FileType::from_path(path) == Some(FileType::Mp4) {
+        let mut mp4 = read_as::<Mp4File>(path, options)?;
+        if let Some(ilst) = mp4.ilst_mut() {
+            tempo_to_text(ilst);
+        }
+        return Ok(mp4.into());
+    }
     open(path)?
         .options(options)
         .read()
+        .map_err(|e| format!("probe failed: {}", error_chain(&e)))
+}
+
+/// 形式が分かっているファイルを、その形式の型で読む。
+fn read_as<F: AudioFile>(path: &Path, options: ParseOptions) -> Result<F, String> {
+    F::read_from(&mut open(path)?.into_inner(), options)
         .map_err(|e| format!("probe failed: {}", error_chain(&e)))
 }
 
@@ -86,10 +99,6 @@ pub(crate) enum RawTag {
 
 /// ファイルの主タグを、書いてある形のまま読む。無ければ空。
 pub(crate) fn read_raw(path: &Path) -> Result<RawTag, String> {
-    fn file<F: AudioFile>(path: &Path, options: ParseOptions) -> Result<F, String> {
-        F::read_from(&mut open(path)?.into_inner(), options)
-            .map_err(|e| format!("probe failed: {}", error_chain(&e)))
-    }
     let options = ParseOptions::new().read_properties(false);
     // 曲番号の "3/12" を分けたり、"03" を数に直したりさせない。
     let as_written = ParseOptions::new()
@@ -97,12 +106,12 @@ pub(crate) fn read_raw(path: &Path) -> Result<RawTag, String> {
         .implicit_conversions(false);
     let id3v2 = |tag: Option<Id3v2Tag>| RawTag::Id3v2(tag.unwrap_or_default());
     Ok(match FileType::from_path(path) {
-        Some(FileType::Mpeg) => id3v2(file::<MpegFile>(path, options)?.remove_id3v2()),
-        Some(FileType::Wav) => id3v2(file::<WavFile>(path, options)?.remove_id3v2()),
-        Some(FileType::Aiff) => id3v2(file::<AiffFile>(path, options)?.remove_id3v2()),
-        Some(FileType::Aac) => id3v2(file::<AacFile>(path, options)?.remove_id3v2()),
+        Some(FileType::Mpeg) => id3v2(read_as::<MpegFile>(path, options)?.remove_id3v2()),
+        Some(FileType::Wav) => id3v2(read_as::<WavFile>(path, options)?.remove_id3v2()),
+        Some(FileType::Aiff) => id3v2(read_as::<AiffFile>(path, options)?.remove_id3v2()),
+        Some(FileType::Aac) => id3v2(read_as::<AacFile>(path, options)?.remove_id3v2()),
         Some(FileType::Flac) => {
-            let mut flac = file::<FlacFile>(path, as_written)?;
+            let mut flac = read_as::<FlacFile>(path, as_written)?;
             let mut comments = flac.remove_vorbis_comments().unwrap_or_default();
             // FLAC のカバーはコメントとは別のブロックにあり、コメントを保存すると、コメントが持つものだけが残る。
             for (picture, info) in flac.remove_pictures() {
@@ -111,16 +120,16 @@ pub(crate) fn read_raw(path: &Path) -> Result<RawTag, String> {
             RawTag::Vorbis(comments)
         }
         Some(FileType::Vorbis) => {
-            RawTag::Vorbis(file::<VorbisFile>(path, as_written)?.remove_vorbis_comments())
+            RawTag::Vorbis(read_as::<VorbisFile>(path, as_written)?.remove_vorbis_comments())
         }
         Some(FileType::Opus) => {
-            RawTag::Vorbis(file::<OpusFile>(path, as_written)?.remove_vorbis_comments())
+            RawTag::Vorbis(read_as::<OpusFile>(path, as_written)?.remove_vorbis_comments())
         }
         Some(FileType::Speex) => {
-            RawTag::Vorbis(file::<SpeexFile>(path, as_written)?.remove_vorbis_comments())
+            RawTag::Vorbis(read_as::<SpeexFile>(path, as_written)?.remove_vorbis_comments())
         }
         Some(FileType::Mp4) => RawTag::Mp4(
-            file::<Mp4File>(path, options)?
+            read_as::<Mp4File>(path, options)?
                 .remove_ilst()
                 .unwrap_or_default(),
         ),
@@ -130,7 +139,7 @@ pub(crate) fn read_raw(path: &Path) -> Result<RawTag, String> {
 
 /// `tag` をファイルに書く。その種類のタグだけを置き換え、ファイルにあるほかの種類 (MP3 の ID3v1・APE、WAV の
 /// INFO など) には触らない。ID3v2 と Vorbis コメント (FLAC・Ogg) では、さらに変わった項目だけを書き換え、残りは
-/// ファイルに書いてある形のまま残す。
+/// ファイルに書いてある形のまま残す。MP4 では、BPM を整数で書く ([`ilst_with_integer_tempo`])。
 ///
 /// `TaggedFile` ごと保存しないこと。読めた種類を全部書き直すので、触っていない種類のタグまで変わる (APE の
 /// 複数の値が 1 つになる・文字コードが違って読めなかった INFO の項目が消える)。
@@ -143,7 +152,11 @@ pub(crate) fn save(tag: &mut Tag, path: &Path) -> Result<(), String> {
         RawTag::Vorbis(raw) => {
             comments_with_changes(raw, &read_primary(path)?, tag).save_to_path(path, options)
         }
-        RawTag::Mp4(_) | RawTag::Other => {
+        RawTag::Mp4(raw) => {
+            prepare_for_save(tag);
+            ilst_with_integer_tempo(&raw, &read_primary(path)?, tag).save_to_path(path, options)
+        }
+        RawTag::Other => {
             prepare_for_save(tag);
             tag.save_to_path(path, options)
         }
@@ -249,6 +262,61 @@ fn comments_with_changes(mut raw: VorbisComments, before: &Tag, tag: &Tag) -> Vo
     raw
 }
 
+/// MP4 の BPM の atom。
+const TEMPO: AtomIdent = AtomIdent::Fourcc(*b"tmpo");
+
+/// 整数で書いてある BPM。0 は未設定。
+fn integer_tempo(ilst: &Ilst) -> Option<i64> {
+    ilst.into_iter()
+        .filter(|atom| *atom.ident() == TEMPO)
+        .flat_map(Atom::data)
+        .filter_map(|data| match data {
+            AtomData::SignedInteger(n) => Some(i64::from(*n)),
+            AtomData::UnsignedInteger(n) => Some(i64::from(*n)),
+            // データ型の書かれていない 2 バイトも、ほかのアプリは整数として読む。
+            AtomData::Unknown {
+                code: DataType::Reserved,
+                data,
+            } => {
+                let bytes = <[u8; 2]>::try_from(&data[..]).ok()?;
+                Some(i64::from(u16::from_be_bytes(bytes)))
+            }
+            _ => None,
+        })
+        .find(|&bpm| bpm > 0)
+}
+
+/// 整数の BPM を文字列に直す。lofty が汎用の [`Tag`] の項目 ([`ItemKey::IntegerBpm`]) にするのは、文字列の BPM だけ。
+///
+/// 両方あれば整数を使う。ほかのアプリが読むのも整数で、文字列は v0.27.0 までの版がタグの書き戻しで後ろに足したもの
+/// (BPM を編集していない曲なら、解析値が入っている)。
+fn tempo_to_text(ilst: &mut Ilst) {
+    if let Some(bpm) = integer_tempo(ilst) {
+        ilst.replace_atom(Atom::new(TEMPO, AtomData::UTF8(bpm.to_string())));
+    }
+}
+
+/// `tag` を MP4 の形に直す。lofty は BPM を文字列で書く (ほかのアプリは読めないか、違う数に読む) ので、整数の
+/// `tmpo` 1 つにする。ファイルに文字列しか無いときは、BPM が変わるまで触らない。
+fn ilst_with_integer_tempo(raw: &Ilst, before: &Tag, tag: &Tag) -> Ilst {
+    let mut ilst = Ilst::from(tag.clone());
+    if integer_tempo(raw).is_none() && !is_changed(before, tag, ItemKey::IntegerBpm, "") {
+        return ilst;
+    }
+    let _ = ilst.remove(&TEMPO);
+    if let Some(bpm) = tag.get_string(ItemKey::IntegerBpm).and_then(parse_bpm) {
+        // iTunes と同じ 2 バイトで書く。lofty の `SignedInteger` は 4 バイトになり、先頭の 2 バイトを見る TagLib では
+        // 0 と読まれる。
+        let bpm = i16::try_from(bpm).unwrap_or(i16::MAX);
+        let data = AtomData::Unknown {
+            code: DataType::BeSignedInteger,
+            data: bpm.to_be_bytes().to_vec(),
+        };
+        ilst.insert(Atom::new(TEMPO, data));
+    }
+    ilst
+}
+
 /// これから書く項目 (変わった項目・別のファイルから写す項目・MP4 では全部) のうち、そのまま書くと lofty の都合で
 /// 変わってしまうものを直す。
 fn prepare_for_save(tag: &mut Tag) {
@@ -319,6 +387,23 @@ pub(crate) fn read_year(tag: &Tag) -> Option<i64> {
         .bytes()
         .all(|b| b.is_ascii_digit())
         .then(|| digits.parse().ok())?
+}
+
+/// BPM を読む (ID3 TBPM・MP4 tmpo・Vorbis BPM)。MP4 に tmpo が無ければ、小数も入る
+/// `----:com.apple.iTunes:BPM` を見る。
+pub(crate) fn read_bpm(tag: &Tag) -> Option<i64> {
+    [ItemKey::IntegerBpm, ItemKey::Bpm]
+        .into_iter()
+        .find_map(|key| tag.get_string(key).and_then(parse_bpm))
+}
+
+/// BPM を書く項目の名前。lofty は、その形式に無い名前の項目を黙って捨てる。
+pub(crate) fn bpm_key(tag_type: TagType) -> ItemKey {
+    match tag_type {
+        TagType::VorbisComments => ItemKey::Bpm,
+        // ID3v2 の TBPM と MP4 の tmpo は整数。
+        _ => ItemKey::IntegerBpm,
+    }
 }
 
 /// BPM タグの値。"128" / "128.00" の両方を許容し、四捨五入して正の整数のみ採用する。
@@ -394,6 +479,45 @@ pub(crate) mod tests {
         let mut items: Vec<TagItem> = read_primary(path).unwrap().items().cloned().collect();
         items.sort_by_key(|i| (format!("{:?}", i.key()), i.description().to_string()));
         items
+    }
+
+    /// M4A の `tmpo` を、データ型 `code` の `data` 1 つにする (ほかの項目は残す)。
+    pub(crate) fn write_tempo(path: &Path, code: DataType, data: &[u8]) {
+        let Ok(RawTag::Mp4(mut ilst)) = read_raw(path) else {
+            panic!("M4A ではない: {path:?}");
+        };
+        let data = data.to_vec();
+        ilst.replace_atom(Atom::new(TEMPO, AtomData::Unknown { code, data }));
+        ilst.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    /// v0.27.0 までの版と同じ書き方で M4A の BPM を書く: 整数の `tmpo` はそのままで、文字列の `tmpo` が後ろに増える。
+    pub(crate) fn write_bpm_like_older_versions(path: &Path, bpm: &str) {
+        let mut tagged = lofty::read_from_path(path).unwrap();
+        let tag = tagged.primary_tag_mut().unwrap();
+        assert!(tag.insert_text(ItemKey::IntegerBpm, bpm.to_string()));
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    /// M4A に書いてある `tmpo` の (データ型, 中身) の一覧。lofty は整数の長さを区別しないので、バイト列から読む。
+    pub(crate) fn tempo_data(path: &Path) -> Vec<(u32, Vec<u8>)> {
+        let file = std::fs::read(path).unwrap();
+        let number = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+        let mut found = Vec::new();
+        for start in 0..file.len() - 8 {
+            if &file[start + 4..start + 8] != b"tmpo" {
+                continue;
+            }
+            let end = start + number(start) as usize;
+            let mut at = start + 8;
+            while at < end {
+                // 長さ・"data"・データ型・言語・中身。
+                let size = number(at) as usize;
+                found.push((number(at + 8), file[at + 16..at + size].to_vec()));
+                at += size;
+            }
+        }
+        found
     }
 
     fn tag_with(tag_type: TagType, items: &[(ItemKey, &str)]) -> Tag {
@@ -478,6 +602,50 @@ pub(crate) mod tests {
             ("", None),
         ] {
             assert_eq!(parse_bpm(value), expected, "{value:?}");
+        }
+    }
+
+    /// M4A の BPM は、整数 (0 は未設定)・文字列・小数の項目の順に見る。
+    #[test]
+    fn the_bpm_of_an_m4a_can_be_an_integer_or_text() {
+        use DataType::{BeSignedInteger, BeUnsignedInteger, Reserved, Utf8};
+        let dir = tempfile::tempdir().unwrap();
+        let m4a = &sample_files(dir.path())[4];
+        let bpm = || read_bpm(&read_primary(m4a).unwrap());
+        assert_eq!(bpm(), None);
+        for (code, data, expected) in [
+            // iTunes などが書く標準の形。
+            (BeSignedInteger, &[0, 128][..], Some(128)),
+            (BeSignedInteger, &[0, 0, 0, 128], Some(128)),
+            (BeSignedInteger, &[100], Some(100)),
+            (BeUnsignedInteger, &[0, 128], Some(128)),
+            (Reserved, &[0, 128], Some(128)),
+            (BeSignedInteger, &[0, 0], None),
+            (Reserved, &[0, 0], None),
+            (Reserved, b"140", None),
+            (Utf8, b"140", Some(140)),
+            (Utf8, b"128.50", Some(129)),
+            (Utf8, b"0", None),
+        ] {
+            write_tempo(m4a, code, data);
+            assert_eq!(tempo_data(m4a), [(code.into(), data.to_vec())], "前提");
+            assert_eq!(bpm(), expected, "{code:?} {data:?}");
+        }
+
+        // 整数と文字列の両方があれば、整数。
+        for (integer, expected) in [(128, 128), (0, 140)] {
+            write_tempo(m4a, BeSignedInteger, &[0, integer]);
+            write_bpm_like_older_versions(m4a, "140");
+            assert_eq!(tempo_data(m4a).len(), 2, "前提");
+            assert_eq!(bpm(), Some(expected));
+        }
+        // 小数の項目は、ほかに無いときだけ。
+        for (integer, expected) in [(0, 129), (100, 100)] {
+            write_tempo(m4a, BeSignedInteger, &[0, integer]);
+            let mut tag = read_primary(m4a).unwrap();
+            tag.insert_text(ItemKey::Bpm, "128.50".to_string());
+            save(&mut tag, m4a).unwrap();
+            assert_eq!(bpm(), Some(expected));
         }
     }
 

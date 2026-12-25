@@ -24,7 +24,7 @@ use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst};
 use lofty::ogg::tag::VorbisComments;
-use lofty::tag::{ItemKey, Tag, TagItem, TagType};
+use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
@@ -272,13 +272,21 @@ fn item_for(item: &TagItem, src: &Tag, dest: TagType) -> Option<TagItem> {
         ItemKey::UnsyncLyrics if dest != TagType::Id3v2 => ItemKey::Lyrics,
         // ID3v2 のレーベル (TPUB) は「発行元」として読まれる。ほかの形式は LABEL に入れる。
         ItemKey::Publisher if src.tag_type() == TagType::Id3v2 => ItemKey::Label,
+        // BPM は、Vorbis では小数も入る項目、ID3v2 と MP4 では整数の項目。
+        ItemKey::IntegerBpm | ItemKey::Bpm if item.key() != tags::bpm_key(dest) => {
+            tags::bpm_key(dest)
+        }
         _ => return Some(item.clone()),
     };
     // 読み替えた名前の項目が元のタグに別にあれば、そちらを使う。
     if src.get(key).is_some() {
         return None;
     }
-    let mut renamed = TagItem::new(key, item.value().clone());
+    let value = match key {
+        ItemKey::IntegerBpm => ItemValue::Text(tags::parse_bpm(item.value().text()?)?.to_string()),
+        _ => item.value().clone(),
+    };
+    let mut renamed = TagItem::new(key, value);
     renamed.set_lang(*item.lang());
     renamed.set_description(item.description().to_string());
     Some(renamed)
@@ -337,11 +345,11 @@ pub fn copy_tags(source: &Path, dest: &Path) -> Result<(), String> {
             ) {
                 continue;
             }
-            if i > 0 && tag.get(item.key()).is_some() {
+            let Some(item) = item_for(item, src_tag, tag_type) else {
                 continue;
-            }
+            };
             // push は複数値 (複数アーティスト等) を保ち、変換先で表せない項目は捨てる。
-            if let Some(item) = item_for(item, src_tag, tag_type) {
+            if i == 0 || tag.get(item.key()).is_none() {
                 tag.push(item);
             }
         }
@@ -746,10 +754,9 @@ mod tests {
         assert_eq!(after.location_path, before.location_path);
     }
 
-    /// 形式をまたいで写すとき、歌詞とレーベルは変換先で使う名前になり、評価は項目としては写さない。
+    /// 形式をまたいで写すとき、歌詞・レーベル・BPM は変換先で使う名前になり、評価は項目としては写さない。
     #[test]
     fn items_are_renamed_for_the_destination_format() {
-        use lofty::tag::ItemValue;
         use TagType::{Id3v2, Mp4Ilst, VorbisComments};
         let copied =
             |from: TagType, to: TagType, items: &[(ItemKey, &str)]| -> Vec<(ItemKey, String)> {
@@ -788,6 +795,27 @@ mod tests {
             one(ItemKey::Lyrics, "a")
         );
         assert_eq!(copied(VorbisComments, VorbisComments, &both).len(), 2);
+        // BPM。整数の項目へは丸めて入れ、数でない値は写さない。
+        for from in [Id3v2, Mp4Ilst] {
+            let bpm = copied(from, VorbisComments, &[(ItemKey::IntegerBpm, "128.50")]);
+            assert_eq!(bpm, one(ItemKey::Bpm, "128.50"), "{from:?}");
+        }
+        for to in [Id3v2, Mp4Ilst] {
+            let bpm = |v| copied(VorbisComments, to, &[(ItemKey::Bpm, v)]);
+            assert_eq!(bpm("128.50"), one(ItemKey::IntegerBpm, "129"), "{to:?}");
+            assert!(bpm("0").is_empty() && bpm("fast").is_empty(), "{to:?}");
+        }
+        // M4A に整数と小数の両方があれば、変換先の項目に合う方。
+        let both = [(ItemKey::IntegerBpm, "128"), (ItemKey::Bpm, "128.50")];
+        assert_eq!(
+            copied(Mp4Ilst, Id3v2, &both),
+            one(ItemKey::IntegerBpm, "128")
+        );
+        assert_eq!(
+            copied(Mp4Ilst, VorbisComments, &both),
+            one(ItemKey::Bpm, "128.50")
+        );
+        assert_eq!(copied(Mp4Ilst, Mp4Ilst, &both).len(), 2);
         // 評価と発行元 (FLAC の PUBLISHER はレーベルではない)。
         let rating = [(ItemKey::Popularimeter, "a@example.com|4|0")];
         assert!(copied(Id3v2, VorbisComments, &rating).is_empty());
@@ -879,6 +907,75 @@ mod tests {
                 let copied = values(dest, ItemKey::FlagCompilation);
                 assert_eq!(copied, ["1"], "{spelling} {dest:?}");
             }
+        }
+    }
+
+    /// BPM は、どの形式からどの形式へも写り、変換先で標準の形になる (M4A は整数)。
+    #[test]
+    fn copied_bpm_is_readable_in_every_format() {
+        use crate::metadata::tags::tests::{add_items, sample_files, tempo_data};
+        let bpm = |f: &Path| tags::read_bpm(&tags::read_primary(f).unwrap());
+        for from in 0..6 {
+            let f = fx();
+            let sources = sample_files(f.tmp.path());
+            let source = &sources[from];
+            let key = tags::bpm_key(tags::read_primary(source).unwrap().tag_type());
+            add_items(source, &[(key, "128")]);
+            assert_eq!(bpm(source), Some(128), "前提: {source:?}");
+            let dir = f.tmp.path().join("out");
+            std::fs::create_dir(&dir).unwrap();
+            for dest in sample_files(&dir) {
+                copy_tags(source, &dest).unwrap();
+                assert_eq!(bpm(&dest), Some(128), "{source:?} -> {dest:?}");
+                if dest.extension().unwrap() == "m4a" {
+                    assert_eq!(tempo_data(&dest), [(21, vec![0, 128])], "{source:?}");
+                }
+            }
+        }
+
+        // 数でない BPM は、M4A には書かない (文字列で書くと、ほかのアプリが違う数に読む)。
+        for unset in ["0", "fast"] {
+            let f = fx();
+            let files = sample_files(f.tmp.path());
+            add_items(&files[1], &[(ItemKey::IntegerBpm, unset)]);
+            copy_tags(&files[1], &files[4]).unwrap();
+            assert!(tempo_data(&files[4]).is_empty(), "{unset}");
+        }
+    }
+
+    /// 主タグにある項目は、ほかの種類のタグ (FLAC の先頭に付いた ID3v2 など) からは、名前が違っても足さない。
+    #[test]
+    fn a_secondary_tag_only_fills_what_the_primary_lacks() {
+        use crate::metadata::tags::tests::{add_items, sample_files, values};
+        use lofty::config::WriteOptions;
+        use lofty::tag::TagExt;
+        let f = fx();
+        let files = sample_files(f.tmp.path());
+        let (mp3, flac, ogg, m4a) = (&files[1], &files[2], &files[3], &files[4]);
+        add_items(flac, &[(ItemKey::Bpm, "128"), (ItemKey::Lyrics, "a")]);
+        let mut id3v2 = Tag::new(TagType::Id3v2);
+        for (key, value) in [
+            (ItemKey::IntegerBpm, "64"),
+            (ItemKey::UnsyncLyrics, "b"),
+            (ItemKey::Composer, "One"),
+        ] {
+            assert!(id3v2.insert_text(key, value.to_string()));
+        }
+        let mut bytes = Vec::new();
+        id3v2.dump_to(&mut bytes, WriteOptions::default()).unwrap();
+        bytes.extend(std::fs::read(flac).unwrap());
+        std::fs::write(flac, bytes).unwrap();
+
+        for (dest, lyrics) in [
+            (mp3, ItemKey::UnsyncLyrics),
+            (ogg, ItemKey::Lyrics),
+            (m4a, ItemKey::Lyrics),
+        ] {
+            copy_tags(flac, dest).unwrap();
+            let bpm = tags::bpm_key(tags::read_primary(dest).unwrap().tag_type());
+            assert_eq!(values(dest, bpm), ["128"], "{dest:?}");
+            assert_eq!(values(dest, lyrics), ["a"], "{dest:?}");
+            assert_eq!(values(dest, ItemKey::Composer), ["One"], "{dest:?}");
         }
     }
 
