@@ -12,6 +12,9 @@ Each release is documented in both Japanese and English.
 
 ### 日本語
 
+#### 仕様変更
+- **「変換して置き換え」で Opus を選べないようにした**: これまでは選べたが、差し替える前の確認でどの曲も必ず「検証失敗」になっていた（元のファイルは残っていた）。デスクトップアプリは Opus を再生・解析できず、置き換えるとその曲が再生できなくなるため、選択肢から外した。`POST /api/convert-replace` の `format` も `opus` を受け付けず、使える形式（`mp3` / `aac` / `flac` / `alac` / `wav`）を添えて `400` を返す（知らない形式も `422` ではなく `400` になる）。別のファイルへの「書き出し」では、これまでどおり Opus を選べる。
+
 #### API
 - **CD 取り込みの API を追加**: `GET /api/disc/drives`（ドライブの一覧）・`GET /api/disc`（ディスクの有無と TOC）・`GET /api/disc/lookup`（MusicBrainz の候補。disc id で見つからなければ TOC で照会）・`POST /api/rip`（取り込みの開始、`202` + `jobId`）・`GET /api/rip`（状態・トラックごとの進捗・取り込んだ曲の ID）・`POST /api/rip/cancel`（中止）。画面の無いサーバー（`--server --headless`）やスマホからも CD を取り込める。取り込みはデスクトップの画面からのものと合わせて同時に 1 つだけ（取り込み中は `409`）。進捗は `GET /api/events` の `rip-progress` でも届く。LAN から開始・中止できるのは sync ロールのトークンだけ。サーバー専用ビルドでは `501`。あわせて、MusicBrainz の TOC 照会で最初のトラック番号が抜けていて照会が外れていたのを直した。 (#88)
 
@@ -22,6 +25,9 @@ Each release is documented in both Japanese and English.
 - 同じアートワークのサムネイルを同時に要求されたとき、作るのを 1 回にまとめるようにしました (#298)
 
 ### English
+
+#### Spec changes
+- **Opus can no longer be chosen for convert and replace**: it used to be offered, but every track failed the check made before swapping (the original files were left untouched). The desktop app cannot play or analyze Opus, so a replaced track would no longer play; Opus is therefore removed from the choices. `POST /api/convert-replace` no longer accepts `opus` as `format` either and responds `400` with the usable formats (`mp3` / `aac` / `flac` / `alac` / `wav`); unknown formats now get `400` instead of `422` too. Exporting to a separate file still offers Opus.
 
 #### API
 - **Added a CD ripping API**: `GET /api/disc/drives` (drive list), `GET /api/disc` (disc presence and TOC), `GET /api/disc/lookup` (MusicBrainz candidates; falls back to a TOC lookup when the disc ID has no match), `POST /api/rip` (start a rip, `202` + `jobId`), `GET /api/rip` (status, per-track progress, ripped track IDs) and `POST /api/rip/cancel`. CDs can now be ripped from a headless server (`--server --headless`) or from a phone. Only one rip runs at a time, shared with the desktop UI (`409` while busy). Progress is also delivered as `rip-progress` on `GET /api/events`. Only sync-role tokens can start or cancel over the LAN. Server-only builds return `501`. Also fixed the MusicBrainz TOC lookup, which omitted the first track number and so never matched. (#88)

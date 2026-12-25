@@ -7,6 +7,7 @@ import { Icon } from "./Icon";
 import { useStore } from "../store/useStore";
 import {
   countLossyToLossy,
+  isFormatSelectable,
   notableResults,
   reasonLabel,
   warningLabel,
@@ -36,6 +37,8 @@ const FORMATS: { value: ConvertFormat; label: string; lossy: boolean }[] = [
   { value: "wav", label: "WAV", lossy: false },
 ];
 
+const DEFAULT_FORMAT: ConvertFormat = "mp3";
+
 const BITRATES = [320, 256, 192, 128, 96];
 
 const LABEL_STYLE = { width: 96, color: "var(--mut)" } as const;
@@ -48,7 +51,7 @@ export function ConvertDialog({
   onLibraryChanged,
 }: ConvertDialogProps) {
   const [mode, setMode] = useState<ConvertMode>(initialMode);
-  const [format, setFormat] = useState<ConvertFormat>("mp3");
+  const [format, setFormat] = useState<ConvertFormat>(DEFAULT_FORMAT);
   const [bitrate, setBitrate] = useState(320);
   const [outputDir, setOutputDir] = useState("");
   const [addToLibrary, setAddToLibrary] = useState(true);
@@ -140,6 +143,12 @@ export function ConvertDialog({
     };
   }, [onLibraryChanged]);
 
+  // 書き出しで Opus を選んだまま「置き換え」に切り替えたら、選べる形式 (既定) に戻す。
+  const changeMode = (next: ConvertMode) => {
+    setMode(next);
+    if (!isFormatSelectable(format, next)) setFormat(DEFAULT_FORMAT);
+  };
+
   const pickFolder = useCallback(async () => {
     const dir = await open({ directory: true, multiple: false });
     if (typeof dir === "string") setOutputDir(dir);
@@ -209,7 +218,7 @@ export function ConvertDialog({
             <select
               className="rip-input"
               value={mode}
-              onChange={(e) => setMode(e.target.value as ConvertMode)}
+              onChange={(e) => changeMode(e.target.value as ConvertMode)}
               disabled={running}
               style={{ flex: 1, minWidth: 0 }}
             >
@@ -228,7 +237,7 @@ export function ConvertDialog({
               disabled={running}
               style={{ flex: 1, minWidth: 0 }}
             >
-              {FORMATS.map((f) => (
+              {FORMATS.filter((f) => isFormatSelectable(f.value, mode)).map((f) => (
                 <option key={f.value} value={f.value}>
                   {f.label}
                 </option>

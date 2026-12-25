@@ -2,12 +2,13 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import {
   countLossyToLossy,
+  isFormatSelectable,
   isLosslessCodec,
   notableResults,
   reasonLabel,
   warningLabel,
 } from "../../src/lib/convertReplace.ts";
-import type { ReplaceItemResult } from "../../src/types/convert.ts";
+import type { ConvertFormat, ReplaceItemResult } from "../../src/types/convert.ts";
 
 test("可逆コーデックの判定", () => {
   for (const c of ["ALAC", "FLAC", "WAV", "AIFF"]) assert.equal(isLosslessCodec(c), true, c);
@@ -20,6 +21,18 @@ test("非可逆 → 非可逆の曲数 (不明は数えない、可逆の変換�
   assert.equal(countLossyToLossy(codecs, "aac"), 2);
   assert.equal(countLossyToLossy(codecs, "flac"), 0);
   assert.equal(countLossyToLossy(["ALAC", "FLAC"], "mp3"), 0);
+});
+
+test("Opus は「置き換え」では選べない (アプリで再生できない)。「書き出し」ではどの形式も選べる", () => {
+  const all: ConvertFormat[] = ["mp3", "aac", "opus", "flac", "alac", "wav"];
+  assert.deepEqual(
+    all.filter((f) => isFormatSelectable(f, "replace")),
+    ["mp3", "aac", "flac", "alac", "wav"],
+  );
+  assert.deepEqual(
+    all.filter((f) => isFormatSelectable(f, "export")),
+    all,
+  );
 });
 
 function item(over: Partial<ReplaceItemResult>): ReplaceItemResult {

@@ -44,10 +44,45 @@ pub enum OriginalAction {
     Replaced,
 }
 
+/// 置き換え先に選べる形式 (API での名前つき)。
+///
+/// Opus は選べない。アプリの再生と新ファイルの確認 ([`decoded_duration_ms`]) に使う symphonia 0.5 に
+/// Opus のデコーダが無く、置き換えると曲がアプリで再生できなくなるため (書き出しでは選べる)。
+/// 画面の選択肢は `src/lib/convertReplace.ts` の `REPLACE_FORMATS` で、ここと揃える。
+pub const REPLACE_FORMATS: [(&str, ConvertFormat); 5] = [
+    ("mp3", ConvertFormat::Mp3),
+    ("aac", ConvertFormat::Aac),
+    ("flac", ConvertFormat::Flac),
+    ("alac", ConvertFormat::Alac),
+    ("wav", ConvertFormat::Wav),
+];
+
+/// 置き換え先の形式を名前から読む。選べない形式なら、選べる形式を並べたエラーを返す。
+pub fn parse_replace_format(name: &str) -> Result<ConvertFormat, String> {
+    REPLACE_FORMATS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, format)| *format)
+        .ok_or_else(|| {
+            let names = REPLACE_FORMATS.map(|(n, _)| n).join(", ");
+            format!("unsupported format: {name} (use one of: {names})")
+        })
+}
+
+fn deserialize_replace_format<'de, D>(d: D) -> Result<ConvertFormat, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name = String::deserialize(d)?;
+    parse_replace_format(&name).map_err(serde::de::Error::custom)
+}
+
 /// 変換して置き換えの指定。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InPlaceOptions {
+    /// [`REPLACE_FORMATS`] のどれか (デスクトップの画面からの呼び出しも、ほかの形式は受け付けない)。
+    #[serde(deserialize_with = "deserialize_replace_format")]
     pub format: ConvertFormat,
     /// 非可逆フォーマットのビットレート (kbps)。None なら既定値 (MP3 は 320)。
     pub bitrate_kbps: Option<u32>,
@@ -623,6 +658,56 @@ mod tests {
         };
         assert!(is_noop(&src_info("FLAC", Some(1000)), &flac));
         assert!(!is_noop(&src_info("ALAC", Some(1000)), &flac));
+    }
+
+    /// 置き換え先に選べるのは mp3 / aac / flac / alac / wav だけ (Opus はアプリで再生できない)。
+    #[test]
+    fn opus_is_not_a_replace_format() {
+        let names: Vec<&str> = REPLACE_FORMATS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["mp3", "aac", "flac", "alac", "wav"]);
+        for (name, format) in REPLACE_FORMATS {
+            assert_eq!(parse_replace_format(name), Ok(format));
+            // ジョブの状態 (`options.format`) にも同じ名前で出る。
+            assert_eq!(serde_json::to_value(format).unwrap(), name);
+        }
+        for name in ["opus", "ogg", "MP3", ""] {
+            let e = parse_replace_format(name).unwrap_err();
+            assert!(e.contains("mp3, aac, flac, alac, wav"), "{e}");
+        }
+    }
+
+    /// 選べる形式は、どれも新ファイルの確認を通って実際に置き換えられる。
+    #[test]
+    fn every_replace_format_can_replace() {
+        let Some(ff) = ffmpeg() else {
+            crate::elog!("skip: ffmpeg not found");
+            return;
+        };
+        let f = fx();
+        for (name, format) in REPLACE_FORMATS {
+            let src = f.root.join(format!("{name}.aiff"));
+            gen_audio(&ff, &src, &["-c:a", "pcm_s16be"], 1);
+            let id = add_track(&f.db, &src);
+            let opts = InPlaceOptions {
+                format,
+                bitrate_kbps: None,
+                original: OriginalAction::Replaced,
+            };
+            let r = replace_one(&f.db, id, &ff, &opts, Some(&f.root), &failing_trash);
+            assert_eq!(r.status, ItemStatus::Ok, "{name}: {r:?}");
+            let new_path = PathBuf::from(r.new_location_path.unwrap());
+            assert_eq!(probe_source(&new_path).unwrap().codec, target_codec(format));
+        }
+    }
+
+    /// Opus を選べない理由: 新ファイルの確認 (と再生) に使うデコーダが無い。
+    /// これが通るようになったら、[`REPLACE_FORMATS`] に Opus を足せる。
+    #[test]
+    fn opus_has_no_decoder_for_verification() {
+        let opus = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/now_playing/testdata/opus.ogg");
+        let (code, e) = verify_output(&opus, None).unwrap_err();
+        assert_eq!(code, "decode_failed");
+        assert!(e.starts_with("decoder init failed"), "{e}");
     }
 
     #[test]

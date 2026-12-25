@@ -22,7 +22,7 @@ The dialog can be closed with `Esc`, and it supports initial focus and confirmin
 |---|---|---|
 | **MP3** | Lossy | Bitrate selectable |
 | **AAC** | Lossy | Bitrate selectable |
-| **Opus** | Lossy | Bitrate selectable |
+| **Opus** | Lossy | Bitrate selectable. Not available for [convert and replace](#convert-and-replace) |
 | **FLAC** | Lossless | |
 | **ALAC** | Lossless | |
 | **WAV** | Uncompressed | |
@@ -41,6 +41,7 @@ During conversion, the library's tags and embedded cover art carry over to the n
 
 **Right-click → "変換して置き換え…" (Convert and replace)** (or pick "置き換え" as the method in the convert dialog) converts next to the original file with the same name and swaps **the same track** (rating, play count, playlists and edited tags stay) to the new file.
 
+- Choose MP3, AAC, FLAC, ALAC or WAV as the format. **Opus is not available**: the desktop app cannot play Opus, so the replaced track would no longer play. If you need an Opus file, set the method to "書き出し" (export).
 - Tags and embedded cover art are carried over from the original file.
 - Before swapping, the new file is decoded to the end and its length is checked against the original. A failed track keeps its original file.
 - The original file goes to **the trash** (default) or is **kept in the `_replaced` folder** (the last choice is remembered). It is never moved when another track references the same file.
