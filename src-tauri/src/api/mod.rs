@@ -6333,6 +6333,25 @@ mod tests {
         assert_eq!(after.as_array().unwrap().len(), 3);
     }
 
+    /// HTTP の取り込みでも、タグのアルバムアーティストが入る。
+    #[tokio::test]
+    async fn case_import_reads_album_artist_tag() {
+        let (dir, app) = setup();
+        let f = dir.path().join("in/comp.wav");
+        crate::importer::tests::comp_wav(&f, "Song", "Guest", Some("Various Artists"));
+        let (status, out) = req(
+            app.clone(),
+            "POST",
+            "/api/import",
+            Some(json!({ "paths": [f.to_string_lossy()] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(out["imported"], 1);
+        let (_, tracks) = req(app.clone(), "GET", "/api/tracks?artist=Guest", None).await;
+        assert_eq!(tracks[0]["albumArtist"], "Various Artists");
+    }
+
     #[tokio::test]
     async fn case_import_items_follow_instructions() {
         let (dir, app) = setup();

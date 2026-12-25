@@ -832,9 +832,11 @@ impl Journal {
         track_id: i64,
         edit: &CheckedTrackEdit,
     ) -> Result<Option<TrackEditOutcome>, EditError> {
-        let before = db.get_track_by_track_id(track_id).ok().flatten();
         let out = crate::library::edit::apply_checked_edit(db, track_id, edit)?;
-        if let (Some(before), Some(out)) = (&before, &out) {
+        if let Some(out) = &out {
+            // 変更前の値は編集の側が読んだものを使う。ここで先に読むと、以前の版が読み落とした値の読み直し
+            // (`library::tag_recheck`) まで編集として記録され、Undo が読み直す前の値をファイルへ書き戻す。
+            let before = &out.before;
             self.set_kind("track_edit", None);
             self.push_track_diff(before, &out.track);
             // 整理でファイルが動いた: 移動前後のパスと移動後のファイルの指紋を残す。
@@ -914,14 +916,6 @@ impl Journal {
         add: &[&str],
         remove: &[&str],
     ) -> Result<GenreTagOutcome, GenreTagError> {
-        let ids = unique_ids(track_ids);
-        let oversize = ids.len() > MAX_UNDO_ITEMS;
-        // 大量の選択では曲の行を読まない (件数だけ記録する)。
-        let before = if oversize {
-            Vec::new()
-        } else {
-            db.activity_track_rows(&ids).unwrap_or_default()
-        };
         let out = crate::library::genre::edit_genre_tags(db, track_ids, add, remove)?;
         if out.updated > 0 {
             let quote = |tags: &[&str]| {
@@ -936,31 +930,29 @@ impl Journal {
                 _ => "ジャンルを編集".to_string(),
             };
             self.set_kind("genre_tags", Some(hint));
-            if oversize {
+            if unique_ids(track_ids).len() > MAX_UNDO_ITEMS {
+                // 大量の選択では曲の行を読まない (件数だけ記録する)。
                 self.mark_oversize(out.updated);
                 return Ok(out);
             }
-            let before_ids: Vec<i64> = before.iter().map(|t| t.track_id).collect();
-            let after: std::collections::HashMap<i64, ActivityTrackRow> = db
-                .activity_track_rows(&before_ids)
+            let changed: Vec<i64> = out.changes.iter().map(|c| c.track_id).collect();
+            let tracks: std::collections::HashMap<i64, TrackRef> = db
+                .activity_track_rows(&changed)
                 .unwrap_or_default()
-                .into_iter()
-                .map(|t| (t.track_id, t))
+                .iter()
+                .map(|t| (t.track_id, TrackRef::of_row(t)))
                 .collect();
-            for b in &before {
-                let Some(a) = after.get(&b.track_id) else {
+            for c in &out.changes {
+                let Some(track) = tracks.get(&c.track_id) else {
                     continue;
                 };
-                let bv = Value::from(b.genre.clone());
-                let av = Value::from(a.genre.clone());
-                if !same_value("genre", &bv, &av) {
-                    self.changes.push(Change::TrackField {
-                        track: TrackRef::of_row(a),
-                        field: "genre".into(),
-                        before: bv,
-                        after: av,
-                    });
-                }
+                // 変更前の値は編集の側が読んだものを使う (理由は `edit_track` と同じ)。
+                self.changes.push(Change::TrackField {
+                    track: track.clone(),
+                    field: "genre".into(),
+                    before: Value::from(c.before.clone()),
+                    after: Value::from(c.after.clone()),
+                });
             }
         }
         Ok(out)
@@ -2744,10 +2736,14 @@ fn write_back(db: &Database, writes: &[TagWriteBack]) {
                     .and_then(|t| t.genre);
                 crate::library::genre::write_genre_tag(db, id, genre.as_deref())
             }
-            TagWriteBack::All(id, touched) => match db.get_track_by_track_id(id).ok().flatten() {
-                Some(t) => crate::library::edit::write_back_tags(db, &t, touched),
-                None => false,
-            },
+            TagWriteBack::All(id, touched) => {
+                // 更新前の版で記録した編集を戻すときも、読み落とした値でファイルを上書きしないように。
+                crate::library::tag_recheck::settle(db, id);
+                match db.get_track_by_track_id(id).ok().flatten() {
+                    Some(t) => crate::library::edit::write_back_tags(db, &t, touched),
+                    None => false,
+                }
+            }
         };
         if failed {
             crate::logging::write_line(

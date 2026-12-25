@@ -20,10 +20,9 @@ use std::path::{Path, PathBuf};
 mod edit;
 pub use edit::{relocate_after_edit, RelocateOutcome};
 
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey, Tag, TagType};
+use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagItem, TagType};
+
+use crate::metadata::tags;
 
 /// Windows / iTunes が許さないパス文字。各々 `_` に置換する。
 const FORBIDDEN: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -392,127 +391,172 @@ pub fn key_name_to_initial_key(key_name: &str) -> Option<String> {
 
 /// lofty で実ファイルのプライマリタグを更新して保存する。
 /// 他アプリ (rekordbox 等) でも編集後のメタデータが正しく見えるようにするため。
+///
+/// 書くのは **ファイルの値と違う項目だけ**。呼び出し側は DB の全項目を渡してくるが、DB は 1 つの項目に 1 つの
+/// 値しか持たないので、同じ項目まで書き直すと、関係のない編集のたびに、ファイルにある 2 つ目以降の
+/// アーティストや BPM の小数が消える。同じかどうかは、取り込みがそのファイルから読む値と比べて決める。
+/// 違う項目が 1 つも無ければ、ファイルには触らない (更新日時も変わらない)。
 pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
-    let mut tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
+    let mut tag = tags::read_primary(path)?;
+    if !apply_changes(&mut tag, w) {
+        return Ok(());
+    }
+    tags::save(&mut tag, path).map_err(|e| format!("save tags failed: {e}"))
+}
 
-    // プライマリタグが無ければファイル種別に応じて新規作成。
-    if tagged.primary_tag_mut().is_none() {
-        let tt = tagged.primary_tag_type();
-        tagged.insert_tag(Tag::new(tt));
-    }
-    let tag = tagged.primary_tag_mut().ok_or("no primary tag")?;
-
-    if let Some(v) = w.title {
-        tag.set_title(v.to_string());
-    }
-    if let Some(v) = w.artist {
-        tag.set_artist(v.to_string());
-    }
-    if let Some(v) = w.album {
-        tag.set_album(v.to_string());
+/// `w` のうち、いまの値と違う項目だけを `tag` に書く。何か変えたら true。
+fn apply_changes(tag: &mut Tag, w: &TagWrite) -> bool {
+    let mut changed = false;
+    for (key, value) in [
+        (ItemKey::TrackTitle, w.title),
+        (ItemKey::TrackArtist, w.artist),
+        (ItemKey::AlbumTitle, w.album),
+        (ItemKey::AlbumArtist, w.album_artist),
+    ] {
+        if let Some(v) = value {
+            changed |= set_text(tag, key, v);
+        }
     }
     if let Some(v) = w.genre {
-        tag.set_genre(v.to_string());
-    }
-    if let Some(v) = w.album_artist {
-        // Accessor に album_artist が無いので ItemKey で直接挿入。
-        tag.insert_text(ItemKey::AlbumArtist, v.to_string());
+        let same = match tags::read_genre(tag) {
+            Some(current) => current == v,
+            None => v.trim().is_empty(),
+        };
+        if !same {
+            changed |= tag.insert_text(ItemKey::Genre, v.to_string());
+        }
     }
     if let Some(v) = w.composer {
-        // Accessor が無いので ItemKey で直接操作。空文字はキーごと除去 (クリア)。
-        if v.is_empty() {
-            tag.remove_key(&ItemKey::Composer);
-        } else {
-            tag.insert_text(ItemKey::Composer, v.to_string());
-        }
+        changed |= set_or_remove(tag, ItemKey::Composer, v);
     }
     if let Some(v) = w.comments {
-        // comments も同様。空文字はキーごと除去 (クリア)。
-        if v.is_empty() {
-            tag.remove_key(&ItemKey::Comment);
-        } else {
-            tag.insert_text(ItemKey::Comment, v.to_string());
+        changed |= set_comment(tag, v);
+    }
+    if let Some(y) = w.year.filter(|&y| y > 0) {
+        if tags::read_year(tag) != Some(y) {
+            changed |= set_year(tag, y);
         }
     }
-    if let Some(y) = w.year {
-        if y > 0 {
-            tag.set_year(y as u32);
-        }
-    }
-    if let Some(n) = w.track_number {
-        if n > 0 {
-            tag.set_track(n as u32);
-        }
-    }
-    if let Some(n) = w.track_count {
-        if n > 0 {
-            tag.set_track_total(n as u32);
-        }
-    }
-    if let Some(n) = w.disc_number {
-        if n > 0 {
-            tag.set_disk(n as u32);
-        }
-    }
-    if let Some(n) = w.disc_count {
-        if n > 0 {
-            tag.set_disk_total(n as u32);
-        }
-    }
-    if let Some(c) = w.compilation {
-        // Accessor が無いので ItemKey で直接挿入 ("1"/"0")。他アプリの判定に合わせる。
-        tag.insert_text(
-            ItemKey::FlagCompilation,
-            if c { "1" } else { "0" }.to_string(),
-        );
-    }
-
-    if let Some(b) = w.bpm {
-        // BPM の ItemKey はフォーマットで分かれる。ID3v2 (TBPM) / MP4 (tmpo) は
-        // 整数の `IntegerBpm`、Vorbis Comments (FLAC/Ogg) は "BPM" に対応する `Bpm`。
-        // lofty はマッピングの無い ItemKey を黙って捨てるため、タグ種別で選ぶ。
-        let rounded = b.round();
-        if rounded >= 1.0 {
-            let key = match tag.tag_type() {
-                TagType::VorbisComments => ItemKey::Bpm,
-                _ => ItemKey::IntegerBpm,
-            };
-            tag.insert_text(key, format!("{}", rounded as i64));
-        }
-    }
-    if let Some(ref k) = w.key {
-        // rekordbox / Serato / Traktor が読む InitialKey
-        // (ID3v2 TKEY / MP4 ----:com.apple.iTunes:initialkey / Vorbis INITIALKEY)。
-        // 値は音楽表記 ("Am" 等)。空文字はキーごと除去 (クリア)。
-        if k.is_empty() {
-            tag.remove_key(&ItemKey::InitialKey);
-        } else {
-            tag.insert_text(ItemKey::InitialKey, k.clone());
-        }
-    }
-
-    for (value, key) in [
-        (w.sort_name, ItemKey::TrackTitleSortOrder),
-        (w.sort_artist, ItemKey::TrackArtistSortOrder),
-        (w.sort_album, ItemKey::AlbumTitleSortOrder),
-        (w.sort_album_artist, ItemKey::AlbumArtistSortOrder),
+    // 番号と総数は数として比べる ("03" と 3 は同じ)。
+    for (key, current, value) in [
+        (ItemKey::TrackNumber, tag.track(), w.track_number),
+        (ItemKey::TrackTotal, tag.track_total(), w.track_count),
+        (ItemKey::DiscNumber, tag.disk(), w.disc_number),
+        (ItemKey::DiscTotal, tag.disk_total(), w.disc_count),
     ] {
-        match value {
-            None => {}
-            Some("") => tag.remove_key(&key),
-            Some(v) => {
-                tag.insert_text(key, v.to_string());
+        if let Some(n) = value.filter(|&n| n > 0) {
+            if current.map(i64::from) != Some(n) {
+                changed |= tag.insert_text(key, n.to_string());
             }
         }
     }
+    if let Some(c) = w.compilation {
+        // "1"/"0" で書く。他アプリの判定に合わせる。フラグの無いファイルは「付いていない」と同じなので 0 を足さない。
+        if tags::read_compilation(tag) != c {
+            let flag = if c { "1" } else { "0" };
+            changed |= tag.insert_text(ItemKey::FlagCompilation, flag.to_string());
+        }
+    }
+    if let Some(bpm) = w.bpm.map(|b| b.round() as i64).filter(|&b| b > 0) {
+        // BPM の ItemKey はフォーマットで分かれる。ID3v2 (TBPM) / MP4 (tmpo) は
+        // 整数の `IntegerBpm`、Vorbis Comments (FLAC/Ogg) は "BPM" に対応する `Bpm`。
+        // lofty はマッピングの無い ItemKey を黙って捨てるため、タグ種別で選ぶ。
+        let key = match tag.tag_type() {
+            TagType::VorbisComments => ItemKey::Bpm,
+            _ => ItemKey::IntegerBpm,
+        };
+        // 小数のある値 ("128.50") は、丸めて同じなら残す。
+        if tag.get_string(key).and_then(tags::parse_bpm) != Some(bpm) {
+            changed |= tag.insert_text(key, bpm.to_string());
+        }
+    }
+    if let Some(k) = &w.key {
+        // rekordbox / Serato / Traktor が読む InitialKey
+        // (ID3v2 TKEY / MP4 ----:com.apple.iTunes:initialkey / Vorbis INITIALKEY)。
+        // 値は音楽表記 ("Am" 等)。
+        changed |= set_or_remove(tag, ItemKey::InitialKey, k);
+    }
+    for (key, value) in [
+        (ItemKey::TrackTitleSortOrder, w.sort_name),
+        (ItemKey::TrackArtistSortOrder, w.sort_artist),
+        (ItemKey::AlbumTitleSortOrder, w.sort_album),
+        (ItemKey::AlbumArtistSortOrder, w.sort_album_artist),
+    ] {
+        if let Some(v) = value {
+            // 取り込みは読みの前後の空白を落とすので、空白だけの違いは同じとみなす。
+            if tag.get_string(key).unwrap_or_default().trim() != v.trim() {
+                changed |= set_or_remove(tag, key, v);
+            }
+        }
+    }
+    changed
+}
 
-    tagged
-        .save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("save tags failed: {e}"))?;
-    Ok(())
+/// 項目の (1 つ目の) 値が `value` と違えば、`value` 1 つに置き換える。置き換えたら true。
+/// 項目が無いのは空の値と同じ (空の値を保存しない形式があり、書いても残らないため)。
+fn set_text(tag: &mut Tag, key: ItemKey, value: &str) -> bool {
+    tag.get_string(key).unwrap_or_default() != value && tag.insert_text(key, value.to_string())
+}
+
+/// [`set_text`] と同じだが、空文字ならキーごと除去する (クリア)。
+fn set_or_remove(tag: &mut Tag, key: ItemKey, value: &str) -> bool {
+    if !value.is_empty() {
+        return set_text(tag, key, value);
+    }
+    let removed = tag.get(key).is_some();
+    tag.remove_key(key);
+    removed
+}
+
+/// 利用者のコメントを `value` にする (空文字なら除去)。変えたら true。
+///
+/// ID3 のコメント (COMM) は言語と説明で区別されて何個でも入り、利用者のコメントは説明が空のもの。説明の付いた
+/// ものには触らない (iTunes はギャップレス再生の情報を `iTunSMPB`、音量を `iTunNORM` という説明で入れる)。
+fn set_comment(tag: &mut Tag, value: &str) -> bool {
+    let is_main = |item: &TagItem| item.key() == ItemKey::Comment && item.description().is_empty();
+    if value.is_empty() {
+        let removed = tag.items().any(is_main);
+        tag.retain(|item| !is_main(item));
+        return removed;
+    }
+    let mut lang = None;
+    for item in tag.items().filter(|item| is_main(item)) {
+        // 言語違いで複数あるときは、どれかが同じなら変えない。どれを利用者のコメントとして見せるかはアプリによって
+        // 違うので、iTunes から引き継いだ DB の値が 1 つ目とは限らない。
+        if item.value().text() == Some(value) {
+            return false;
+        }
+        lang.get_or_insert(*item.lang());
+    }
+    tag.retain(|item| !is_main(item));
+    let mut item = TagItem::new(ItemKey::Comment, ItemValue::Text(value.to_string()));
+    if let Some(lang) = lang {
+        item.set_lang(lang);
+    }
+    tag.push(item)
+}
+
+/// 年を書く。録音日 (ID3 TDRC・MP4 ©day・Vorbis DATE) に月日まであれば、年だけを差し替えて残りは保つ。
+/// 変えたら true。
+fn set_year(tag: &mut Tag, year: i64) -> bool {
+    let date = tag
+        .get_string(ItemKey::RecordingDate)
+        // 年で始まらない日付 ("17.05.2024" など) は、どこが年か分からないので差し替えない。
+        .filter(|d| d.bytes().take(4).all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.get(4..))
+        .map(|rest| format!("{year}{rest}"));
+    // 年だけの項目がある形式はそこへ、無い形式は録音日へ書く。
+    let has_year_key = ItemKey::Year.map_key(tag.tag_type()).is_some();
+    let mut changed = false;
+    // 録音日と年の両方があるファイル (Vorbis の DATE と YEAR) は両方を揃える (取り込みは YEAR を先に見る)。
+    if tag.get(ItemKey::Year).is_some() || (date.is_none() && has_year_key) {
+        changed |= set_text(tag, ItemKey::Year, &year.to_string());
+    }
+    if date.is_some() || !has_year_key {
+        let date = date.unwrap_or_else(|| year.to_string());
+        changed |= set_text(tag, ItemKey::RecordingDate, &date);
+    }
+    changed
 }
 
 /// DB の `location_path` が指す実ファイルへタグを書き戻す。
@@ -540,6 +584,9 @@ pub fn write_tags_to_location(loc: Option<&str>, w: &TagWrite) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod write_tests;
 
 #[cfg(test)]
 mod tests {

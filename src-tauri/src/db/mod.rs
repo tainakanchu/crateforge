@@ -14,6 +14,7 @@ mod search_smart_tests;
 pub mod smart_eval;
 pub mod stats;
 pub mod sync;
+pub mod tag_recheck;
 pub mod tags;
 pub mod tracks;
 #[cfg(test)]
@@ -385,6 +386,8 @@ fn migrate(conn: &Connection) -> Result<()> {
     playback::migrate_playback_tables(conn)?;
     // 操作履歴 (#126)。
     activity::migrate_activity_table(conn)?;
+    // 以前の版が読み落としたタグの読み直し待ち。persistent ID と sync_track を見るので、それらの後に行う。
+    tag_recheck::migrate_tag_recheck(conn)?;
     // キャッシュ無効化用の世代カウンタとトリガ (#213)。テーブルを作り直すマイグレーション
     // (migrate_track_analysis など) でトリガが消えるので、それらの後 = 最後に張る。
     generation::install(conn)?;

@@ -226,8 +226,11 @@ pub fn cast_media_type(path: &Path) -> Result<&'static str, CastError> {
                 .read_tags(false)
                 .read_cover_art(false);
             match lofty::mp4::Mp4File::read_from(&mut reader, opts) {
-                Ok(f) if *f.properties().codec() == lofty::mp4::Mp4Codec::AAC => Ok("audio/mp4"),
-                Ok(f) => Err(unsupported(&format!("{:?}", f.properties().codec()))),
+                Ok(f) => match f.properties().codec() {
+                    Some(lofty::mp4::Mp4Codec::AAC) => Ok("audio/mp4"),
+                    Some(codec) => Err(unsupported(&format!("{codec:?}"))),
+                    None => Err(unsupported("不明なコーデック")),
+                },
                 // ADTS 生 AAC (.aac) など MP4 として読めないものは対象外。
                 Err(_) => Err(unsupported(&ext.to_ascii_uppercase())),
             }
@@ -297,6 +300,29 @@ mod tests {
             cast_media_type(&bogus).unwrap_err().code,
             CastErrorCode::UnsupportedFormat
         );
+    }
+
+    /// MP4 は中身のコーデックで判定し、AAC 以外なら、その名前をエラーに出す。
+    #[test]
+    fn mp4_is_judged_by_its_codec() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.m4a");
+        let aac = include_bytes!("../analyzer/testdata/tone.m4a");
+        let at = aac.windows(4).position(|w| w == b"mp4a").unwrap();
+        for (codec, expected) in [
+            (b"mp4a", Ok("audio/mp4")),
+            (b"fLaC", Err("FLAC は")),
+            (b"xxxx", Err("不明なコーデック は")),
+        ] {
+            let mut bytes = aac.to_vec();
+            bytes[at..at + 4].copy_from_slice(codec);
+            std::fs::write(&file, bytes).unwrap();
+            match (cast_media_type(&file), expected) {
+                (Ok(mime), Ok(expected)) => assert_eq!(mime, expected),
+                (Err(e), Err(start)) => assert!(e.message.starts_with(start), "{}", e.message),
+                (got, _) => panic!("{codec:?}: {got:?}"),
+            }
+        }
     }
 
     #[test]

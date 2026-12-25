@@ -10,12 +10,15 @@
 
 pub mod thumb;
 
+use std::path::Path;
+
 use image::DynamicImage;
-use lofty::config::{ParseOptions, WriteOptions};
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::config::ParseOptions;
+use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::Tag;
+
+use crate::metadata::tags;
 
 /// 指定ファイルの先頭埋め込み画像を `(バイト列, MIME)` で返す。無ければ `None`。
 ///
@@ -177,46 +180,29 @@ pub fn set_picture(path: &str, data: Vec<u8>) -> Result<(), String> {
     if data.len() < 4 {
         return Err("Empty image data".to_string());
     }
-    let mut tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
-
-    if tagged.primary_tag_mut().is_none() {
-        let tt = tagged.primary_tag_type();
-        tagged.insert_tag(Tag::new(tt));
-    }
-    let tag = tagged.primary_tag_mut().ok_or("no primary tag")?;
+    let path = Path::new(path);
+    let mut tag = tags::read_primary(path)?;
 
     let (data, mime) = normalize_for_embed(data)?;
     // 既存カバー（形式により CoverFront/Other 等まちまち）を取りこぼさないよう全削除してから追加。
     for i in (0..tag.pictures().len()).rev() {
         tag.remove_picture(i);
     }
-    tag.push_picture(Picture::new_unchecked(
-        PictureType::CoverFront,
-        Some(mime),
-        None,
-        data,
-    ));
+    tag.push_picture(
+        Picture::unchecked(data)
+            .pic_type(PictureType::CoverFront)
+            .mime_type(mime)
+            .build(),
+    );
 
-    tagged
-        .save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("save artwork failed: {e}"))?;
-    Ok(())
+    tags::save(&mut tag, path).map_err(|e| format!("save artwork failed: {e}"))
 }
 
 /// 指定ファイルの埋め込みカバー(front)を削除する（新規画像は追加しない）。
 /// カバーが無い場合は何もせず Ok（無駄な mtime 更新を避ける）。
 pub fn remove_cover(path: &str) -> Result<(), String> {
-    let mut tagged = Probe::open(path)
-        .map_err(|e| format!("open failed: {e}"))?
-        .read()
-        .map_err(|e| format!("probe failed: {e}"))?;
-
-    let Some(tag) = tagged.primary_tag_mut() else {
-        return Ok(()); // タグ無し = カバー無し
-    };
+    let path = Path::new(path);
+    let mut tag = tags::read_primary(path)?;
 
     // ピクチャが無ければ書き換えない（mtime を無駄に更新しない）。
     if tag.pictures().is_empty() {
@@ -226,10 +212,7 @@ pub fn remove_cover(path: &str) -> Result<(), String> {
     for i in (0..tag.pictures().len()).rev() {
         tag.remove_picture(i);
     }
-    tagged
-        .save_to_path(path, WriteOptions::default())
-        .map_err(|e| format!("save artwork failed: {e}"))?;
-    Ok(())
+    tags::save(&mut tag, path).map_err(|e| format!("save artwork failed: {e}"))
 }
 
 #[cfg(test)]

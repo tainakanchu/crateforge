@@ -359,10 +359,16 @@ where
 
     for (index, persistent_id) in persistent_ids.into_iter().enumerate() {
         let requested = [persistent_id.clone()];
-        let track = db
+        let mut track = db
             .get_tracks_by_persistent_ids(&requested)?
             .into_iter()
             .next();
+        if let Some(track_id) = track.as_ref().map(|track| track.track_id) {
+            // 母艦は送られた値をそのまま自分の DB に入れる。以前の版が取り込みで読み落とした
+            // かもしれない値は、送る前にファイルのタグで確かめる。
+            crate::library::tag_recheck::settle(&db, track_id);
+            track = db.get_track_by_track_id(track_id)?;
+        }
         let track_name = track.as_ref().and_then(|track| track.name.clone());
         if !seen.insert(persistent_id.clone()) {
             summary.failures.push(failure(
@@ -545,18 +551,16 @@ mod tests {
     use crate::devices::ValidTokens;
     use crate::pairing::PairingRegistry;
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn router_push_enrolls_idempotently_and_repairs_missing_master_analysis() {
-        let master_dir = tempfile::tempdir().unwrap();
-        let master_library = master_dir.path().join("library");
-        let master = Database::open(master_dir.path()).unwrap();
+    /// `dir` をデータフォルダ、`dir/library` を整理先にした母艦を立てる。
+    async fn serve_master(dir: &Path) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let master = Database::open(dir).unwrap();
         master
-            .set_state("library_root", &master_library.to_string_lossy())
+            .set_state("library_root", &dir.join("library").to_string_lossy())
             .unwrap();
         master.set_state("organize_enabled", "1").unwrap();
         drop(master);
         let app = api::router(ApiState {
-            ctx: crate::app_ctx::AppCtx::for_test(master_dir.path()),
+            ctx: crate::app_ctx::AppCtx::for_test(dir),
             library_coalescer: Default::default(),
             analyzer: None,
             now_playing: None,
@@ -572,6 +576,67 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        (address, server)
+    }
+
+    /// 以前の版で取り込んだ曲を送るとき、読み落とした値ではなくファイルのタグの値を母艦へ渡す。
+    #[tokio::test(flavor = "current_thread")]
+    async fn router_push_sends_the_values_of_the_file() {
+        use crate::library::tag_recheck::tests::Legacy;
+        for (legacy, genre, compilation, folder) in [
+            (Legacy::new(false), None, false, "Various Artists/Comp"),
+            (
+                Legacy::with_missed_tags(false),
+                Some("House Techno"),
+                true,
+                "Compilations/Comp",
+            ),
+        ] {
+            let master_dir = tempfile::tempdir().unwrap();
+            let (address, server) = serve_master(master_dir.path()).await;
+            let Legacy {
+                dir: _slave_dir,
+                db: slave,
+                id,
+                ..
+            } = legacy;
+            let source = slave
+                .upsert_sync_source("MASTER", None, &format!("http://{address}"), "sync-token")
+                .unwrap();
+            let local = slave.get_track_by_track_id(id).unwrap().unwrap();
+            assert_eq!(local.album_artist.as_deref(), Some("Guest"), "前提: 代用値");
+            let persistent_id = local.persistent_id.unwrap();
+
+            let summary = push_tracks(slave, source, vec![persistent_id.clone()], |_| {})
+                .await
+                .unwrap();
+            assert_eq!(summary.uploaded, 1, "{:?}", summary.failures);
+
+            let master = Database::open(master_dir.path()).unwrap();
+            let sent = master
+                .get_tracks_by_persistent_ids(&[persistent_id])
+                .unwrap()
+                .remove(0);
+            assert_eq!(sent.artist.as_deref(), Some("Guest"));
+            assert_eq!(sent.album_artist.as_deref(), Some("Various Artists"));
+            assert_eq!(
+                (sent.genre.as_deref(), sent.compilation),
+                (genre, compilation)
+            );
+            let file = PathBuf::from(sent.location_path.unwrap());
+            assert_eq!(
+                file.parent().unwrap(),
+                master_dir.path().join("library").join(folder)
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn router_push_enrolls_idempotently_and_repairs_missing_master_analysis() {
+        let master_dir = tempfile::tempdir().unwrap();
+        let master_library = master_dir.path().join("library");
+        let (address, server) = serve_master(master_dir.path()).await;
 
         let slave_dir = tempfile::tempdir().unwrap();
         let local_file = slave_dir.path().join("origin.flac");

@@ -245,6 +245,22 @@ mod tests {
         assert_eq!(t[0].location_path.as_deref(), Some(s(&fresh).as_str()));
     }
 
+    /// M3U から新しく取り込む曲も、タグのアルバムアーティストを持つ。
+    #[test]
+    fn import_reads_album_artist_of_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh.wav");
+        importer::tests::comp_wav(&fresh, "Song", "Guest", Some("Various Artists"));
+        let list = dir.path().join("set.m3u");
+        std::fs::write(&list, "fresh.wav\n").unwrap();
+
+        let db = Database::open_memory().unwrap();
+        let r = resolve_entries(&db, &parse_file(&list).unwrap()).unwrap();
+        assert_eq!(r.imported, 1);
+        let t = db.get_tracks_by_ids(&r.track_ids).unwrap();
+        assert_eq!(t[0].album_artist.as_deref(), Some("Various Artists"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn import_finds_library_track_through_symlink_and_hardlink() {
