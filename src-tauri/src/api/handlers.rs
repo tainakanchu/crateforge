@@ -3075,8 +3075,8 @@ mod tests {
 /// 1 回のジョブで受け付ける最大曲数。
 pub(crate) const CONVERT_REPLACE_MAX_IDS: usize = 5000;
 
-fn default_convert_format() -> crate::models::ConvertFormat {
-    crate::models::ConvertFormat::Mp3
+fn default_convert_format() -> String {
+    "mp3".to_string()
 }
 
 /// `POST /api/convert-replace` のボディ。
@@ -3084,9 +3084,11 @@ fn default_convert_format() -> crate::models::ConvertFormat {
 #[serde(rename_all = "camelCase")]
 pub struct ConvertReplaceBody {
     pub track_ids: Vec<i64>,
-    /// 変換先 (`mp3` / `aac` / `opus` / `flac` / `alac` / `wav`)。既定は `mp3`。
+    /// 変換先 (`mp3` / `aac` / `flac` / `alac` / `wav`)。既定は `mp3`。
+    /// 選べない形式 (`opus` など) を 400 で断って選べる形式を返すため、文字列で受けて
+    /// [`crate::converter::in_place::parse_replace_format`] で読む。
     #[serde(default = "default_convert_format")]
-    pub format: crate::models::ConvertFormat,
+    pub format: String,
     /// 非可逆フォーマットのビットレート (kbps)。省略時は既定値 (MP3 は 320)。
     #[serde(default)]
     pub bitrate_kbps: Option<u32>,
@@ -3123,6 +3125,8 @@ pub async fn start_convert_replace(
             "bitrateKbps must be between 32 and 512",
         ));
     }
+    let format = crate::converter::in_place::parse_replace_format(&body.format)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     // デスクトップでは従来どおり、見つからなければ (Windows は) 自動取得する。
     // デスクトップのサービスが無い構成 (ヘッドレス / テスト) では勝手にダウンロードはせず、
     // キャッシュ・同梱・PATH にあるものだけを使う (#88)。
@@ -3139,7 +3143,7 @@ pub async fn start_convert_replace(
     };
     let total = ids.len();
     let opts = crate::converter::in_place::InPlaceOptions {
-        format: body.format,
+        format,
         bitrate_kbps: body.bitrate_kbps,
         original: body.original,
     };

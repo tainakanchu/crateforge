@@ -5939,6 +5939,25 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// 置き換え先に選べない形式は、選べる形式を添えて 400 で断る。Opus はアプリで再生できないので選べない。
+    #[tokio::test]
+    async fn case_convert_replace_rejects_opus() {
+        let (_dir, app) = setup();
+        for format in ["opus", "ogg"] {
+            let (status, body) = req(
+                app.clone(),
+                "POST",
+                "/api/convert-replace",
+                Some(json!({ "trackIds": [1], "format": format })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{format}");
+            let expected =
+                format!("unsupported format: {format} (use one of: mp3, aac, flac, alac, wav)");
+            assert_eq!(body["error"], expected);
+        }
+    }
+
     #[tokio::test]
     async fn case_convert_replace_job_end_to_end() {
         if !ffmpeg_on_path() {

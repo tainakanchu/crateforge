@@ -1,8 +1,17 @@
-import type { ConvertFormat, ReplaceItemResult } from "../types";
+import type { ConvertFormat, ConvertMode, ReplaceItemResult } from "../types";
 
 // 可逆 (または無圧縮) のコーデック表示名。src-tauri/src/converter/in_place.rs と揃える。
 const LOSSLESS_CODECS = new Set(["FLAC", "ALAC", "WAV", "AIFF", "WavPack", "APE"]);
 const LOSSY_FORMATS = new Set<ConvertFormat>(["mp3", "aac", "opus"]);
+
+// 「置き換え」で選べる形式。Opus はアプリで再生できない (デコーダが無い) ので選べない。
+// src-tauri/src/converter/in_place.rs の REPLACE_FORMATS と揃える。
+const REPLACE_FORMATS = new Set<ConvertFormat>(["mp3", "aac", "flac", "alac", "wav"]);
+
+/** その方式で選べる形式か。「書き出し」ではどの形式も選べる。 */
+export function isFormatSelectable(format: ConvertFormat, mode: ConvertMode): boolean {
+  return mode === "export" || REPLACE_FORMATS.has(format);
+}
 
 export function isLosslessCodec(codec: string): boolean {
   return LOSSLESS_CODECS.has(codec);

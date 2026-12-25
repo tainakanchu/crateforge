@@ -61,3 +61,24 @@ pub async fn convert_replace_tracks(
     );
     Ok(job_id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ConvertFormat;
+
+    /// 画面からの置き換えも API と同じ形式だけを受け付ける (Opus はアプリで再生できない)。
+    #[test]
+    fn replace_request_rejects_opus() {
+        let request = |format: &str| {
+            serde_json::from_value::<ConvertReplaceRequest>(serde_json::json!({
+                "trackIds": [1],
+                "format": format,
+                "bitrateKbps": 320,
+                "original": "trash",
+            }))
+        };
+        assert_eq!(request("mp3").unwrap().options.format, ConvertFormat::Mp3);
+        assert!(request("opus").is_err());
+    }
+}
