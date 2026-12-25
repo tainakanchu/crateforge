@@ -366,12 +366,11 @@ fn field_value(t: &Track, a: Option<&TrackAnalysis>, field: &str) -> FieldVal {
         "channels" => on(t.channels),
         "fileSize" => on(t.file_size_bytes),
         "codec" => os(&t.codec),
-        // 実効キー: 手動上書き (tracks.key_camelot_user) ?? 解析値。
+        // 実効キー: 手動上書き ?? ファイルのキー ?? 解析値 (検索の `key:` と同じ定義)。
         "key" | "keyCamelot" => t
-            .key_camelot_user
-            .clone()
-            .or_else(|| a.and_then(|x| x.key_camelot.clone()))
-            .map(FieldVal::Str)
+            .own_key()
+            .or_else(|| a.and_then(|x| x.key_camelot.as_deref()))
+            .map(|k| FieldVal::Str(k.to_string()))
             .unwrap_or(FieldVal::None),
         "energy" => a
             .and_then(|x| x.energy)
@@ -874,6 +873,7 @@ mod tests {
             file_size_bytes: None,
             codec: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             grouping: None,
             sort_name: None,
             sort_artist: None,
@@ -1373,6 +1373,7 @@ mod tests {
             key_camelot: None,
             key_name: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             energy: None,
             loudness_lufs: None,
             replaygain_db: None,
@@ -1412,6 +1413,25 @@ mod tests {
             v.iter().map(|t| t.track_id).collect::<Vec<_>>(),
             vec![3, 1, 2]
         );
+    }
+
+    /// `key` の条件は、手動の上書き > ファイルのキー > 解析値 の順で最初にあるキーと比べる。
+    /// ファイルのキーは未解析の曲でも効く。
+    #[test]
+    fn key_rule_uses_override_then_file_key_then_analysis() {
+        let is = |t: &Track, a: Option<&TrackAnalysis>, key: &str| {
+            let c = crit(true, vec![rule("key", SmartOp::Is, key)], vec![]);
+            matches_lvl(t, a, &c, FoldLevel::Standard)
+        };
+        let mut a = analysis_bpm(1, 120.0);
+        a.key_camelot = Some("8B".into());
+        let mut t = track(1, "A", None, None);
+        assert!(is(&t, Some(&a), "8B"));
+        t.key_camelot_file = Some("5A".into());
+        assert!(is(&t, Some(&a), "5A") && !is(&t, Some(&a), "8B"));
+        assert!(is(&t, None, "5A"));
+        t.key_camelot_user = Some("2A".into());
+        assert!(is(&t, Some(&a), "2A") && !is(&t, Some(&a), "5A"));
     }
 
     fn crit(match_all: bool, rules: Vec<SmartRule>, groups: Vec<SmartGroup>) -> SmartCriteria {

@@ -894,7 +894,9 @@ fn track_out(
             Some(out)
         }
     });
-    let key = non_empty(&t.key_camelot_user).or_else(|| a.and_then(|a| non_empty(&a.key)));
+    // 実効キー。解析値そのものは `analysis.key` に出す。
+    let key =
+        non_empty(&t.own_key().map(str::to_string)).or_else(|| a.and_then(|a| non_empty(&a.key)));
     let mut tag_list = tags.get(&t.track_id).cloned().unwrap_or_default();
     tag_list.sort();
     tag_list.dedup();
@@ -985,7 +987,7 @@ playlists/<folder>/<name>.json  プレイリストごとの曲順 {{ schema_vers
 `artists[].albums[].tracks[]` に曲が入ります。アルバムは `title`, `album_artist`, `year`, `compilation`, `genre` (全曲共通のとき) を持ちます。
 曲のフィールド: `persistent_id` (曲の同一性), `name`, `artist` (グループ名と違うとき), `composer`, `genre`, `grouping`, `year`,
 `disc` ("1/2"), `track` ("3/12"), `duration_ms`, `rating` (0-100), `date_added`,
-`bpm`, `key` (Camelot), `analysis` ({{bpm, key, energy, loudness_lufs}}), `tags` ("namespace:value"), `comments`,
+`bpm`, `key` (Camelot。手動の上書き → ファイルのタグ → 解析値の順で最初にあるもの), `analysis` (解析値。{{bpm, key, energy, loudness_lufs}}), `tags` ("namespace:value"), `comments`,
 `codec`, `bitrate_kbps`, `sample_rate_hz`, `bit_depth`, `disabled`, `missing` (ファイルが見つからない)。
 
 再生回数・スキップ回数・最終再生日時・ファイルサイズは含みません (聴くたび・タグを書き戻すたびに差分が出るため)。

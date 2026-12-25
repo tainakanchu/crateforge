@@ -13,6 +13,7 @@ description: iTunes / Music 的 Library.xml 匯入、資料夾與檔案匯入、
 
 - 採用串流 SAX 剖析器讀取，即使是大型音樂庫也很快。
 - 匯入透過串流解析進行，重現曲目、播放清單、**資料夾階層**（Persistent ID / Parent Persistent ID）。
+- XML 中沒有 Key，因此新加入曲目的 Key 會在匯入後於背景從檔案標籤讀取。
 - 匯入會以 **整個音樂庫的取代** 方式進行（尚不支援對既有 XML 的差異合併）。
 
 :::note
@@ -41,6 +42,8 @@ iTunes 的智慧型播放清單會將條件（`Smart Criteria` / `Smart Info`）
   （在 Albums 檢視中彙整為一張專輯，在 Artists 檢視中歸入 **Various Artists**）。
 - 檔案中有多個類型時會全部讀取（`House` 與 `Techno` → `House Techno`）。
 - 匯入時也會讀取 **BPM 標籤**（TBPM / tmpo / Vorbis BPM）。
+- 也會讀取 **Key 標籤**（ID3 TKEY / MP4 initialkey / Vorbis INITIALKEY、KEY）。支援 Camelot（`8A`）、Open Key（`1m`）
+  與音樂記法（`Am` / `A minor` / `Amin` 等）。讀到的 Key 會優先於[解析](../dj-analysis/)結果使用。
 
 ## 整個資料夾匯入（フォルダを追加 / 拖放）
 
@@ -97,12 +100,18 @@ iTunes 的智慧型播放清單會將條件（`Smart Criteria` / `Smart Info`）
 
 :::note
 以 v0.27.0 或更早版本匯入的曲目，專輯演出者可能是演出者名稱，合輯旗標與第二個以後的類型也可能缺漏。
-更新後會在背景重新讀取一次標籤並修正（為了確認旗標，幾乎所有曲目都會讀取，因此第一次需要一些時間）。
+更新後會在背景重新讀取一次標籤並修正（會讀取所有曲目，因此第一次需要一些時間）。
 專輯演出者在檔案中的演出者相同、只有專輯演出者不同時修正；旗標在檔案有而音樂庫沒有時修正；
 類型在檔案中有兩個以上、且音樂庫的值與第一個相同時修正（從 iTunes XML 匯入的曲目也包含在內）。只修正音樂庫中的值，
 不會改寫或搬移檔案（已設定整理目標資料夾時，會在下次編輯時搬移）。
 讀不到的檔案（例如外接硬碟未連接）會在之後確認。
 不過，以舊版編輯時已從檔案標籤中消失的值無法還原，請重新輸入。
+
+這次重新讀取也會讀取檔案中的 Key。檔案中的 Key 與解析結果不同的曲目，清單與搜尋中的 Key 會改變。
+若檔案中的 Key 與 Crateforge 寫出手動覆寫值或解析結果時的寫法（`Am` 等）完全相同，
+會視為舊版寫入的值，不當作檔案原有的 Key。從母機取回的曲目，Key 會在母機更新後經由同步帶入。
+
+以 v0.12.0 至 v0.27.0 編輯過的已解析曲目，檔案中的 Key 可能已被解析結果取代。原本的 Key 無法還原。
 :::
 
 ## 標籤寫回檔案
@@ -119,7 +128,16 @@ iTunes 的智慧型播放清單會將條件（`Smart Criteria` / `Smart Info`）
   優先採用曲目自身的 BPM，未設定時則採用[解析](../dj-analysis/)結果。
 - **Key** — 寫入 **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY），
   使用的是音樂記法（`Am` / `F#m` / `C` 等）而非 Camelot，因為 rekordbox / Serato / Traktor 讀的正是這種記法。
-  若有[手動覆寫](../dj-analysis/)的 Key 則優先使用，否則使用解析結果。
+  - [手動覆寫](../dj-analysis/)的 Key 會寫入。
+  - 解析結果只寫入沒有 Key 的檔案。原本就有的 Key，或 Mixed In Key 等其他應用程式寫入的 Key 不會被改寫
+    （`8A/9A` 這類 Crateforge 讀不懂的值也會保留）。
+  - 同一個 Key、只有寫法不同時（`8A` 與 `Am`）不會改寫。
+  - Crateforge 先前寫入的值會重新寫入。解除或復原覆寫時，改回檔案的 Key，沒有的話用解析結果，
+    兩者都沒有則刪除。重新解析後 Key 改變的曲目，會在下次編輯時更新。
+  - FLAC / Ogg 檔案若有 `KEY`（VirtualDJ、Engine DJ 讀取的名稱），會與 `INITIALKEY` 一起更新為相同的值。
+  - 換成另一個檔案時（匯入時的「取代」、重新擷取 CD），手動覆寫值或檔案的 Key 會寫入新檔案。
+    只有解析結果時，保留並讀取新檔案原有的 Key。
+  - [轉換後取代](../convert/)會原樣沿用原檔案的 Key（有手動覆寫時則寫入覆寫值）。
 - **排序用讀音** — 曲名 / 演出者 / 專輯 / 專輯演出者的讀音會寫入 ID3v2 的 TSOT / TSOP / TSOA / TSO2、
   MP4 的 sonm / soar / soal / soaa、Vorbis Comments 的 TITLESORT / ARTISTSORT / ALBUMSORT / ALBUMARTISTSORT。
   將讀音清空後儲存，該標籤也會被刪除（以舊版匯入、只存在於標籤中的讀音，在編輯其他項目時不會被刪除）。

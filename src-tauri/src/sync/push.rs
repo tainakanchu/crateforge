@@ -71,6 +71,11 @@ struct TrackUploadMetadata<'a> {
     compilation: bool,
     rating: Option<i64>,
     total_time_ms: Option<i64>,
+    /// ファイルから読んだキー。母艦は受け取ったファイルのタグを読まないので、値で渡す。
+    key_camelot_file: &'a Option<String>,
+    /// アプリがこのファイルへ最後に書いたキー ([`Database::key_tag_written`])。渡さないと、母艦で上書きを解除しても、
+    /// ファイルにある値がほかのアプリの値に見えて残る。
+    key_tag_written: &'a Option<String>,
     file_name: &'a str,
     file_size: u64,
 }
@@ -132,6 +137,7 @@ impl MasterClient {
     async fn upload_local_track(
         &self,
         track: &Track,
+        key_tag_written: &Option<String>,
         path: &Path,
     ) -> Result<TrackUploadOutcome, SyncError> {
         let persistent_id = track
@@ -175,6 +181,8 @@ impl MasterClient {
             compilation: track.compilation,
             rating: track.rating,
             total_time_ms: track.total_time_ms,
+            key_camelot_file: &track.key_camelot_file,
+            key_tag_written,
             file_name,
             file_size,
         };
@@ -398,7 +406,11 @@ where
                     "track belongs to another sync source",
                 ));
             } else if let Some(path) = local_track_path(track) {
-                match client.upload_local_track(track, &path).await {
+                let key_tag_written = db.key_tag_written(track.track_id)?;
+                match client
+                    .upload_local_track(track, &key_tag_written, &path)
+                    .await
+                {
                     Ok(outcome) => {
                         if outcome.already_existed {
                             summary.already_existed += 1;
@@ -670,6 +682,13 @@ mod tests {
             )
             .unwrap();
         slave
+            .conn
+            .execute(
+                "UPDATE tracks SET key_camelot_file = '5A', key_tag_written = 'Em'",
+                [],
+            )
+            .unwrap();
+        slave
             .upsert_analysis(
                 persistent_id,
                 &TrackAnalysis {
@@ -680,6 +699,7 @@ mod tests {
                     key_camelot: Some("7A".to_string()),
                     key_name: Some("D minor".to_string()),
                     key_camelot_user: None,
+                    key_camelot_file: None,
                     energy: Some(0.8),
                     loudness_lufs: Some(-8.5),
                     replaygain_db: Some(-5.5),
@@ -724,6 +744,10 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name.as_deref(), Some("Origin Song"));
         assert_eq!(rows[0].composer.as_deref(), Some("Origin Composer"));
+        // ファイルから読んだキーと、手元のアプリがファイルに書いた文字も届く (解析値 7A とは別の列)。
+        assert_eq!(rows[0].key_camelot_file.as_deref(), Some("5A"));
+        let written = master.key_tag_written(rows[0].track_id).unwrap();
+        assert_eq!(written.as_deref(), Some("Em"));
         // 公開できた upload metadata は母艦側に残さない。
         assert!(!master_dir
             .path()

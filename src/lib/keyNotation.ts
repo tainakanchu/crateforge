@@ -1,7 +1,7 @@
 // Key 表記の切替 (#172) — 純関数のみ。
 //
 // 保存値は常に Camelot ("8A") のまま (解析値 track_analysis.key_camelot /
-// 手動上書き tracks.key_camelot_user)。ここでは表示用に Open Key / Classic へ
+// ファイルのキー tracks.key_camelot_file / 手動上書き tracks.key_camelot_user)。ここでは表示用に Open Key / Classic へ
 // 変換するだけで、互換判定・並び順は Camelot ホイール基準を崩さない。
 
 import type { Track, TrackAnalysis } from "../types";
@@ -117,31 +117,49 @@ export const ALL_CAMELOT_KEYS: readonly string[] = Array.from({ length: 24 }, (_
   `${Math.floor(i / 2) + 1}${i % 2 === 0 ? "A" : "B"}`,
 );
 
-type KeyTrackSlice = Pick<Track, "keyCamelotUser"> | null | undefined;
+type KeyTrackSlice = Pick<Track, "keyCamelotUser" | "keyCamelotFile"> | null | undefined;
 type KeyAnalysisSlice =
-  | Pick<TrackAnalysis, "keyCamelot" | "keyCamelotUser">
+  | Pick<TrackAnalysis, "keyCamelot" | "keyCamelotUser" | "keyCamelotFile">
   | null
   | undefined;
 
 /**
- * 実効キー (Camelot) = 手動上書き ?? 解析値。
- * 解析行があればそちらの keyCamelotUser (DB で tracks から合成済み・常に最新) を優先し、
- * 未解析の曲だけ Track 側の上書きを見る。
+ * ファイルのタグから読んだキー (Camelot)。
+ * Track の値を先に見る。一覧の行は library-changed で取り直されるが、解析結果マップは
+ * 取り直されないので、解析行の値は古いことがある (Track に無いときだけ使う)。
+ */
+export function fileKeyCamelot(track: KeyTrackSlice, analysis: KeyAnalysisSlice): string | null {
+  return track?.keyCamelotFile?.trim() || analysis?.keyCamelotFile?.trim() || null;
+}
+
+/**
+ * 実効キー (Camelot) = 手動上書き ?? ファイルのキー ?? 解析値。
+ * 手動上書きは、解析行があればそちらの keyCamelotUser (DB で tracks から合成済み・常に最新) を
+ * 優先し、未解析の曲だけ Track 側を見る。
  */
 export function effectiveKeyCamelot(
   track: KeyTrackSlice,
   analysis: KeyAnalysisSlice,
 ): string | null {
-  if (analysis) {
-    return analysis.keyCamelotUser?.trim() || analysis.keyCamelot?.trim() || null;
-  }
-  return track?.keyCamelotUser?.trim() || null;
+  const user = analysis ? analysis.keyCamelotUser : track?.keyCamelotUser;
+  return (
+    user?.trim() || fileKeyCamelot(track, analysis) || analysis?.keyCamelot?.trim() || null
+  );
 }
 
-/** 実効キーが手動上書きによるものか。 */
+/** 実効キーが手動上書きによるものか (ファイルのキーは含めない)。 */
 export function isKeyOverridden(track: KeyTrackSlice, analysis: KeyAnalysisSlice): boolean {
   if (analysis) return !!analysis.keyCamelotUser?.trim();
   return !!track?.keyCamelotUser?.trim();
+}
+
+/**
+ * 編集画面のキー欄で「上書きしない」選択肢に出す文言。上書きを外すと何のキーになるかを示す。
+ * fileKey は単曲のときのファイルのキー (複数曲は曲ごとに違うので見ない)。
+ */
+export function noKeyOverrideLabel(trackCount: number, fileKey: string | null): string {
+  if (trackCount > 1) return "上書きなし（ファイルのキー、無ければ解析値）";
+  return fileKey ? "ファイルのキーを使う（上書きなし）" : "解析値を使う（上書きなし）";
 }
 
 /** ツールチップ用: 3 表記を並べた説明 ("8A · 1m · Am")。 */

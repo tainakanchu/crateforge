@@ -127,7 +127,7 @@ export function TrackFieldCell({
     case "fileSize":
       return <span className="cb-fmono cb-dim">{formatFileSize(t.fileSizeBytes)}</span>;
     case "key": {
-      // 実効キー (手動上書き ?? 解析値) を設定の表記で出す (#172)。
+      // 実効キー (手動上書き ?? ファイルのキー ?? 解析値) を設定の表記で出す (#172)。
       // Camelot の色のチップにし、再生中の曲と相性の良いキーはうっすら強調する (#321)。
       const k = effectiveKeyCamelot(t, analysis);
       if (!k) return null;

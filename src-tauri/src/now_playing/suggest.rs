@@ -159,7 +159,7 @@ pub struct TrackBrief {
     pub genre: Option<String>,
     /// 実効 BPM (タグ ?? 解析値)。
     pub bpm: Option<f64>,
-    /// 実効キー (Camelot、手動上書き ?? 解析値)。
+    /// 実効キー (Camelot、手動上書き ?? ファイルのキー ?? 解析値)。
     pub key: Option<String>,
     pub energy: Option<f64>,
     pub total_time_ms: Option<i64>,
@@ -181,9 +181,9 @@ impl TrackBrief {
                 .filter(|&b| b > 0)
                 .map(|b| b as f64)
                 .or_else(|| a.and_then(|a| a.bpm)),
-            key: a
-                .and_then(|a| a.effective_key_camelot())
-                .or(t.key_camelot_user.as_deref())
+            key: t
+                .own_key()
+                .or_else(|| a.and_then(|a| a.key_camelot.as_deref()))
                 .map(str::to_string),
             energy: a.and_then(|a| a.energy),
             total_time_ms: t.total_time_ms,
@@ -909,6 +909,43 @@ mod tests {
         // 削除した曲は出ない。
         db.delete_tracks(&[2]).unwrap();
         assert_eq!(ids(&db, &opts), vec![3, 4]);
+    }
+
+    /// 提案のキー (絞り込みと表示) は、手動の上書き > ファイルのキー > 解析値 の順で最初にあるもの。
+    /// ファイルのキーは未解析の曲でも出る。
+    #[test]
+    fn suggest_uses_override_then_file_key_then_analysis() {
+        let db = Database::open_memory().unwrap();
+        seed(&db, 1, "[0.0, 0.0]", 120.0, "8A");
+        seed(&db, 2, "[0.1, 0.0]", 121.0, "8A");
+        seed(&db, 3, "[0.2, 0.0]", 122.0, "3B");
+        seed(&db, 4, "[0.3, 0.0]", 123.0, "3B");
+        db.conn
+            .execute_batch(
+                "UPDATE tracks SET key_camelot_file = '2A' WHERE track_id IN (2, 4);
+                 UPDATE tracks SET key_camelot_file = '9A' WHERE track_id = 3;
+                 UPDATE tracks SET key_camelot_user = '8B' WHERE track_id = 4;
+                 INSERT INTO tracks (track_id, persistent_id, name, key_camelot_file, file_exists)
+                 VALUES (9, 'X9', 'unanalyzed', '5A', 1);",
+            )
+            .unwrap();
+        let keyed = SuggestOpts {
+            key_compatible: true,
+            ..Default::default()
+        };
+        let run = |base| {
+            let w = SuggestWeights::default();
+            suggest(&db, base, &HashSet::new(), &w, &keyed).unwrap()
+        };
+        assert_eq!(
+            run(1)
+                .items
+                .into_iter()
+                .map(|s| (s.track.track_id, s.track.key.unwrap()))
+                .collect::<Vec<_>>(),
+            vec![(3, "9A".to_string()), (4, "8B".to_string())]
+        );
+        assert_eq!(run(9).base.unwrap().key.as_deref(), Some("5A"));
     }
 
     /// #297: 候補をまとめて引き、基準曲の正規化を 1 回にしても、提案は前の実装と同じ

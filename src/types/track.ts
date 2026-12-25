@@ -47,8 +47,10 @@ export interface Track {
   fileSizeBytes?: number | null;
   /** コーデック表示名 ("FLAC" / "MP3" / "AAC" / "ALAC" …)。 */
   codec?: string | null;
-  /** Key の手動上書き (Camelot, 例 "8A")。未設定なら null/undefined。実効キーは上書き ?? 解析値 (#172)。 */
+  /** Key の手動上書き (Camelot, 例 "8A")。未設定なら null/undefined。実効キーは上書き ?? ファイルのキー ?? 解析値 (#172)。 */
   keyCamelotUser?: string | null;
+  /** ファイルのタグから読んだ Key (Camelot, 例 "8A")。タグに無い・解釈できないときは null/undefined。 */
+  keyCamelotFile?: string | null;
   /** グルーピング (iTunes の Grouping / タグの TIT1・GRP1・©grp)。 */
   grouping?: string | null;
   // --- 並べ替え用の読み (#156。iTunes の Sort Name など / タグの TSOT・TSOP・TSOA・TSO2)。

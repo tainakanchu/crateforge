@@ -34,6 +34,11 @@ pub fn import_library(app: AppHandle, xml_path: String) -> Result<ImportResult, 
     db.set_state("last_xml_path", &xml_path)
         .map_err(|e| e.to_string())?;
 
+    // XML にキーは無いので、新しく足した曲のキーはファイルから読む (裏で行い、取り込みの完了は待たせない)。
+    if let Ok(ctx) = crate::app_ctx::AppCtx::of(&app) {
+        crate::library::tag_recheck::spawn_recheck(ctx);
+    }
+
     Ok(ImportResult {
         track_count,
         playlist_count,

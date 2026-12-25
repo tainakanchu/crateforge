@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use super::error::ApiError;
 use super::ApiState;
-use crate::analyzer::similarity::SimilarOpts;
+use crate::analyzer::similarity::{normalize_camelot, SimilarOpts};
 use crate::db::tracks::{AlbumInfo, ArtistInfo};
 use crate::library::similar::{similar_hits, DEFAULT_SIMILAR_LIMIT};
 use crate::models::{
@@ -554,6 +554,13 @@ pub struct TrackUploadMetadata {
     pub compilation: bool,
     pub rating: Option<i64>,
     pub total_time_ms: Option<i64>,
+    /// 送り元がファイルから読んだキー (Camelot 表記)。旧版のクライアントは送ってこない。
+    #[serde(default)]
+    pub key_camelot_file: Option<String>,
+    /// 送り元のアプリがこのファイルへ最後に書いたキーの文字 (`tracks.key_tag_written`)。旧版のクライアントは
+    /// 送ってこない。ファイルにある文字と比べるだけなので、確かめずに入れる。
+    #[serde(default)]
+    pub key_tag_written: Option<String>,
     pub file_name: String,
     pub file_size: u64,
 }
@@ -1156,6 +1163,19 @@ pub async fn upload_track_body(
     if let Err(e) = crate::importer::refresh_tech_meta_from_file(&db, track_id, &target) {
         crate::elog!("upload: tech meta read failed ({e})");
     }
+    // ファイルから読んだキーは送り元の値を入れる (失敗しても同じく成功扱い)。検索は正規形で比べるので
+    // 正規化し、Camelot として読めない値は捨てる。
+    let file_key = metadata.key_camelot_file.as_deref();
+    if let Some(key) = file_key.and_then(normalize_camelot) {
+        if let Err(e) = db.copy_file_key_from_peer(&metadata.persistent_id, &key) {
+            crate::elog!("upload: file key update failed ({e})");
+        }
+    }
+    if let Some(text) = metadata.key_tag_written.as_deref() {
+        if let Err(e) = db.set_key_tag_written(track_id, Some(text)) {
+            crate::elog!("upload: written key update failed ({e})");
+        }
+    }
     let track = db.get_track_by_track_id(track_id)?.ok_or_else(|| {
         ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "inserted track missing")
     })?;
@@ -1303,8 +1323,8 @@ pub async fn get_track_analysis(
     Path(track_id): Path<i64>,
 ) -> Result<Json<Option<TrackAnalysis>>, ApiError> {
     let db = state.db()?;
-    // keyCamelot / keyName は実効キー (手動上書き ?? 解析値) で返す。
-    // モバイル等は上書きを意識せずそのまま表示できる。
+    // keyCamelot / keyName は実効キー (手動上書き ?? ファイルのキー ?? 解析値) で返す。
+    // モバイル等はどこから来たキーかを意識せずそのまま表示できる。
     let analysis = db
         .get_analysis(track_id)?
         .map(TrackAnalysis::into_effective_key);

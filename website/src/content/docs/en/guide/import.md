@@ -13,6 +13,7 @@ From **"取り込み ▾" (Import) → "iTunes XML を取り込む…" (Import i
 
 - It is read with a streaming SAX parser, so even large libraries import fast.
 - The import uses streaming parsing and reproduces tracks, playlists, and the **folder hierarchy** (Persistent ID / Parent Persistent ID).
+- The XML has no key, so for newly added tracks the key is read from the file tags in the background after the import.
 - The import is performed as a **full replacement of the library** (merging diffs into an existing XML is not supported).
 
 :::note
@@ -41,6 +42,8 @@ With **"取り込み ▾" → "ファイルを追加…" (Add Files)** in the to
   (one album in the Albums view, and under **Various Artists** in the Artists view).
 - All genre values in a file are read (`House` and `Techno` → `House Techno`).
 - The **BPM tag** (TBPM / tmpo / Vorbis BPM) is also read on import.
+- The **key tag** (ID3 TKEY / MP4 initialkey / Vorbis INITIALKEY or KEY) is read too, in Camelot (`8A`), Open Key (`1m`)
+  or musical notation (`Am` / `A minor` / `Amin` and so on). It takes precedence over the [analysis](../dj-analysis/) result.
 
 ## Importing whole folders ("フォルダを追加" (Add Folder) / drag and drop)
 
@@ -98,12 +101,18 @@ Using **"Auto-detect"** on the same page infers the organize folder from the pat
 
 :::note
 Tracks imported with v0.27.0 or older may have the artist name as their album artist, and may lack the compilation flag and every genre after the first.
-After the update, their tags are re-read once in the background and the library is corrected (almost every track is read because of the flag, so the first pass takes a while).
+After the update, their tags are re-read once in the background and the library is corrected (every track is read, so the first pass takes a while).
 The album artist is corrected if the file has the same artist but a different album artist, the flag if the file has it and the library does not,
 and the genre if the file has two or more and the library value equals the first (tracks imported from an iTunes XML are included). Only the value in the library is corrected;
 files are not rewritten or moved (with an organize folder set, a corrected track moves the next time you edit it).
 Files that could not be read (for example, on an unplugged drive) are checked later.
 However, values that editing with an older version removed from a file's tags cannot be restored. Enter them again.
+
+This re-read also reads the key in the file. A track whose file holds a key different from the analysis result changes its key in the list and in search.
+A file key written exactly as Crateforge writes your manual override or the analysis result (such as `Am`) is taken to be
+a value an older version wrote, and is not treated as the file's own key. Tracks fetched from a main server get the key from a sync after the main server is updated.
+
+Analyzed tracks edited with v0.12.0 to v0.27.0 may have the analysis result in place of the file's original key. The original key cannot be restored.
 :::
 
 ## Writing tags back to files
@@ -121,7 +130,16 @@ The write-back includes the following as well.
   The track's own BPM takes priority, falling back to the [analysis](../dj-analysis/) result.
 - **Key** — written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY) in musical notation
   (`Am` / `F#m` / `C`), not Camelot, because that is what rekordbox / Serato / Traktor read.
-  A [manually overridden](../dj-analysis/) key takes precedence; otherwise the analyzed key is used.
+  - A [manually overridden](../dj-analysis/) key is written.
+  - The analysis result is written only to files without a key. A key that was already there, or written by another app
+    such as Mixed In Key, is not overwritten (values Crateforge cannot read, like `8A/9A`, are kept too).
+  - A key that differs only in notation (`8A` and `Am`) is not rewritten.
+  - A value Crateforge wrote earlier is rewritten. When you clear or undo an override, it goes back to the file's key,
+    or else the analysis result, and is removed if there is neither. A key changed by re-analysis is updated on the next edit.
+  - If a FLAC / Ogg file has `KEY` (the name VirtualDJ and Engine DJ read), it is updated to the same value as `INITIALKEY`.
+  - When a track is given a different file ("replace" on import, re-ripping a CD), the manual override or the file's key
+    is written to the new file. With only an analysis result, the new file's own key is kept and read.
+  - [Convert and replace](../convert/) copies the key in the original file as it is (a manual override is written if there is one).
 - **Sort names** — the sort names for title / artist / album / album artist are written to ID3v2 TSOT / TSOP / TSOA / TSO2,
   MP4 sonm / soar / soal / soaa, and Vorbis Comments TITLESORT / ARTISTSORT / ALBUMSORT / ALBUMARTISTSORT.
   Saving a sort name as empty removes that tag too (sort names that exist only in the tags of tracks imported by an older version

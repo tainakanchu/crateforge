@@ -361,6 +361,15 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !column_exists(conn, "tracks", "key_camelot_user")? {
         conn.execute_batch("ALTER TABLE tracks ADD COLUMN key_camelot_user TEXT;")?;
     }
+    // key_camelot_file: ファイルのタグから読んだ Key (Camelot 表記)。
+    // key_tag_written: アプリがその曲のファイルへ最後に書いた Key (書いた文字のまま)。ファイルのキーがこの文字の
+    // ままなら、ほかのアプリの値ではないので書き換えてよい (`organizer::KeyWrite`)。画面には出さない。
+    for col in ["key_camelot_file", "key_tag_written"] {
+        if !column_exists(conn, "tracks", col)? {
+            // 列名はコード内リテラルのみなので format! で安全。
+            conn.execute_batch(&format!("ALTER TABLE tracks ADD COLUMN {col} TEXT;"))?;
+        }
+    }
     // グルーピング (iTunes "Grouping" / タグの TIT1・GRP1・©grp)。スマートプレイリストの条件に使う。
     if !column_exists(conn, "tracks", "grouping")? {
         conn.execute_batch("ALTER TABLE tracks ADD COLUMN grouping TEXT;")?;
@@ -984,6 +993,7 @@ mod tests {
             key_camelot: Some("8A".to_string()),
             key_name: Some("A minor".to_string()),
             key_camelot_user: None,
+            key_camelot_file: None,
             energy: Some(0.75),
             loudness_lufs: Some(-9.5),
             replaygain_db: Some(-4.5),
@@ -1504,7 +1514,7 @@ mod tests {
             "cg_analysis_delete",
             "cg_tracks_insert",
             "cg_tracks_delete",
-            "cg_tracks_update_analysis_v2",
+            "cg_tracks_update_analysis_v3",
         ] {
             assert!(
                 triggers.contains(name),

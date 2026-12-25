@@ -87,7 +87,7 @@
 - 曲のフィールド (この順、無いものは省略): persistent_id, name, artist (グループ名と異なるときだけ), composer,
   genre (アルバム共通値と異なるときだけ), grouping, year (アルバムの year と異なるときだけ), disc ("1/2"), track ("3/12"),
   duration_ms, rating, date_added, bpm (tracks.bpm),
-  key (key_camelot_user ?? track_analysis.key_camelot), analysis ({bpm, key, energy, loudness_lufs}。bpm / loudness は小数 2 桁、
+  key (key_camelot_user ?? key_camelot_file ?? track_analysis.key_camelot), analysis ({bpm, key, energy, loudness_lufs}。bpm / loudness は小数 2 桁、
   energy は 3 桁に丸める), tags ("namespace:value" / namespace 空なら "value"、昇順), comments, codec, bitrate_kbps,
   sample_rate_hz, bit_depth, disabled, missing (file_exists が偽のとき true)。
 

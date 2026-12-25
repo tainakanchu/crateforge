@@ -11,7 +11,7 @@ use lofty::tag::TagExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::metadata::tags::tests::{add_items, all_items, sample_files, values};
+use crate::metadata::tags::tests::{add_items, all_items, sample_files, set_keys, values};
 
 const PNG: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -72,8 +72,16 @@ fn library_values() -> TagWrite<'static> {
         year: Some(2024),
         compilation: Some(true),
         bpm: Some(129.0),
-        key: Some("Am".into()),
+        key: Some(key_write(Some("Am"), false, None)),
         ..Default::default()
+    }
+}
+
+fn key_write(value: Option<&str>, forced: bool, written: Option<&str>) -> KeyWrite {
+    KeyWrite {
+        value: value.map(str::to_string),
+        forced,
+        written: written.map(str::to_string),
     }
 }
 
@@ -127,7 +135,11 @@ fn a_changed_field_holds_only_the_new_value() {
             "new",
         ),
         (ItemKey::TrackNumber, |w| w.track_number = Some(4), "4"),
-        (ItemKey::InitialKey, |w| w.key = Some("F#m".into()), "F#m"),
+        (
+            ItemKey::InitialKey,
+            |w| w.key = Some(key_write(Some("F#m"), true, None)),
+            "F#m",
+        ),
     ];
     for (key, change, expected) in changes {
         let dir = TempDir::new().unwrap();
@@ -142,7 +154,7 @@ fn a_changed_field_holds_only_the_new_value() {
     }
 }
 
-/// 空文字: 作曲者・読み・キーは項目ごと消え、アーティストなどは空になる。
+/// 空の値: 作曲者・読み・キー (アプリが書いた値) は項目ごと消え、アーティストなどは空になる。
 #[test]
 fn empty_values_clear_the_field() {
     let dir = TempDir::new().unwrap();
@@ -152,7 +164,7 @@ fn empty_values_clear_the_field() {
             genre: Some(""),
             composer: Some(""),
             sort_artist: Some(""),
-            key: Some(String::new()),
+            key: Some(key_write(None, false, Some("Am"))),
             ..library_values()
         };
         write_tags(&f, &w).unwrap();
@@ -180,7 +192,7 @@ fn assert_untouched(path: &Path, w: &TagWrite) {
         (fs::read(path).unwrap(), modified)
     };
     let before = state();
-    write_tags(path, w).unwrap();
+    assert_eq!(write_tags(path, w), Ok(KeyTag::Untouched), "{path:?}");
     assert!(state() == before, "{path:?}");
 }
 
@@ -486,6 +498,75 @@ fn bpm_decimals_survive_until_the_bpm_changes() {
     }
 }
 
+/// ファイルにあるキーを書き換えるのは、手動の上書きがあるときと、アプリが前に書いた文字のままのときだけ。同じキーなら
+/// 表記が違っても触らず、キーが無ければ書く。書き換えなかったファイルは、中身も更新日時も変わらない。
+#[test]
+fn a_key_in_the_file_is_replaced_only_by_the_user_or_after_our_own_write() {
+    let dir = TempDir::new().unwrap();
+    let files = rich_files(dir.path());
+    // `rewritten`: Some なら書き換わった後の値 (Some(None) は消える)、None なら触らない。
+    let check = |keys: &[&str], w: KeyWrite, rewritten: Option<Option<&str>>| {
+        for f in &files {
+            set_keys(f, keys);
+            let before = others(f, ItemKey::InitialKey);
+            let case = format!("{keys:?} {w:?} {f:?}");
+            let w = TagWrite {
+                key: Some(w.clone()),
+                ..library_values()
+            };
+            let Some(text) = rewritten else {
+                assert_untouched(f, &w);
+                continue;
+            };
+            let outcome = KeyTag::Rewritten(text.map(str::to_string));
+            assert_eq!(write_tags(f, &w), Ok(outcome), "{case}");
+            let now = values(f, ItemKey::InitialKey);
+            assert_eq!(now, Vec::from_iter(text), "{case}");
+            assert_eq!(others(f, ItemKey::InitialKey), before, "{case}");
+        }
+    };
+
+    // キーが無ければ、手動の上書きでも解析値でも書く。書く値が無ければ何もしない。
+    for keys in [&[][..], &[" "]] {
+        for forced in [true, false] {
+            check(keys, key_write(Some("C"), forced, None), Some(Some("C")));
+        }
+        check(keys, key_write(None, false, None), None);
+        check(keys, key_write(None, false, Some("C")), None);
+    }
+    // 同じキーなら、手動の上書きでも、アプリが書いた文字でも、表記をそろえない。
+    for (keys, value) in [
+        (&["8A"][..], "Am"),
+        (&["Abm"], "G#m"),
+        (&["1m"], "Am"),
+        (&["Am"], "Am"),
+        (&["Am", "8A"], "Am"),
+    ] {
+        for forced in [true, false] {
+            for written in [None, Some(keys[0])] {
+                check(keys, key_write(Some(value), forced, written), None);
+            }
+        }
+    }
+    // 手動の上書きは、ほかのキーも、解釈できない値も書き換える。
+    for keys in [&["5A"][..], &["8A/9A"], &["Em", "5A"]] {
+        check(keys, key_write(Some("Em"), true, None), Some(Some("Em")));
+    }
+    // 上書きが無ければ、アプリが前に書いた文字のときだけ書き換える。書く値が無ければ消す。
+    for value in [Some("G"), None] {
+        check(&["C"], key_write(value, false, Some("C")), Some(value));
+    }
+    // それ以外は、もとからあった値かほかのアプリが書いた値なので残す。アプリの書いたキーと同じキーでも、文字が
+    // 違えばアプリの値ではない。
+    for keys in [&["5A"][..], &["8A/9A"], &["o"], &["8B"], &["C", "5A"]] {
+        for value in [Some("G"), None] {
+            for written in [None, Some("C")] {
+                check(keys, key_write(value, false, written), None);
+            }
+        }
+    }
+}
+
 /// 年は月日を保って差し替える。DATE と YEAR の両方があるファイルは両方を揃える。
 #[test]
 fn year_keeps_month_and_day_and_updates_both_fields() {
@@ -706,7 +787,8 @@ fn other_comments_stay_as_they_are_written() {
     }
 }
 
-/// 変えた項目は、別名で書いてあったものも含めて、新しい値だけになる。番号を変えても、"3/12" にあった総数は残る。
+/// 変えた項目は、別名で書いてあったものも含めて、新しい値だけになる (別名は消える。`KEY` だけは残して同じ値に
+/// する)。番号を変えても、"3/12" にあった総数は残る。
 #[test]
 fn a_changed_comment_replaces_its_aliases() {
     type Library = fn() -> TagWrite<'static>;
@@ -726,7 +808,7 @@ fn a_changed_comment_replaces_its_aliases() {
                 "MIXARTIST=R",
             ],
             || TagWrite {
-                key: Some("Cm".into()),
+                key: Some(key_write(Some("Cm"), true, None)),
                 album_artist: Some("New"),
                 track_number: Some(5),
                 disc_number: Some(1),
@@ -736,6 +818,7 @@ fn a_changed_comment_replaces_its_aliases() {
                 "ALBUMARTIST=New",
                 "DISCNUMBER=01",
                 "INITIALKEY=Cm",
+                "Key=Cm",
                 "MIXARTIST=R",
                 "TOTALDISCS=2",
                 "TRACKNUMBER=5",
@@ -766,6 +849,63 @@ fn a_changed_comment_replaces_its_aliases() {
             now.sort();
             assert_eq!(now, expected, "{f:?}");
         }
+    }
+}
+
+/// `KEY` (VirtualDJ や Engine DJ が読む名前) のあるファイルでは、キーを書き換えても消しても `INITIALKEY` とそろう。
+/// 無いファイルには足さず、同じキーを書くときや、キーに関係のない編集では、書いてあるまま残る。
+#[test]
+fn the_key_comment_other_apps_read_follows_initialkey() {
+    let analyzed = |value| key_write(value, false, Some("C"));
+    let forced = |value| key_write(Some(value), true, None);
+    let cases: [(&[&str], KeyWrite, &[&str]); 9] = [
+        (&["KEY=8A"], forced("Em"), &["INITIALKEY=Em", "KEY=Em"]),
+        (
+            &["initialkey=8A", "Key=8A"],
+            forced("Em"),
+            &["INITIALKEY=Em", "Key=Em"],
+        ),
+        (
+            &["INITIALKEY=C", "KEY=C"],
+            analyzed(Some("G")),
+            &["INITIALKEY=G", "KEY=G"],
+        ),
+        (&["INITIALKEY=C"], analyzed(Some("G")), &["INITIALKEY=G"]),
+        (&[], analyzed(Some("G")), &["INITIALKEY=G"]),
+        // 同じキーと、書き換えてはいけないキー。
+        (&["KEY=8A"], forced("Am"), &["KEY=8A"]),
+        (&["KEY=8A"], analyzed(Some("G")), &["KEY=8A"]),
+        // 消す。
+        (&["INITIALKEY=C", "KEY=C"], analyzed(None), &[]),
+        (&["key=C"], analyzed(None), &[]),
+    ];
+    // lofty が名前をそろえる前の、書いてあるままのコメント (名前順)。
+    let comments = |f: &Path| -> Vec<String> {
+        let tags::RawTag::Vorbis(raw) = tags::read_raw(f).unwrap() else {
+            panic!("{f:?}")
+        };
+        let mut all: Vec<_> = raw.items().map(|(k, v)| format!("{k}={v}")).collect();
+        all.sort();
+        all
+    };
+    let dir = TempDir::new().unwrap();
+    for f in &sample_files(dir.path())[2..4] {
+        for (written, key, expected) in &cases {
+            write_comments(f, written, None);
+            let w = TagWrite {
+                key: Some(key.clone()),
+                ..Default::default()
+            };
+            write_tags(f, &w).unwrap();
+            assert_eq!(comments(f), *expected, "{written:?} {key:?} {f:?}");
+        }
+        write_comments(f, &["KEY=8A"], None);
+        let w = TagWrite {
+            comments: Some("memo"),
+            ..Default::default()
+        };
+        write_tags(f, &w).unwrap();
+        assert_eq!(comments(f), ["COMMENT=memo", "KEY=8A"], "{f:?}");
     }
 }
 

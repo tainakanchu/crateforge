@@ -1,13 +1,15 @@
 //! 以前の版が取り込みで読み落とした値を、ファイルのタグと 1 回だけ照らし合わせて直す。
 //!
 //! v0.27.0 までの取り込みは、アルバムアーティストのタグを読まずにアーティスト名を入れ、ジャンルは 1 つ目の値だけを
-//! 読み、コンピレーションのフラグは読まなかった。編集・置き換え・変換は DB の値を曲のファイルへ書くので、その
+//! 読み、コンピレーションのフラグとキーは読まなかった。編集・置き換え・変換は DB の値を曲のファイルへ書くので、その
 //! ままだとファイルに元々ある値が消える。読み落としたかもしれない曲 (待ちの表は [`crate::db::tag_recheck`]) を、
 //! 次のときに確かめる:
 //!
 //! - 更新後の起動で、バックグラウンドで全曲 ([`spawn_startup_recheck`])。
 //! - そのとき読めなかった曲 (ドライブが外れているなど) は、DB の値をファイルへ書く直前
 //!   ([`settle`] / [`settle_for_replacement`]) と、母艦へ送る直前 (`sync::push`)。
+//!
+//! iTunes XML から新しく足した曲も、XML に無いキーだけを同じ手順で読む (取り込みの直後に [`spawn_recheck`])。
 //!
 //! これらの値をファイルへ書く処理は、曲を **読む前に** [`settle`] を呼び、書く値は [`values_for_tags`] で
 //! 取ること。
@@ -17,12 +19,18 @@
 //! | アルバムアーティスト | ファイルのアーティストは DB の値と同じで、アルバムアーティストだけが違う | ファイルの値 |
 //! | ジャンル | ファイルに値が 2 つ以上あり、1 つ目が DB の値と同じ | 全部をまとめたもの |
 //! | コンピレーション | DB に印が無く、ファイルにフラグがある | 印を付ける |
+//! | キー | DB にファイルのキーが無く、ファイルにある (アプリが書いた値ではない) | 解釈できる 1 つ目 |
 //!
 //! ファイルを読めた曲は、直しても直さなくても待ちから外す。ファイルが無い・読めない曲は待ちに残す。
 //!
 //! アルバムアーティストの代用値は取り込んだファイルのアーティストそのものなので、ファイルのアーティストとも違う
 //! DB の値は代用値ではない。iTunes XML から取り込んだ曲がこれに当たる: Shift_JIS を Latin-1 と宣言した古い
 //! タグは文字化けして読めるので、違うというだけでファイルの値にすると、XML から入った正しい名前を壊す。
+//!
+//! ファイルのキーが、手動の上書きか解析値をアプリが書くときの文字 (`Am` など) と同じなら、以前の編集で
+//! アプリが書いた値とみなし、書いた文字として覚えるだけにする (`tracks.key_tag_written`)。ファイルのキーにすると、
+//! 上書きを解除しても解除した値が残り、解析し直してもキーが変わらなくなる。文字で比べるので、アプリが書かない表記
+//! (`8A` や `Abm`) は、解析値と同じキーでもファイルのキーになる。
 //!
 //! 待っているあいだに DB の値が変わった項目は直さない (利用者や同期が決めた値を残す)。
 //!
@@ -35,9 +43,10 @@ use std::time::Duration;
 
 use crate::app_ctx::AppCtx;
 use crate::db::activity::file_fingerprint;
-use crate::db::tag_recheck::{PendingTags, TagCorrections};
+use crate::db::tag_recheck::{PendingKey, PendingTags, TagCorrections};
 use crate::db::Database;
 use crate::importer::RecheckTags;
+use crate::metadata::tags;
 use crate::models::Track;
 
 /// 起動後に読み直しを始めるまでの待ち時間 (起動直後の I/O と競合させない)。
@@ -76,15 +85,25 @@ pub fn settle(db: &Database, track_id: i64) {
 }
 
 /// [`settle`] と同じだが、DB に書けなかったら `Err` を返す。確かめないまま続けると、まだ確かめていない値を
-/// もとに書き換えてしまう操作 (ジャンルタグの追加・削除) が、その曲を飛ばすために使う。
+/// もとに書き換えてしまう操作 (ジャンルタグの追加・削除、キーの上書きの取り消し) が、その曲を飛ばしたり操作を
+/// やめたりするために使う。
 pub fn try_settle(db: &Database, track_id: i64) -> rusqlite::Result<()> {
     settle_with(db, track_id, read_tags).map(|_| ())
 }
 
 /// 曲を `new_file` へ置き換える前の [`settle`]。いまのファイルを読めないとき (無い・壊れているのが
 /// 置き換えの主な理由) は、代わりに `new_file` のタグに同じ規則を当てる。
+///
+/// キーだけは `new_file` に当てない。アプリはまだ `new_file` に何も書いていないので、解析値と同じ文字でも、もとから
+/// あるキーだから。置き換える側が、タグを書く前に読んで DB に入れる ([`crate::library_match::replace`])。
 pub fn settle_for_replacement(db: &Database, track_id: i64, new_file: &Path) {
-    let read = |current: &Path| read_tags(current).or_else(|| read_tags(new_file));
+    let read = |current: &Path| {
+        read_tags(current).or_else(|| {
+            let mut tags = read_tags(new_file)?;
+            tags.keys.clear();
+            Some(tags)
+        })
+    };
     log_error(track_id, settle_with(db, track_id, read));
 }
 
@@ -94,11 +113,13 @@ pub struct TagValues<'a> {
     pub album_artist: Option<&'a str>,
     pub genre: Option<&'a str>,
     pub compilation: Option<bool>,
+    /// キーを書いてよいか (ファイルにあるキーを確かめ終えたか)。
+    pub key: bool,
 }
 
-/// 曲のファイルのタグへ書く、アルバムアーティスト・ジャンル・コンピレーション。直前の [`settle`] で確かめられ
-/// なかった項目 (一時的に読めなかった・DB に書けなかった) は None にして、読み落とした値を書かない。
-/// `track` は [`settle`] の後に読んだものを渡す。
+/// 曲のファイルのタグへ書く、アルバムアーティスト・ジャンル・コンピレーションと、キーを書いてよいか。直前の
+/// [`settle`] で確かめられなかった項目 (一時的に読めなかった・DB に書けなかった) は None (キーは false) にして、
+/// 読み落とした値を書かない。`track` は [`settle`] の後に読んだものを渡す。
 pub fn values_for_tags<'a>(db: &Database, track: &'a Track) -> TagValues<'a> {
     let Ok(pending) = db.pending_tags(track.track_id) else {
         return TagValues::default();
@@ -114,6 +135,7 @@ pub fn values_for_tags<'a>(db: &Database, track: &'a Track) -> TagValues<'a> {
             Some(_) => None,
         },
         compilation: (!pending.compilation).then_some(track.compilation),
+        key: pending.key.is_none(),
     }
 }
 
@@ -148,20 +170,30 @@ pub fn recheck_all(db: &Database) -> rusqlite::Result<RecheckSummary> {
 
 /// 起動時の読み直しをバックグラウンドで始める (起動はブロックしない)。
 pub fn spawn_startup_recheck(ctx: AppCtx) {
+    spawn_after(STARTUP_DELAY, ctx);
+}
+
+/// 読み直しをすぐにバックグラウンドで始める (iTunes XML の取り込みの後)。起動時の読み直しと重なってもよい (1 曲を
+/// 待ちから外せるのは、どちらか一方だけ)。
+pub fn spawn_recheck(ctx: AppCtx) {
+    spawn_after(Duration::ZERO, ctx);
+}
+
+fn spawn_after(delay: Duration, ctx: AppCtx) {
     let spawned = std::thread::Builder::new()
         .name("tag-recheck".into())
         .spawn(move || {
-            std::thread::sleep(STARTUP_DELAY);
-            startup_recheck(&ctx);
+            std::thread::sleep(delay);
+            recheck_and_notify(&ctx);
         });
     if let Err(e) = spawned {
         crate::elog!("tag recheck: failed to spawn thread: {e}");
     }
 }
 
-/// [`spawn_startup_recheck`] の本体。待っている曲があったときだけログに 1 行残し、1 曲でも直したら
+/// バックグラウンドの読み直しの本体。待っている曲があったときだけログに 1 行残し、1 曲でも直したら
 /// 画面に一覧を取り直させる。
-fn startup_recheck(ctx: &AppCtx) {
+fn recheck_and_notify(ctx: &AppCtx) {
     let summary = match Database::open(&ctx.app_data_dir).and_then(|db| recheck_all(&db)) {
         Ok(s) => s,
         Err(e) => {
@@ -208,20 +240,31 @@ fn settle_with(
     }
     let path = Path::new(pending.location_path.as_deref().unwrap_or_default());
     let before = file_fingerprint(path);
-    let Some(tags) = read(path) else {
-        return Ok(Settled::Unreadable);
-    };
     // 読んでいるあいだに書き換えられたら信じない。WAV・AIFF はタグが末尾にあるので、(ジャンルの一括編集
     // などで) 書いている途中のファイルは「タグの無いファイル」に見える。
-    if file_fingerprint(path) != before {
+    let Some(tags) = read(path).filter(|_| file_fingerprint(path) == before) else {
+        remember_override(db, track_id, &pending)?;
         return Ok(Settled::Unreadable);
-    }
+    };
     let new = corrections(&pending, tags);
     Ok(if db.resolve_tag_recheck(track_id, &new)? {
         Settled::Fixed
     } else {
         Settled::Kept
     })
+}
+
+/// 読めないファイルには、いまの手動の上書きが書いてあるかもしれない。上書きを変えたり解除したりした後で読んでも
+/// ファイルのキーと間違えないように、書いた文字として覚えておく。
+fn remember_override(db: &Database, track_id: i64, pending: &PendingTags) -> rusqlite::Result<()> {
+    match &pending.key {
+        Some(PendingKey {
+            user: Some(user),
+            written: None,
+            ..
+        }) => db.set_key_tag_written(track_id, tags::key_text(user).as_deref()),
+        _ => Ok(()),
+    }
 }
 
 /// 待っている項目のうち、ファイルのタグ `tags` から直すもの (規則はモジュールの説明の表)。
@@ -237,10 +280,37 @@ fn corrections(pending: &PendingTags, tags: RecheckTags) -> TagCorrections {
         tags.joined_genres
             .filter(|joined| is_first && joined != assumed)
     });
+    let (file_key, key_written) = match &pending.key {
+        Some(key) => split_keys(key, &tags.keys),
+        None => (None, None),
+    };
     TagCorrections {
         album_artist,
         genre,
         compilation: pending.compilation && tags.compilation,
+        file_key,
+        key_written,
+    }
+}
+
+/// ファイルのキーの値 `keys` を、(もとからあったキー, アプリが書いた文字) のどちらか一方にする。
+fn split_keys(app: &PendingKey, keys: &[String]) -> (Option<String>, Option<String>) {
+    if keys.is_empty() {
+        return (None, None);
+    }
+    let by_app = [
+        app.user.as_deref().and_then(tags::key_text),
+        app.analyzed
+            .as_deref()
+            .and_then(tags::key_name_to_initial_key),
+        app.written.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|text| keys.iter().all(|k| k == text));
+    match by_app {
+        Some(text) => (None, Some(text)),
+        None => (keys.iter().find_map(|k| tags::parse_key(k)), None),
     }
 }
 
@@ -295,9 +365,10 @@ pub(crate) mod tests {
     use crate::importer::tests::comp_wav;
     use crate::importer::{import_in_place, import_with_actions, read_source_tags};
     use crate::library::activity::{detail, undo, Journal, Recorded, Source, UndoOutcome};
+    use crate::library::edit::tests::analyze;
     use crate::library::edit::{apply_track_edit, check_edit, TrackEditOutcome};
     use crate::library_match::replace::{finalize_replacement, NewFile, OldFilePolicy};
-    use crate::metadata::tags::tests::{add_items, all_items, values};
+    use crate::metadata::tags::tests::{add_items, all_items, set_keys, values};
     use crate::models::{ImportActionItem, ItemAction, TrackEdit};
 
     const VA: &str = "Various Artists";
@@ -309,12 +380,13 @@ pub(crate) mod tests {
     ];
 
     /// 取り込み済みの曲を、v0.27.0 までの版で取り込んでから更新した直後の状態にする: アルバムアーティストは
-    /// アーティスト名、ジャンルは 1 つ目 (テストのジャンルは 1 語なので、最初のタグと同じ)、コンピレーションの印は
-    /// 無し。そのうえで、更新後の最初の起動と同じ手順で待ちに入れる。
+    /// アーティスト名、ジャンルは 1 つ目 (テストのジャンルは 1 語なので、最初のタグと同じ)、コンピレーションの印と
+    /// ファイルのキーは無し。そのうえで、更新後の最初の起動と同じ手順で待ちに入れる。
     fn make_legacy(db: &Database) {
         db.conn
             .execute_batch(&format!(
                 "UPDATE tracks SET album_artist = artist, compilation = 0,
+                     key_camelot_file = NULL, key_tag_written = NULL,
                      genre = substr(genre, 1, instr(genre || ' ', ' ') - 1);
                  UPDATE tracks SET search_text = {SEARCH_TEXT_EXPR};"
             ))
@@ -334,6 +406,15 @@ pub(crate) mod tests {
 
     fn memo() -> TrackEdit {
         edit(|e| e.comments = Some("memo".into()))
+    }
+
+    /// 手動の上書きを `key` にする (空なら解除)。
+    fn key(key: &str) -> TrackEdit {
+        edit(|e| e.key_camelot_user = Some(Some(key.into())))
+    }
+
+    fn text(v: &str) -> Option<String> {
+        Some(v.to_string())
     }
 
     /// 以前の版で取り込んだ 1 曲。アーティストは `Guest`、ファイルのアルバムアーティストは
@@ -396,6 +477,28 @@ pub(crate) mod tests {
 
         fn pending(&self) -> bool {
             self.db.pending_tags(self.id).unwrap().is_some()
+        }
+
+        /// (ファイルのキー, アプリが書いた文字)。
+        fn keys(&self) -> (Option<String>, Option<String>) {
+            let written = self.db.key_tag_written(self.id).unwrap();
+            (self.track().key_camelot_file, written)
+        }
+
+        /// ファイルのキーのタグ。
+        fn key_tags(&self) -> Vec<String> {
+            values(&self.file, ItemKey::InitialKey)
+        }
+
+        /// 以前の版で手動の上書き 9A を書いた曲。ファイルにもとからあったキーは無く、解析値は 8B。
+        fn with_override() -> (Self, Recorded) {
+            let t = Self::new(false);
+            analyze(&t.db, t.id, "8B");
+            let recorded = t.recorded_edit(&key("9A"));
+            assert_eq!(t.key_tags(), ["Em"]);
+            make_legacy(&t.db);
+            assert_eq!(t.keys(), (None, None));
+            (t, recorded)
         }
 
         /// ドライブを外す (ファイルを読めなくする)。
@@ -622,6 +725,205 @@ pub(crate) mod tests {
         }
     }
 
+    /// 手動の上書きや解析値があっても、ファイルのキーは DB に入る。ただし、アプリがそれを書いたときと同じ文字なら、
+    /// ファイルのキーにはせず文字だけを覚える (`8A` のようにアプリが書かない表記なら、同じキーでも入れる)。
+    #[test]
+    fn a_key_the_app_wrote_is_not_the_key_of_the_file() {
+        // (ファイルのキー, 手動の上書き, 解析値, 直した後の (ファイルのキー, アプリが書いた文字))
+        type Case = (
+            &'static [&'static str],
+            Option<&'static str>,
+            Option<&'static str>,
+            (Option<&'static str>, Option<&'static str>),
+        );
+        let cases: [Case; 12] = [
+            (&["5A"], None, None, (Some("5A"), None)),
+            (&["Cm"], None, Some("8B"), (Some("5A"), None)),
+            (&["5A"], Some("9A"), Some("8B"), (Some("5A"), None)),
+            // アプリが書いた値。上書きした後でまだ書けていなければ、前の解析値が残っている。
+            (&["C"], None, Some("8B"), (None, Some("C"))),
+            (&["Em"], Some("9A"), Some("8B"), (None, Some("Em"))),
+            (&["C"], Some("9A"), Some("8B"), (None, Some("C"))),
+            // 同じキーでも、アプリの表記ではない。
+            (&["8A"], None, Some("8A"), (Some("8A"), None)),
+            (&["Abm"], Some("1A"), None, (Some("1A"), None)),
+            // 値が 2 つ。アプリは 1 つしか書かない。
+            (&["C", "5A"], None, Some("8B"), (Some("8B"), None)),
+            // 解釈できない値は飛ばす。1 つも解釈できない・キーが無いなら何も入れない。
+            (&["8A/9A", "Cm"], None, None, (Some("5A"), None)),
+            (&["8A/9A"], None, Some("8B"), (None, None)),
+            (&[], Some("9A"), Some("8B"), (None, None)),
+        ];
+        for (tags, user, analyzed, (file_key, written)) in cases {
+            let dir = TempDir::new().unwrap();
+            let db = Database::open_memory().unwrap();
+            let file = dir.path().join("song.wav");
+            comp_wav(&file, "Song", "Guest", None);
+            set_keys(&file, tags);
+            let id = import_in_place(&db, &file).unwrap();
+            db.conn
+                .execute("UPDATE tracks SET key_camelot_user = ?1", [user])
+                .unwrap();
+            if let Some(key) = analyzed {
+                analyze(&db, id, key);
+            }
+            make_legacy(&db);
+            let bytes = std::fs::read(&file).unwrap();
+
+            let s = recheck_all(&db).unwrap();
+            let fixed = usize::from(file_key.is_some());
+            assert_eq!((s.pending, s.fixed, s.kept), (1, fixed, 1 - fixed));
+            let track = db.get_track_by_track_id(id).unwrap().unwrap();
+            assert_eq!(track.key_camelot_file.as_deref(), file_key, "{tags:?}");
+            let remembered = db.key_tag_written(id).unwrap();
+            assert_eq!(remembered.as_deref(), written, "{tags:?}");
+            assert_eq!(track.key_camelot_user.as_deref(), user);
+            assert_eq!(db.pending_tags(id).unwrap(), None);
+            assert!(std::fs::read(&file).unwrap() == bytes, "ファイルは変えない");
+        }
+    }
+
+    /// 以前の版で取り込んだ曲を編集しても、ファイルのキーは残る。以前の版がアプリの値を書いた曲では、解析し直した値に
+    /// 更新する。
+    #[test]
+    fn editing_a_waiting_track_keeps_the_key_of_the_file() {
+        for (tag, now, after) in [("5A", text("5A"), "5A"), ("C", None, "G")] {
+            let t = Legacy::with(false, &[(ItemKey::InitialKey, tag)]);
+            analyze(&t.db, t.id, "8B");
+            t.edit(&memo());
+            assert_eq!(t.key_tags(), [tag]);
+            assert_eq!(t.track().key_camelot_file, now);
+            analyze(&t.db, t.id, "9B");
+            t.edit(&memo());
+            assert_eq!(t.key_tags(), [after]);
+        }
+    }
+
+    /// 待っている曲の上書きを取り消しても、ファイルに残っている上書きの値をファイルのキーと間違えず、解析値に戻す。
+    #[test]
+    fn undoing_an_override_of_a_waiting_track_does_not_make_it_the_file_key() {
+        let (t, recorded) = Legacy::with_override();
+        t.undo(recorded.id);
+        assert_eq!(t.track().key_camelot_user, None);
+        assert_eq!(t.keys(), (None, text("C")));
+        assert_eq!(t.key_tags(), ["C"]);
+    }
+
+    /// ファイルを読めないあいだに上書きを取り消したり変えたりしても、あとで読んだときに、前の上書きをファイルのキーと
+    /// 間違えない。次の編集で、いまの値がファイルに入る。
+    #[test]
+    fn an_override_changed_while_the_file_is_away_is_still_recognized() {
+        type Change = fn(&Legacy, &Recorded);
+        let undo: Change = |t, recorded| t.undo(recorded.id);
+        let clear: Change = |t, _| {
+            t.edit(&key(""));
+        };
+        let replace: Change = |t, _| {
+            t.edit(&key("10A"));
+            t.edit(&key("11A"));
+        };
+        for (change, expected) in [(undo, "C"), (clear, "C"), (replace, "F#m")] {
+            let (t, recorded) = Legacy::with_override();
+            t.unplug();
+            change(&t, &recorded);
+            assert!(t.pending());
+            t.plug();
+            assert_eq!(recheck_all(&t.db).unwrap().unreadable, 0);
+            assert_eq!(t.keys(), (None, text("Em")));
+            t.edit(&memo());
+            assert_eq!(t.key_tags(), [expected]);
+        }
+    }
+
+    /// ファイルを読めないあいだに上書きした曲にも、読めるようになったらファイルのキーが入る。上書きを解除すると、その
+    /// キーに戻る。
+    #[test]
+    fn the_key_of_a_file_that_was_away_is_read_later() {
+        let t = Legacy::with(false, &[(ItemKey::InitialKey, "5A")]);
+        t.unplug();
+        t.edit(&key("9A"));
+        assert_eq!(recheck_all(&t.db).unwrap().unreadable, 1);
+        assert_eq!(t.track().key_camelot_file, None);
+        t.plug();
+        assert_eq!(recheck_all(&t.db).unwrap().fixed, 1);
+        assert_eq!(t.keys(), (text("5A"), None));
+        assert_eq!(t.key_tags(), ["5A"], "読み直しはファイルを変えない");
+        t.edit(&memo());
+        assert_eq!(t.key_tags(), ["Em"]);
+        t.edit(&key(""));
+        assert_eq!(t.key_tags(), ["Cm"]);
+    }
+
+    /// iTunes XML から新しく足した曲だけが待ちに入り、読み直しでファイルのキーが入る。場所の無い曲と、ライブラリに
+    /// もうある曲の取り込み直しでは入らない。
+    #[test]
+    fn tracks_added_from_xml_get_the_key_of_their_file() {
+        let dir = TempDir::new().unwrap();
+        let db = Database::open_memory().unwrap();
+        let import = |names: &[&str], modified: &str| {
+            let tracks: String = names
+                .iter()
+                .zip(1..)
+                .map(|(name, id)| {
+                    let location = match *name {
+                        "nowhere" => String::new(),
+                        name => {
+                            let file = dir.path().join(format!("{name}.wav"));
+                            crate::itunes_xml::writer::path_to_file_url(&file.to_string_lossy())
+                        }
+                    };
+                    format!(
+                        "<key>{id}</key><dict>
+                         <key>Track ID</key><integer>{id}</integer>
+                         <key>Persistent ID</key><string>{name}</string>
+                         <key>Name</key><string>{name}</string>
+                         <key>Date Modified</key><date>{modified}</date>
+                         <key>Location</key><string>{location}</string></dict>"
+                    )
+                })
+                .collect();
+            let xml = dir.path().join("library.xml");
+            std::fs::write(
+                &xml,
+                format!(
+                    r#"<plist version="1.0"><dict><key>Tracks</key><dict>{tracks}</dict>
+                       <key>Playlists</key><array></array></dict></plist>"#
+                ),
+            )
+            .unwrap();
+            crate::itunes_xml::parser::import_library(&xml.to_string_lossy(), &db).unwrap();
+        };
+        let track = |name: &str| {
+            db.get_tracks_by_persistent_ids(&[name.to_string()])
+                .unwrap()
+                .remove(0)
+        };
+        let waiting = || -> Vec<String> {
+            let ids = db.tag_recheck_track_ids().unwrap();
+            let tracks = db.get_tracks_by_ids(&ids).unwrap();
+            tracks.into_iter().map(|t| t.name.unwrap()).collect()
+        };
+        for (name, keys) in [("keyed", &["5A"][..]), ("plain", &[]), ("later", &["Em"])] {
+            let file = dir.path().join(format!("{name}.wav"));
+            comp_wav(&file, name, "Guest", None);
+            set_keys(&file, keys);
+        }
+
+        import(&["keyed", "plain", "nowhere"], "2026-01-01T00:00:00Z");
+        assert_eq!(waiting(), ["keyed", "plain"]);
+        assert_eq!(track("keyed").key_camelot_file, None);
+        let s = recheck_all(&db).unwrap();
+        assert_eq!((s.pending, s.fixed, s.kept), (2, 1, 1));
+        assert_eq!(track("keyed").key_camelot_file, text("5A"));
+        assert_eq!(track("plain").key_camelot_file, None);
+
+        import(&["keyed", "plain", "later"], "2026-02-01T00:00:00Z");
+        assert_eq!(waiting(), ["later"]);
+        assert_eq!(recheck_all(&db).unwrap().fixed, 1);
+        assert_eq!(track("later").key_camelot_file, text("9A"));
+        assert_eq!(track("keyed").key_camelot_file, text("5A"));
+    }
+
     /// DB の値がファイルのアーティストとも違えば代用値ではないので、ファイルの値で上書きしない。iTunes XML から
     /// 取り込んだ曲で、Shift_JIS を Latin-1 と宣言したタグが文字化けして読めても、正しい名前が残る。
     #[test]
@@ -791,9 +1093,12 @@ pub(crate) mod tests {
             e.album_artist = Some("Guest".into());
             e.compilation = Some(false);
         }));
-        assert!(!t.pending());
+        let waiting = t.db.pending_tags(t.id).unwrap().unwrap();
+        assert!(waiting.key.is_some());
+        assert_eq!((waiting.album_artist, waiting.compilation), (None, false));
         t.plug();
-        assert_eq!(recheck_all(&t.db).unwrap(), RecheckSummary::default());
+        let s = recheck_all(&t.db).unwrap();
+        assert_eq!((s.pending, s.fixed, s.kept), (1, 0, 1));
         t.edit(&memo());
         assert_eq!(t.album_artist(), "Guest");
         assert_eq!(file_album_artist(&t.file).as_deref(), Some("Guest"));
@@ -1139,6 +1444,41 @@ pub(crate) mod tests {
         assert_eq!(values_for_tags(&t.db, &t.track()), TagValues::default());
     }
 
+    /// ファイルのキーを確かめるのに失敗した曲では、手動の上書きも書かない (もとからあったキーが分からなくなる)。次に
+    /// 確かめられたときの編集で書く。
+    #[test]
+    fn a_failed_check_leaves_the_key_of_the_file() {
+        let t = Legacy::with(false, &[(ItemKey::InitialKey, "5A")]);
+        t.fail_checks();
+        t.edit(&key("9A"));
+        assert_eq!(t.key_tags(), ["5A"]);
+        let new = t.new_file(VA);
+        set_keys(&new, &["10A"]);
+        let placed = t.replace_with(&new);
+        assert_eq!(values(&placed, ItemKey::InitialKey), ["10A"]);
+        assert_eq!(t.keys(), (None, None));
+
+        t.db.conn.execute_batch("DROP TRIGGER boom;").unwrap();
+        t.edit(&memo());
+        assert_eq!(values(&placed, ItemKey::InitialKey), ["Em"]);
+        assert_eq!(t.keys(), (text("10A"), text("Em")));
+    }
+
+    /// いまのファイルを読めない曲の置き換えでは、新しいファイルのキーが解析値をアプリが書くときの文字と同じでも、
+    /// もとからあったキーとして DB に入れる。
+    #[test]
+    fn replacing_an_unreadable_file_takes_the_key_of_the_new_one() {
+        let t = Legacy::new(false);
+        analyze(&t.db, t.id, "8B");
+        t.unplug();
+        let new = t.new_file(VA);
+        set_keys(&new, &["C"]);
+        t.replace_with(&new);
+        assert_eq!(t.keys(), (text("8B"), None));
+        t.edit(&memo());
+        assert_eq!(values(&new, ItemKey::InitialKey), ["C"]);
+    }
+
     /// ジャンルを確かめるのに失敗した曲は、ジャンルタグの操作では変えない (足し引きの元の値が分からない)。
     #[test]
     fn a_failed_check_skips_the_genre_tag_edit() {
@@ -1172,11 +1512,11 @@ pub(crate) mod tests {
             // 読めない曲だけなら知らせない (待ちに残る)。
             let away = dir.path().join("away.wav");
             std::fs::rename(&f, &away).unwrap();
-            startup_recheck(&ctx);
+            recheck_and_notify(&ctx);
             assert!(events.try_recv().is_err());
             std::fs::rename(&away, &f).unwrap();
 
-            startup_recheck(&ctx);
+            recheck_and_notify(&ctx);
             let ev = events.try_recv().unwrap();
             assert_eq!(ev.event, "library-changed");
             assert_eq!(ev.data, serde_json::json!({ "playlistId": null }));
@@ -1184,7 +1524,7 @@ pub(crate) mod tests {
             let t = db.get_track_by_track_id(id).unwrap().unwrap();
             assert_eq!(t.album_artist.as_deref(), Some(VA));
 
-            startup_recheck(&ctx);
+            recheck_and_notify(&ctx);
             assert!(events.try_recv().is_err(), "2 回目は待っている曲が無い");
         }
     }

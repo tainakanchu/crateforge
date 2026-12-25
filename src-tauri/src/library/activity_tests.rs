@@ -1830,6 +1830,51 @@ fn sort_field_edit_is_recorded_and_undone() {
     assert_eq!(tags.sort.album.as_deref(), Some("たぐのよみ"), "untouched");
 }
 
+/// キーの上書きを取り消すと、ファイルのタグも、ファイルのキー、無ければ解析値に戻り、どちらも無ければ消える。解除を
+/// 取り消すと、上書きした値に戻る。
+#[test]
+fn undoing_a_key_override_restores_the_key_in_the_file() {
+    use crate::library::edit::tests::analyze;
+    use crate::metadata::tags::tests::{sample_files, set_keys, values};
+    let set_key = |db: &Database, id: i64, key: Option<&str>| {
+        let mut j = desktop();
+        let e = edit(|e| e.key_camelot_user = Some(key.map(str::to_string)));
+        j.apply_track_edit(db, id, &e).unwrap().unwrap();
+        j.commit(db).unwrap()
+    };
+    for (keys, analyzed, restored) in [
+        (&["5A"][..], Some("8B"), &["Cm"][..]),
+        (&[], Some("8B"), &["C"]),
+        (&[], None, &[]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let files = sample_files(tmp.path());
+        // WAV (ID3v2) と FLAC (Vorbis コメント)。
+        for f in [&files[0], &files[2]] {
+            set_keys(f, keys);
+            let db = Database::open_memory().unwrap();
+            let id = crate::importer::import_in_place(&db, f).unwrap();
+            if let Some(key) = analyzed {
+                analyze(&db, id, key);
+            }
+            let tags = || values(f, lofty::tag::ItemKey::InitialKey);
+            let imported = track(&db, id).key_camelot_file;
+
+            let set = set_key(&db, id, Some("9A"));
+            assert_eq!(tags(), ["Em"], "{f:?}");
+            undo_ok(&db, set.id);
+            assert_eq!(tags(), restored, "{f:?}");
+            assert_eq!(track(&db, id).key_camelot_file, imported);
+
+            set_key(&db, id, Some("9A"));
+            let cleared = set_key(&db, id, None);
+            assert_eq!(tags(), restored, "{f:?}");
+            undo_ok(&db, cleared.id);
+            assert_eq!(tags(), ["Em"], "{f:?}");
+        }
+    }
+}
+
 fn location_of(db: &Database, id: i64) -> String {
     track(db, id).location_path.unwrap_or_default()
 }

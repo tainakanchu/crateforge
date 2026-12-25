@@ -36,7 +36,7 @@ function fmtSigned(n: number, digits: number): string {
 /**
  * base と hit の解析差分から表示用チップを最大 maxChips 個返す。
  * 優先度: Key → BPM → Energy → Harmonic → Distance。
- * keyCamelot には実効キー (手動上書き ?? 解析値) を渡す。Key チップは notation で表示する。
+ * keyCamelot には実効キー (手動上書き ?? ファイルのキー ?? 解析値) を渡す。Key チップは notation で表示する。
  */
 export function buildSimilarReasons(
   base: SimilarFeatureSlice,

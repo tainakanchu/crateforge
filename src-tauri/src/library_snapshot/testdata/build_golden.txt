@@ -29,7 +29,7 @@ playlists/<folder>/<name>.json  プレイリストごとの曲順 { schema_versi
 `artists[].albums[].tracks[]` に曲が入ります。アルバムは `title`, `album_artist`, `year`, `compilation`, `genre` (全曲共通のとき) を持ちます。
 曲のフィールド: `persistent_id` (曲の同一性), `name`, `artist` (グループ名と違うとき), `composer`, `genre`, `grouping`, `year`,
 `disc` ("1/2"), `track` ("3/12"), `duration_ms`, `rating` (0-100), `date_added`,
-`bpm`, `key` (Camelot), `analysis` ({bpm, key, energy, loudness_lufs}), `tags` ("namespace:value"), `comments`,
+`bpm`, `key` (Camelot。手動の上書き → ファイルのタグ → 解析値の順で最初にあるもの), `analysis` (解析値。{bpm, key, energy, loudness_lufs}), `tags` ("namespace:value"), `comments`,
 `codec`, `bitrate_kbps`, `sample_rate_hz`, `bit_depth`, `disabled`, `missing` (ファイルが見つからない)。
 
 再生回数・スキップ回数・最終再生日時・ファイルサイズは含みません (聴くたび・タグを書き戻すたびに差分が出るため)。

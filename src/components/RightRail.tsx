@@ -298,7 +298,7 @@ export function RightRail({
   const baseAnalysis = similarBaseId != null
     ? analysisByTrack.get(similarBaseId) ?? null
     : null;
-  // Similar 基準曲の実効キー (手動上書き ?? 解析値, #172)。
+  // Similar 基準曲の実効キー (手動上書き ?? ファイルのキー ?? 解析値, #172)。
   const baseKey = effectiveKeyCamelot(similarBase, baseAnalysis);
   const showRichMeta = rightRailWidth >= 420;
 

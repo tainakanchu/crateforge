@@ -122,6 +122,7 @@ fn new_analysis(track_id: i64, like: i64) -> TrackAnalysis {
         key_camelot: Some(key),
         key_name: None,
         key_camelot_user: None,
+        key_camelot_file: None,
         energy,
         loudness_lufs: None,
         replaygain_db: None,
@@ -490,7 +491,7 @@ fn works_without_generation_table() {
         .execute_batch(
             "DROP TRIGGER cg_analysis_insert; DROP TRIGGER cg_analysis_update_v2;
              DROP TRIGGER cg_analysis_delete; DROP TRIGGER cg_tracks_insert;
-             DROP TRIGGER cg_tracks_delete; DROP TRIGGER cg_tracks_update_analysis_v2;
+             DROP TRIGGER cg_tracks_delete; DROP TRIGGER cg_tracks_update_analysis_v3;
              DROP TABLE cache_generation;",
         )
         .unwrap();
@@ -517,6 +518,46 @@ fn hit_ids(db: &Database, base: i64, opts: &SimilarOpts) -> Vec<i64> {
         .into_iter()
         .map(|h| h.track.track_id)
         .collect()
+}
+
+/// Key 互換の Similar は、手動の上書き > ファイルのキー > 解析値 の順で最初にあるキーで絞る
+/// (基準の曲も候補も)。ファイルのキーが変わればキャッシュからではなく新しい値で答える。
+#[test]
+fn similar_key_filter_uses_override_then_file_key_then_analysis() {
+    let db = Database::open_memory().unwrap();
+    db.conn
+        .execute_batch(
+            "INSERT INTO tracks (track_id, persistent_id, name, file_exists)
+             VALUES (1, 'P1', 'base', 1), (2, 'P2', 'near', 1), (3, 'P3', 'far', 1);
+             INSERT INTO track_analysis
+                 (persistent_id, track_id, version, analyzed_at, key_camelot, vector)
+             VALUES ('P1', 1, 2, 't', '8A', '[0.0]'), ('P2', 2, 2, 't', '8A', '[0.1]'),
+                    ('P3', 3, 2, 't', '3B', '[0.2]');",
+        )
+        .unwrap();
+    let hits = || {
+        let keyed = SimilarOpts {
+            key_compatible: true,
+            ..Default::default()
+        };
+        hit_ids(&db, 1, &keyed)
+    };
+    let set_file_key = |id: i64, key: &str| {
+        db.conn
+            .execute(
+                "UPDATE tracks SET key_camelot_file = ?2 WHERE track_id = ?1",
+                rusqlite::params![id, key],
+            )
+            .unwrap();
+    };
+    assert_eq!(hits(), vec![2]);
+    set_file_key(2, "3B");
+    set_file_key(3, "8A");
+    assert_eq!(hits(), vec![3]);
+    set_key_override(&db, 3, Some("3B"));
+    assert_eq!(hits(), Vec::<i64>::new());
+    set_file_key(1, "3B");
+    assert_eq!(hits(), vec![2, 3]);
 }
 
 /// 未解析の曲を解析すると他の曲の Similar に出る / Key 上書きが Key 互換の Similar と
@@ -1018,7 +1059,7 @@ fn analysis_cache_bench() {
             .execute_batch(
                 "DROP TRIGGER cg_analysis_insert; DROP TRIGGER cg_analysis_update_v2;
                  DROP TRIGGER cg_analysis_delete; DROP TRIGGER cg_tracks_insert;
-                 DROP TRIGGER cg_tracks_delete; DROP TRIGGER cg_tracks_update_analysis_v2;",
+                 DROP TRIGGER cg_tracks_delete; DROP TRIGGER cg_tracks_update_analysis_v3;",
             )
             .unwrap();
     };
@@ -1058,6 +1099,7 @@ fn analysis_cache_bench() {
             key_camelot: Some(camelot(id)),
             key_name: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             energy: Some(val(id, 98)),
             loudness_lufs: Some(-9.0),
             replaygain_db: Some(-3.0),

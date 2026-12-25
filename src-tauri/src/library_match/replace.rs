@@ -5,12 +5,15 @@
 //!
 //! 0. 以前の版が取り込みで読み落とした値があるかもしれない曲は、旧ファイル (読めなければ新ファイル) のタグで
 //!    DB の値を確かめる ([`crate::library::tag_recheck`]。この後で失敗しても戻さない)。
-//! 1. 既存行のメタデータ (ユーザー編集が優先) を新ファイルのタグへ書く。
+//! 1. 既存行のメタデータ (ユーザー編集が優先) を新ファイルのタグへ書く。キーは、手動の上書きかファイルのキーが
+//!    既存行にあれば書き、解析値しか無ければ、新ファイルにキーが無いときだけ書く。旧ファイルのキーを写してある
+//!    新ファイル (変換) では、編集と同じく、手動の上書きだけがそのキーを書き換える。
 //! 2. 旧ファイルのアートワークが読めれば新ファイルへ埋め込む。
 //! 3. 新ファイルから長さ・技術メタデータを読む。
 //! 4. 旧ファイルは消さずに `_replaced/<YYYYMMDD>/` へ退避する
 //!    (他の曲も参照していれば触らない / 無ければ何もしない)。
-//! 5. 既存行を 1 トランザクションで新ファイルへ付け替え、解析結果を消す。
+//! 5. 既存行を 1 トランザクションで新ファイルへ付け替え、解析結果を消す。新ファイルにもとからあったキーは、既存行に
+//!    ファイルのキーが無ければ入れる。
 //!
 //! どこかで失敗したら、自分で作った新ファイルを消し、退避した旧ファイルを戻して
 //! 既存行・旧ファイルには手を付けていない状態でエラーを返す。
@@ -25,12 +28,13 @@ use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use serde::Serialize;
 
+use crate::db::duplicates::ReplacedKey;
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
 use crate::library::tag_recheck;
 use crate::metadata::{tags, tech};
 use crate::models::Track;
-use crate::organizer;
+use crate::organizer::{self, KeyTag};
 
 /// 置き換えた旧ファイルの扱い。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -207,9 +211,35 @@ pub fn finalize_replacement(
 
     // 1. 既存行のメタデータを新ファイルのタグへ (ユーザー編集が MB / 元タグより優先)。
     let analysis = db.get_analysis(track_id).ok().flatten();
-    let key =
-        organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
     let checked = tag_recheck::values_for_tags(db, &track);
+    let keys_in = |path: &Path| -> Vec<String> {
+        crate::importer::read_recheck_tags(path)
+            .map(|t| t.keys)
+            .unwrap_or_default()
+    };
+    // 新ファイルにもとからあるキーは、書き換える前に読む (読めないファイルなら、下の書き込みが失敗する)。
+    let new_keys = keys_in(&new_path);
+    // 変換は旧ファイルのタグを写す。取り込んだ後にほかのアプリが旧ファイルへ書いたキーかもしれないので、
+    // ライブラリにあるファイルのキーでは書き換えない。
+    let copied = old_exists && old_path.as_deref().map(keys_in).as_ref() == Some(&new_keys);
+    // 写したキーは、アプリが旧ファイルに書いた値のこともある。それは、もとからあるキーではない。
+    let key_by_app = db
+        .key_tag_written(track_id)
+        .ok()
+        .flatten()
+        .filter(|text| !new_keys.is_empty() && new_keys.iter().all(|k| k == text));
+    let file_key = match key_by_app {
+        None if checked.key => new_keys.iter().find_map(|k| tags::parse_key(k)),
+        _ => None,
+    };
+    let key = organizer::effective_initial_key(track.own_key(), analysis.as_ref())
+        .filter(|_| checked.key)
+        .map(|value| organizer::KeyWrite {
+            value: Some(value),
+            forced: track.key_camelot_user.is_some()
+                || (track.key_camelot_file.is_some() && !copied),
+            written: key_by_app.clone(),
+        });
     let w = organizer::TagWrite {
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
@@ -232,10 +262,20 @@ pub fn finalize_replacement(
         sort_album: track.sort_album.as_deref().filter(|s| !s.is_empty()),
         sort_album_artist: track.sort_album_artist.as_deref().filter(|s| !s.is_empty()),
     };
-    if let Err(e) = organizer::write_tags(&new_path, &w) {
-        cleanup(&new_path);
-        return Err(format!("タグを書き込めませんでした: {e}"));
-    }
+    let key_tag = match organizer::write_tags(&new_path, &w) {
+        Ok(k) => k,
+        Err(e) => {
+            cleanup(&new_path);
+            return Err(format!("タグを書き込めませんでした: {e}"));
+        }
+    };
+    let new_key = ReplacedKey {
+        file_key,
+        written: match key_tag {
+            KeyTag::Rewritten(text) => text,
+            KeyTag::Untouched => key_by_app,
+        },
+    };
 
     // 2. アートワーク: 旧ファイルから読めれば引き継ぐ (読めなければ新ファイルのまま)。
     if old_exists {
@@ -302,6 +342,7 @@ pub fn finalize_replacement(
         &path_to_file_url(&new_str),
         duration_ms,
         &tech_meta,
+        &new_key,
     ) {
         // 新ファイルを片付けてから旧ファイルを戻す (新ファイルが旧ファイルの名前へ改名済みの
         // ことがあるので、逆順だと戻した旧ファイルを消してしまう)。
@@ -332,6 +373,7 @@ pub fn finalize_replacement(
                                     &path_to_file_url(&d_str),
                                     duration_ms,
                                     &tech_meta,
+                                    &new_key,
                                 )
                                 .is_ok()
                             {
@@ -375,6 +417,9 @@ fn move_to_replaced(old: &Path, library_root: Option<&Path>) -> Result<PathBuf, 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::library::edit::tests::analyze;
+    use crate::metadata::tags::tests::{set_keys, values};
+    use lofty::tag::ItemKey;
     use tempfile::TempDir;
 
     /// lofty が読める最小の PCM WAV (16bit / mono / 8kHz、`secs` 秒の無音)。
@@ -564,6 +609,178 @@ pub(crate) mod tests {
         let tag = tagged.primary_tag().or_else(|| tagged.first_tag()).unwrap();
         use lofty::tag::Accessor;
         assert_eq!(tag.title().as_deref(), Some("Song (my edit)"));
+    }
+
+    /// 置き換えた後のキー: 手動の上書きかファイルのキーがライブラリにあれば、新しいファイルに入れる。解析値しか無ければ、
+    /// 新しいファイルにもとからあるキーを残して DB に入れ、無いときだけ解析値を書く。変換で旧ファイルから写したキーは
+    /// 編集と同じ扱いで、書き換えるのは手動の上書きと、アプリが前に書いた値の更新だけ。
+    #[test]
+    fn replace_writes_the_library_key_or_takes_the_new_files_key() {
+        /// ライブラリの (手動の上書き, ファイルのキー, 解析値, アプリが旧ファイルに書いた文字)。
+        type Library = [Option<&'static str>; 4];
+        /// 置き換えた後の (新しいファイルのタグ, DB のファイルのキー, アプリが書いた文字)。
+        type Outcome = (
+            &'static [&'static str],
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let cases: [(Library, &[&str], Outcome); 8] = [
+            // 手動の上書き。ファイルのキーは別の列なので、DB に無ければ新しいファイルから入れる。
+            (
+                [Some("9A"), None, Some("8B"), None],
+                &["5A"],
+                (&["Em"], Some("5A"), Some("Em")),
+            ),
+            (
+                [Some("9A"), Some("10A"), None, None],
+                &["5A"],
+                (&["Em"], Some("10A"), Some("Em")),
+            ),
+            // ファイルのキー。
+            (
+                [None, Some("5A"), Some("8B"), None],
+                &["8A"],
+                (&["Cm"], Some("5A"), Some("Cm")),
+            ),
+            (
+                [None, Some("5A"), None, None],
+                &[],
+                (&["Cm"], Some("5A"), Some("Cm")),
+            ),
+            // 解析値だけ。
+            (
+                [None, None, Some("8B"), None],
+                &["5A"],
+                (&["5A"], Some("5A"), None),
+            ),
+            (
+                [None, None, Some("8B"), None],
+                &["8A/9A"],
+                (&["8A/9A"], None, None),
+            ),
+            (
+                [None, None, Some("8B"), None],
+                &[],
+                (&["C"], None, Some("C")),
+            ),
+            (
+                [None, None, None, None],
+                &["5A"],
+                (&["5A"], Some("5A"), None),
+            ),
+        ];
+        // 前に書いた文字は、旧ファイルのもの。別のキーのある新しいファイルには残さない。
+        let other_file: (Library, &[&str], &[&str], Outcome) = (
+            [None, None, Some("8B"), Some("C")],
+            &["C"],
+            &["5A"],
+            (&["5A"], Some("5A"), None),
+        );
+        // 変換で旧ファイルから写したキー。
+        let copied: [(Library, &[&str], Outcome); 8] = [
+            (
+                [None, Some("5A"), Some("8B"), None],
+                &["5A"],
+                (&["5A"], Some("5A"), None),
+            ),
+            // 取り込んだ後にほかのアプリが変えたキーは残す。手動の上書きは書く。
+            (
+                [None, Some("5A"), Some("8B"), None],
+                &["10A"],
+                (&["10A"], Some("5A"), None),
+            ),
+            (
+                [Some("9A"), Some("5A"), Some("8B"), None],
+                &["10A"],
+                (&["Em"], Some("5A"), Some("Em")),
+            ),
+            (
+                [None, None, Some("8B"), None],
+                &["10A"],
+                (&["10A"], Some("10A"), None),
+            ),
+            // アプリが旧ファイルに書いた値は、もとからあったキーではない。いまの値が違えば更新し、無ければ残す。
+            (
+                [Some("9A"), None, Some("8B"), Some("Em")],
+                &["Em"],
+                (&["Em"], None, Some("Em")),
+            ),
+            (
+                [None, Some("5A"), None, Some("Em")],
+                &["Em"],
+                (&["Cm"], Some("5A"), Some("Cm")),
+            ),
+            (
+                [None, None, Some("9B"), Some("C")],
+                &["C"],
+                (&["G"], None, Some("G")),
+            ),
+            (
+                [None, None, None, Some("C")],
+                &["C"],
+                (&["C"], None, Some("C")),
+            ),
+        ];
+        let cases = cases
+            .into_iter()
+            .map(|(library, new_keys, outcome)| (library, &[][..], new_keys, outcome))
+            .chain([other_file])
+            .chain(copied.map(|(library, keys, outcome)| (library, keys, keys, outcome)));
+        let trash: TrashFn = &|p| std::fs::remove_file(p).map_err(|e| e.to_string());
+        for ([user, file_key, analyzed, written], old_keys, new_keys, outcome) in cases {
+            for old_policy in [OldFilePolicy::MoveToReplaced, OldFilePolicy::Trash(trash)] {
+                let f = fixture();
+                f.db.conn
+                    .execute(
+                        "UPDATE tracks SET key_camelot_user = ?1, key_camelot_file = ?2,
+                                           key_tag_written = ?3",
+                        [user, file_key, written],
+                    )
+                    .unwrap();
+                if let Some(key) = analyzed {
+                    analyze(&f.db, f.track_id, key);
+                }
+                set_keys(&f.old, old_keys);
+                // 旧ファイルと同じ名前にしたいので、旧ファイルが退いた後で改名される。
+                let staged = f.old.with_file_name("01 Song (2).wav");
+                write_wav(&staged, 20);
+                set_keys(&staged, new_keys);
+                let out = finalize_replacement(
+                    &f.db,
+                    f.track_id,
+                    NewFile {
+                        path: staged,
+                        owned: true,
+                        desired: Some(f.old.clone()),
+                        library_root: Some(&f.root),
+                        old_policy,
+                    },
+                )
+                .unwrap();
+                assert_eq!(Path::new(&out.new_path), f.old);
+                let keys = || {
+                    let track = f.db.get_track_by_track_id(f.track_id).unwrap().unwrap();
+                    let written = f.db.key_tag_written(f.track_id).unwrap();
+                    let tags = values(&f.old, ItemKey::InitialKey);
+                    (tags, track.key_camelot_file, written)
+                };
+                let expected = (
+                    outcome.0.iter().map(|k| k.to_string()).collect(),
+                    outcome.1.map(str::to_string),
+                    outcome.2.map(str::to_string),
+                );
+                assert_eq!(keys(), expected, "{new_keys:?}");
+
+                // 置き換えで解析結果は消えるが、次の編集でもキーは変わらない。
+                let edit = crate::models::TrackEdit {
+                    comments: Some("memo".into()),
+                    ..Default::default()
+                };
+                crate::library::edit::apply_track_edit(&f.db, f.track_id, &edit).unwrap();
+                assert_eq!(values(&f.old, ItemKey::Comment), ["memo"]);
+                assert_eq!(keys(), expected, "{new_keys:?}");
+            }
+        }
     }
 
     #[test]

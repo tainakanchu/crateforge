@@ -70,13 +70,14 @@ fn library() -> Database {
     let bpms: [Option<i64>; 6] = [None, Some(0), Some(120), Some(126), Some(128), Some(140)];
     let years: [Option<i64>; 5] = [None, Some(1997), Some(2001), Some(2015), Some(2020)];
     let keys_user = [None, None, Some("8A"), None, Some("3B")];
+    let keys_file = [None, Some("5A"), None, Some("8A")];
     for i in 0..90_i64 {
         let u = i as usize;
         db.conn
             .execute(
                 "INSERT INTO tracks (track_id, name, artist, album, album_artist, genre, year, \
-                 rating, comments, file_exists, bpm, key_camelot_user)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 rating, comments, file_exists, bpm, key_camelot_user, key_camelot_file)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     i + 1,
                     names[u % names.len()],
@@ -90,6 +91,7 @@ fn library() -> Database {
                     i64::from(u % 7 != 3),
                     bpms[(u / 2) % bpms.len()],
                     keys_user[u % keys_user.len()],
+                    keys_file[u % keys_file.len()],
                 ],
             )
             .unwrap();
@@ -176,6 +178,7 @@ fn queries() -> Vec<String> {
         "key:Am",
         "key:1m",
         "key:3B",
+        "key:5A",
         "key:compat:8A",
         "key:compat:12b",
         "analyzed:yes",

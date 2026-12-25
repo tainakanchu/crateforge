@@ -46,7 +46,7 @@ GET/DELETE では `<path>` の後ろに `key=value` を並べると `curl -G --d
   - `year:2015` / `year:2010-2019` — 年（範囲は両端含む）。
   - `rating:` — **★（0〜5、0.5 刻み）で指定**（0–100 ではない）。`rating:4`（rating 80〜99。整数 n は n〜n.5 星）、`rating:4.0`（ちょうど 4 星）、`rating:3.5-5`、`rating:>=3`、`rating:<2`、`rating:0`（rating 0〜19。未評価も含む）。`rating:>3` は 4 星以上（3.5 星は含まない）。
   - `bpm:120-128` / `bpm:124`（単一値は ±2）。解析 BPM があればそれを、無ければ曲の BPM タグを見る。
-  - `key:8A` — 実効キー（手動上書き ?? 解析値）の一致。Camelot（`8A`）/ Open Key（`1m`）/ 通常表記（`Am`, `F#m`, `Db`）のいずれでも可。`key:compat:8A` で 8A とハーモニック互換なキー（同キー・平行調・ホイール ±1）をまとめて指定。
+  - `key:8A` — 実効キー（手動上書き ?? ファイルのキー ?? 解析値）の一致。Camelot（`8A`）/ Open Key（`1m`）/ 通常表記（`Am`, `F#m`, `Db`）のいずれでも可。`key:compat:8A` で 8A とハーモニック互換なキー（同キー・平行調・ホイール ±1）をまとめて指定。
   - `energy:0.6-0.9` / `energy:0.7`（単一値は ±0.05）。1 より大きい値はパーセントとみなす（`energy:60-90` = 0.6〜0.9）。解析済みの曲のみ該当。
   - `analyzed:yes` / `analyzed:no`。
   - `tag:bridge`（first-class Tag の value 完全一致、namespace 問わず）/ `tag:mood:dreamy`（namespace + value 完全一致）。大文字小文字は区別しない。
@@ -60,7 +60,7 @@ crate-api.sh GET /api/tracks q="energy:0.6-0.9 bpm:120-126" limit=200
 crate-api.sh GET /api/tracks q=有你的世界 genre=House limit=200
 crate-api.sh GET /api/tracks q="key:compat:8A rating:>=3" limit=200
 ```
-返り値: `Track[]`。`Track` の主なフィールド: `trackId, persistentId, name, artist, albumArtist, composer, album, genre, year, rating(0-100), playCount, bpm, comments, totalTimeMs, dateAdded, lastPlayed, keyCamelotUser, locationPath, fileExists` ほか（`bitrateKbps` `sampleRateHz` `codec` などの技術メタデータ、並べ替え用の読み `sortName` `sortArtist` `sortAlbum` `sortAlbumArtist`（未設定は `null`）も含む）。
+返り値: `Track[]`。`Track` の主なフィールド: `trackId, persistentId, name, artist, albumArtist, composer, album, genre, year, rating(0-100), playCount, bpm, comments, totalTimeMs, dateAdded, lastPlayed, keyCamelotUser, keyCamelotFile, locationPath, fileExists` ほか（`bitrateKbps` `sampleRateHz` `codec` などの技術メタデータ、並べ替え用の読み `sortName` `sortArtist` `sortAlbum` `sortAlbumArtist`（未設定は `null`）も含む）。
 **曲の指定は常に `trackId`**（パス・ボディとも）。`Track.id` は **`trackId` の非推奨の別名**（値は trackId と同じ）で、以前のサーバーは内部の行 id を返していた（`trackId` とは別の値。API に渡すと無関係な曲を指す）。新しく書くクライアントは `id` を読まないこと。
 
 ### `GET /api/tracks/{trackId}`
@@ -72,17 +72,18 @@ crate-api.sh GET /api/tracks q="key:compat:8A rating:>=3" limit=200
 ### `POST /api/tracks/lookup`
 ボディ `{ "persistentIds": [String,...] }` → `Track[]`（`Track.persistentId` で解決。入力順を保持、見つからないものはスキップ）。DB を変更しない読み取り API。
 `Track.keyCamelotUser`（Key の手動上書き）は常に入る（`null` = 上書きなし）。キー自体が無いのは v0.13.0 より前のサーバー。サーバー間同期はこの値をユーザー編集の項目として運び、`POST /api/analysis/lookup` の解析値には混ぜない。
+`Track.keyCamelotFile` はファイルのタグから読んだキー（Camelot。無ければ `null`）。読み取り専用で、`PATCH` では編集できない。
 
 ### `GET /api/tracks/{trackId}/analysis`
 `TrackAnalysis | null`（未解析は `null`, 200）。
 `{ trackId, version, analyzedAt, bpm, keyCamelot("8A"), keyName("A minor"), energy(0..1), loudnessLufs, replaygainDb, vector, peaks }`。
-`keyCamelot` / `keyName` は**実効キー**（ユーザーの手動上書き `keyCamelotUser` があればそれ、無ければ解析値）。`vector`（類似度用特徴量）と `peaks`（波形）は選曲には通常不要。
+`keyCamelot` / `keyName` は**実効キー**（手動上書き `keyCamelotUser`、ファイルのキー `keyCamelotFile`、解析値の順で最初にあるもの）。`vector`（類似度用特徴量）と `peaks`（波形）は選曲には通常不要。
 
 ### `POST /api/analysis/lookup`
 ボディ `{ "persistentIds": [String,...], "includePeaks"?: bool }` → 解析済みの曲だけを入力順で返す配列（未解析・不明な ID はスキップ）
 `{ persistentId, trackId, version, analyzedAt, bpm, keyCamelot, keyName, energy, loudnessLufs, replaygainDb, vector, peaks? }[]`（`peaks` は `includePeaks=true` のときのみ）。
 複数曲の解析値を 1 リクエストでまとめて取れる（`persistentId` は `Track.persistentId`）。DB を変更しない読み取り API。
-注意: こちらの `keyCamelot` / `keyName` は**解析値そのまま**（手動上書きは反映されない。実効キーが要るなら `GET /api/tracks/{trackId}/analysis` か `Track.keyCamelotUser` を併用）。
+注意: こちらの `keyCamelot` / `keyName` は**解析値そのまま**（手動上書きもファイルのキーも反映されない。実効キーが要るなら `GET /api/tracks/{trackId}/analysis` か `Track.keyCamelotUser` / `Track.keyCamelotFile` を併用）。
 
 ### `GET /api/tracks/{trackId}/similar`
 クエリ: `limit`(既定25), `bpmTol`（基準 BPM に対する**割合**の許容差）, `keyCompatible`(bool, 既定 false。Camelot 互換キーのみ), `energyTol`（0..1 の絶対差）。
@@ -217,8 +218,9 @@ crate-api.sh POST /api/tracks/genre-tags/add '{"trackIds":[12,7],"tag":"台語"}
 - 数値: `year` / `bpm` / `trackNumber` / `trackCount` / `discNumber` / `discCount` / `playCount` / `skipCount`（`null` で値をクリア）。`rating`(0-100。**範囲外は `400`** でそのリクエストでは何も更新されない。一括 `PATCH /api/tracks` も同じ)。`rating` だけを変えた場合 `dateModified` は進まない。
 - 真偽: `compilation` / `disabled`。
 - 並べ替え用の読み: `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist`（iTunes の Sort Name など。前後の空白は落とし、`""` で未設定に戻す。`null` は据え置き）。
-- `keyCamelotUser` — Key の手動上書き（Camelot 表記, 例 `"8A"`）。`null` で解除（解析値に戻る）。Camelot として解釈できない値は `400`（そのリクエストでは何も更新されない。一括 `PATCH /api/tracks` も同じ）。
-- ファイルタグへ書き戻すのは、更新後の 曲名・artist・albumArtist・composer・album・genre・comments・year・トラック/ディスク番号と総数・compilation・BPM（曲の BPM、未設定なら解析 BPM）・Key（実効キーを `Am` 等の音楽表記で）・並べ替え用の読み（ID3 TSOT/TSOP/TSOA/TSO2 など。そのリクエストで `""` にした読みはタグからも消す）。**`rating` / `disabled` / `playCount` / `skipCount` はファイルには書かれない**（DB のみ）。ファイルの値が既に同じ項目には手を付けない（複数のアーティスト・ジャンルなどは、その項目を変えない限り残る）。
+- `keyCamelotUser` — Key の手動上書き（Camelot 表記, 例 `"8A"`）。`null` で上書きを解除（ファイルのキー、無ければ解析値に戻る）。Camelot として解釈できない値は `400`（そのリクエストでは何も更新されない。一括 `PATCH /api/tracks` も同じ）。
+- ファイルタグへ書き戻すのは、更新後の 曲名・artist・albumArtist・composer・album・genre・comments・year・トラック/ディスク番号と総数・compilation・BPM（曲の BPM、未設定なら解析 BPM）・Key（下記）・並べ替え用の読み（ID3 TSOT/TSOP/TSOA/TSO2 など。そのリクエストで `""` にした読みはタグからも消す）。**`rating` / `disabled` / `playCount` / `skipCount` はファイルには書かれない**（DB のみ）。ファイルの値が既に同じ項目には手を付けない（複数のアーティスト・ジャンルなどは、その項目を変えない限り残る）。
+- Key の書き戻し: 手動上書きは `Am` 等の音楽表記で書く。解析値はキーの無いファイルにだけ書き、ファイルにもとからあるキーやほかのアプリが書いたキーは残す。同じキーで表記だけが違うときも書き換えない。アプリが前に書いた値は、上書きの解除や解析値の変化に合わせて書き直す。
 → `{ "track": Track, "fileWriteFailed": bool, "relocateFailed": bool }`（更新後の全フィールド。移動した場合 `locationPath` は新パス）。存在しない trackId は `404`。
 ```
 # genre をまるごと置換 + ★5 を付ける

@@ -371,6 +371,8 @@ pub(crate) struct FileTags {
     pub compilation: bool,
     pub total_time_ms: Option<i64>,
     pub bpm: Option<i64>,
+    /// キー (Camelot。[`tags::read_key`])。
+    pub key: Option<String>,
     pub grouping: Option<String>,
     /// 並べ替え用の読み (#156。ID3 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・
     /// Vorbis TITLESORT/ARTISTSORT/ALBUMSORT/ALBUMARTISTSORT)。挿入後に埋める。
@@ -427,6 +429,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
 
     // BPM タグ (TBPM/tmpo/Vorbis BPM)。挿入後に set_track_bpm で埋める。
     let bpm = tag.and_then(read_bpm);
+    let key = tag.and_then(tags::read_key);
     // グルーピング (ID3 GRP1/TIT1・MP4 ©grp・Vorbis GROUPING)。挿入後に埋める。
     let grouping = tag.and_then(read_grouping);
     let sort = tag.map(read_sort_fields).unwrap_or_default();
@@ -452,6 +455,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
         compilation,
         total_time_ms,
         bpm,
+        key,
         grouping,
         sort,
         tech,
@@ -473,6 +477,7 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
         compilation,
         total_time_ms,
         bpm,
+        key,
         grouping,
         sort,
         tech,
@@ -520,6 +525,9 @@ fn read_and_insert(db: &Database, path: &Path, library_root: Option<&Path>) -> R
 
     if let Some(b) = bpm {
         let _ = db.set_track_bpm(track_id, b);
+    }
+    if let Some(k) = key {
+        let _ = db.set_track_file_key(track_id, &k);
     }
     if compilation {
         let _ = db.set_track_compilation(track_id, true);
@@ -959,6 +967,8 @@ pub(crate) struct RecheckTags {
     /// ジャンルの値が 2 つ以上あるときの、全部をまとめたもの ([`tags::joined_genres`])。
     pub joined_genres: Option<String>,
     pub compilation: bool,
+    /// キーの値の全部。書いてある文字のまま ([`tags::key_values`])。
+    pub keys: Vec<String>,
 }
 
 /// [`RecheckTags`] だけを読む (DB には触れない)。ほぼ全曲に対して呼ぶので、長さとカバーは読まない。見るタグと
@@ -977,6 +987,7 @@ pub(crate) fn read_recheck_tags(path: &Path) -> Result<RecheckTags, String> {
         first_genre: nonempty_tag(tag.genre().map(|s| s.to_string())),
         joined_genres: tags::joined_genres(tag),
         compilation: tags::read_compilation(tag),
+        keys: tags::key_values(tag).map(str::to_string).collect(),
     })
 }
 
@@ -2089,7 +2100,7 @@ pub(crate) mod tests {
         (Some(artist.into()), Some(album_artist.into()))
     }
 
-    /// どの取り込み口でも、タグのアルバムアーティストが DB に入る。
+    /// どの取り込み口でも、タグのアルバムアーティストとキーが DB に入る。
     #[test]
     fn every_import_entry_point_stores_album_artist_tag() {
         type Entry = fn(&Database, &Path);
@@ -2118,6 +2129,7 @@ pub(crate) mod tests {
         let tmp = TempDir::new().unwrap();
         let f = tmp.path().join("song.wav");
         comp_wav(&f, "Song", "Guest", Some("Various Artists"));
+        tags::tests::set_keys(&f, &["Cm"]);
         for (name, import) in entries {
             let db = Database::open_memory().unwrap();
             import(&db, &f);
@@ -2128,6 +2140,7 @@ pub(crate) mod tests {
                 pair("Guest", "Various Artists"),
                 "{name}"
             );
+            assert_eq!(tracks[0].key_camelot_file.as_deref(), Some("5A"), "{name}");
         }
     }
 
@@ -2258,9 +2271,9 @@ pub(crate) mod tests {
     /// Err (「タグが無い」と区別する)。
     #[test]
     fn recheck_tags_read_agrees_with_import() {
-        use ItemKey::{AlbumArtist, FlagCompilation, Genre, TrackArtist};
+        use ItemKey::{AlbumArtist, FlagCompilation, Genre, InitialKey, TrackArtist};
         type Items = &'static [(ItemKey, &'static str)];
-        let cases: [Items; 5] = [
+        let cases: [Items; 7] = [
             &[],
             &[
                 (TrackArtist, "Guest"),
@@ -2276,6 +2289,8 @@ pub(crate) mod tests {
                 (FlagCompilation, "1"),
             ],
             &[(FlagCompilation, "0")],
+            &[(InitialKey, " Cm ")],
+            &[(InitialKey, " "), (InitialKey, "8A/9A"), (InitialKey, "5A")],
         ];
         let tmp = TempDir::new().unwrap();
         for items in cases {
@@ -2295,13 +2310,15 @@ pub(crate) mod tests {
                         read.artist,
                         read.album_artist,
                         read.joined_genres.or(read.first_genre),
-                        read.compilation
+                        read.compilation,
+                        read.keys.iter().find_map(|k| tags::parse_key(k))
                     ),
                     (
                         imported.artist,
                         imported.album_artist,
                         imported.genre,
-                        imported.compilation
+                        imported.compilation,
+                        imported.key
                     ),
                     "{f:?} {items:?}"
                 );

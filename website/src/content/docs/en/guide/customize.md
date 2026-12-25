@@ -96,7 +96,7 @@ To include spaces in a value, wrap it in double quotes, as in `artist:"daft punk
 | `rating:5` / `rating:4-5` / `rating:0` | Stars 0–5 (`rating:0` is unrated; a whole number `n` covers n to n.5 stars) |
 | `rating:3.5` / `rating:3.0` / `rating:3.5-5` / `rating:>=3.5` / `rating:<3` | Half stars (0.5 steps) and the comparison operators `>=` `>` `<=` `<`. A value with a decimal point means exactly that rating (`rating:3.0` is 3 stars only, `rating:3.5` is 3.5 stars only). With a whole number, comparisons treat n to n.5 stars as one group (`rating:>3` is 4 stars and up, `rating:<=3` is up to 3.5 stars, `rating:>3.0` is 3.5 stars and up) |
 | `bpm:128` / `bpm:120-128` | BPM (a single value means ±2; analysis values take priority) |
-| `key:8A` / `key:1m` / `key:Am` | Exact match on the key; Camelot, Open Key and Classic (`F#m`, `Db`; enharmonics like `G#m` = `Abm`) are all accepted, case-insensitive (uses the manual override if set) |
+| `key:8A` / `key:1m` / `key:Am` | Exact match on the key; Camelot, Open Key and Classic (`F#m`, `Db`; enharmonics like `G#m` = `Abm`) are all accepted, case-insensitive (uses the manual override, else the key in the file, else the analysis result) |
 | `key:compat:8A` | Keys that mix harmonically with 8A (8A / 8B / 7A / 9A) |
 | `energy:60-100` | Energy (0–1 or 0–100 both accepted) |
 | `analyzed:yes` / `analyzed:no` | Analyzed / not analyzed |
@@ -106,7 +106,8 @@ Example: `artist:"daft punk" year:2001 key:compat:8A analyzed:yes`
 
 Text field filters get the same variant normalization as free-text search.
 Values that can't be parsed (such as `key:compat:99Z`) simply fall back to free text.
-`bpm:` / `key:` / `energy:` / `analyzed:` refer to [analysis](../dj-analysis/) data.
+`bpm:` / `energy:` / `analyzed:` refer to [analysis](../dj-analysis/) data.
+`key:` also matches tracks that have not been analyzed if they have a manual override or a key in the file.
 `missing:` reflects whether the file existed at import time or at the last "re-check missing files" run (see [Fixing missing files](../import/)).
 
 A search can be saved as a Smart Playlist as is with the button at the right end of the search box

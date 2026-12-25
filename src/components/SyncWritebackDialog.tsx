@@ -53,8 +53,8 @@ const FIELD_LABELS: Record<string, string> = {
 
 /** Key の手動上書き (#195)。値は Camelot で届くので、表示は設定の Key 表記に合わせる。 */
 const KEY_OVERRIDE_FIELD = "keyCamelotUser";
-/** 上書きなし (null) の表示。解析値に戻ることを示す。 */
-const NO_KEY_OVERRIDE = "なし（解析値）";
+/** 上書きなし (null) の表示。ファイルのキー、無ければ解析値に戻ることを示す。 */
+const NO_KEY_OVERRIDE = "なし（ファイルのキーか解析値）";
 
 
 function isStalePlanError(error: unknown): boolean {

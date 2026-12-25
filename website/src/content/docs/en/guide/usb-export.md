@@ -42,7 +42,7 @@ If Crateforge is force-quit or crashes during an export, rbx-cli notices and can
 ### What is written
 
 - Title, artist, album, genre, comment, year, track number, disc number, play count, date added and rating (0–5 stars; half stars round up) come **from the Crateforge library**.
-- The **key** is Crateforge's effective key (your manual override, else the analysed key), written in rekordbox notation (`Am`, `F#m`, …). Tracks without one use the key analysed during the export.
+- The **key** is Crateforge's effective key (your manual override, else the key in the file, else the analysed key), written in rekordbox notation (`Am`, `F#m`, …). Tracks without one use the key analysed during the export.
 - **BPM, beat grid and waveforms** are analysed during the export (or taken from Traktor's grid when that option is on). The displayed BPM matches the grid's tempo.
 - **Tracks whose file is missing** (an external drive or NAS not connected, for example) are listed in the plan with a count and examples. They are still handed to rbx-cli and stay in their playlists:
   - a track never exported to this stick before is skipped;
