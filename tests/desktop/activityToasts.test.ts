@@ -6,7 +6,9 @@
  * - 同時に出すのは 3 枚まで、同じ種類が続いたら 1 枚を置き換える
  */
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { covers } from "behoove";
 import type { ActivityRecordedEvent, ActivitySummary, UndoResult } from "../../src/types";
+import { activityUi } from "./activityUi.test-stories.ts";
 
 const activityApi = vi.hoisted(() => ({
   undoActivity: vi.fn(),
@@ -60,6 +62,10 @@ beforeEach(() => {
 
 describe("useActivityToasts", () => {
   test("desktop の記録は「元に戻す」付きトースト。押すと取り消して結果を知らせる", async () => {
+    covers(
+      activityUi.stories.toastOffersUndoOnlyWhenUndoable,
+      activityUi.stories.toastUndoRevertsOrReportsConflict,
+    );
     handleActivityRecorded(event(1));
     const [toast] = useStore.getState().toasts;
     expect(toast.message).toBe("#1");
@@ -74,11 +80,16 @@ describe("useActivityToasts", () => {
   });
 
   test("API の記録はトーストを出さない", () => {
+    covers(activityUi.stories.toastOffersUndoOnlyWhenUndoable);
     handleActivityRecorded(event(1, { source: "api" }));
     expect(useStore.getState().toasts).toHaveLength(0);
   });
 
   test("取り消しが衝突したら「詳細」付きのエラーで置き換え、押すとその行で操作履歴を開く", async () => {
+    covers(
+      activityUi.stories.toastUndoRevertsOrReportsConflict,
+      activityUi.stories.toastsCapAtThreeAndCollapse,
+    );
     handleActivityRecorded(event(1));
     const conflict: UndoResult = { status: "conflict", conflicts: [], revertable: 0 };
     activityApi.undoActivity.mockResolvedValue(conflict);
@@ -95,6 +106,7 @@ describe("useActivityToasts", () => {
   });
 
   test("取り消しで Key の上書きが戻った曲だけ解析結果を引き直す。それ以外は引き直さない", async () => {
+    covers(activityUi.stories.keyOverrideUndoReloadsThatTrackOnly);
     const patch = vi.fn();
     useStore.setState({ patchAnalyses: patch });
     analysisApi.getAnalysesForTracks.mockResolvedValue([]);
@@ -114,6 +126,7 @@ describe("useActivityToasts", () => {
   });
 
   test("同時に 3 枚まで。同じ種類が続いたら 1 枚を置き換える", () => {
+    covers(activityUi.stories.toastsCapAtThreeAndCollapse);
     for (let id = 1; id <= 10; id++) handleActivityRecorded(event(id, { kind: "rating" }));
     expect(useStore.getState().toasts.map((t) => t.message)).toEqual(["#10"]);
     handleActivityRecorded(event(11, { kind: "track_edit" }));

@@ -185,6 +185,7 @@ fn run(
     (events, terminal.expect("rbx-cli wrote no terminal line"))
 }
 
+// covers: usbExport.missingTracksAreKeptOnUsb, usbExport.cdjEditsOverwrittenUnlessPreferred
 #[test]
 #[ignore = "needs RBX_CLI_BIN pointing at an rbx-cli binary"]
 fn e2e_dry_run_export_inspect_resync_and_cancel() {

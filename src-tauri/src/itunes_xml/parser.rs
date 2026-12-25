@@ -627,6 +627,7 @@ mod tests {
     }
 
     /// 実ファイルの有無はトランザクションの外で調べても結果 (file_exists / 欠損数) は同じ。
+    // covers: fileImport.xmlAddsAndKeepsLocal
     #[test]
     fn import_marks_missing_files() {
         let dir = tempfile::tempdir().unwrap();

@@ -242,6 +242,7 @@ pub fn rank_similar(
 mod tests {
     use super::*;
 
+    // covers: search.keyMatchesInAnyNotation
     #[test]
     fn normalize_key_to_camelot_all_notations() {
         let n = |s: &str| normalize_key_to_camelot(s);

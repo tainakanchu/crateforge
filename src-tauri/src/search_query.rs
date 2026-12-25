@@ -536,6 +536,7 @@ mod tests {
         out.criteria.expect("criteria")
     }
 
+    // covers: search.termsAreAnded
     #[test]
     fn tokenize_query_handles_quotes() {
         assert_eq!(
@@ -549,6 +550,7 @@ mod tests {
         );
     }
 
+    // covers: search.unreadableValueIsFreeText
     #[test]
     fn unparseable_fields_fall_back_to_free_text() {
         for tok in [
@@ -578,6 +580,7 @@ mod tests {
         );
     }
 
+    // covers: search.termsMatchTextFields
     #[test]
     fn converts_text_and_fields() {
         let c =
@@ -607,6 +610,7 @@ mod tests {
         assert_eq!(c.rules, vec![r("genre", SmartOp::HasTag, "Deep House")]);
     }
 
+    // covers: search.rangesAndSingleValues
     #[test]
     fn converts_numeric_ranges() {
         let c = crit("bpm:120-128 bpm:128 year:2001-1997 energy:60-100 energy:0.5");
@@ -697,6 +701,7 @@ mod tests {
             .all(|r| r.field == "key" && r.op == SmartOp::Is));
     }
 
+    // covers: search.inexpressibleTermsBlockSaving
     #[test]
     fn refuses_unrepresentable_tokens_without_dropping() {
         let out = to_smart_criteria("house tag:mood:dreamy 100% key:xyz artist:a_b bpm:120-128");
@@ -707,6 +712,22 @@ mod tests {
             vec!["tag:mood:dreamy", "100%", "key:xyz", "artist:a_b"]
         );
         assert!(out.unsupported.iter().all(|u| !u.reason.is_empty()));
+    }
+
+    /// 仕様: 全角の `％` `＿` も検索では半角と同じワイルドカードになるので、条件にせず断る。
+    /// いまは半角しか見ずに条件を作り、検索と違う曲に一致する。直したら should_panic を外す。
+    // covers: search.fullwidthWildcardsBlockSaving
+    #[test]
+    #[should_panic(expected = "全角のワイルドカードも断る")]
+    fn spec_refuses_fullwidth_wildcards() {
+        let out = to_smart_criteria("１００％ artist:ａ＿ｂ");
+        let toks: Vec<&str> = out.unsupported.iter().map(|u| u.token.as_str()).collect();
+        assert_eq!(
+            toks,
+            vec!["１００％", "artist:ａ＿ｂ"],
+            "全角のワイルドカードも断る"
+        );
+        assert!(out.criteria.is_none());
     }
 
     #[test]

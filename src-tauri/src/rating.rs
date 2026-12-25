@@ -204,6 +204,7 @@ mod tests {
 
     /// スマートプレイリストの判定 (rating_matches_stars) は、検索構文で書ける値では検索構文の区間
     /// (parse_star_range) と全 rating・全演算子で一致する。
+    // covers: rating.starConditionRange
     #[test]
     fn smart_rating_matches_search_syntax() {
         for lit in grid_literals() {
@@ -222,6 +223,7 @@ mod tests {
     }
 
     /// is / is not は補集合、< / is / > は全 rating を重なりなく分ける。
+    // covers: rating.starConditionRange
     #[test]
     fn comparisons_partition_ratings() {
         let mut lits = grid_literals();
@@ -362,6 +364,7 @@ mod tests {
     }
 
     /// 検索構文: 整数 n は n〜n.5 星、小数点付きはその値だけ。
+    // covers: rating.starConditionRange
     #[test]
     fn search_ranges() {
         assert_eq!(parse_star_range("0"), Some((0, 19)));

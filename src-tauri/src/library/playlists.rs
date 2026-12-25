@@ -214,6 +214,7 @@ mod tests {
         assert!(member_ids(&db, smart).is_empty());
     }
 
+    // covers: trackList.reorderRejectedWhenListChanged
     #[test]
     fn add_remove_reorder_on_normal_playlist() {
         let db = db_with_tracks(&[1, 2, 3]);

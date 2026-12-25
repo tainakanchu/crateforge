@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   albumScopeOf,
@@ -7,6 +8,9 @@ import {
   trackListKey,
 } from "../../src/lib/trackListQuery.ts";
 import type { TrackListState } from "../../src/lib/trackListQuery.ts";
+import { albumsGrid } from "./albumsGrid.test-stories.ts";
+import { search } from "./search.test-stories.ts";
+import { trackList } from "./trackList.test-stories.ts";
 
 const base: TrackListState = {
   viewMode: "library",
@@ -21,6 +25,7 @@ const base: TrackListState = {
 const q = (over: Partial<TrackListState>) => resolveTrackListQuery({ ...base, ...over });
 
 test("ライブラリ: 検索語なしは全曲、検索語 + 絞り込みタグは空白区切りの AND", () => {
+  covers(search.stories.termsAreAnded);
   assert.deepEqual(q({}), { kind: "library", query: "", sortField: "artist", sortOrder: "asc" });
   assert.deepEqual(q({ searchQuery: "  daft ", filterTags: ["genre:House", "year:2001"] }), {
     kind: "library",
@@ -68,6 +73,7 @@ test("スマートプレイリスト: 手動順を持たないので playlistOrd
 });
 
 test("プレイリスト表示中の検索: スコープが「このプレイリスト」なら中だけ、「ライブラリ全体」ならライブラリ検索", () => {
+  covers(search.stories.searchWithinPlaylist);
   const pl = { viewMode: "playlist" as const, selectedPlaylistId: 7, searchQuery: "house" };
   assert.deepEqual(q({ ...pl, searchScope: "playlist" }), {
     kind: "playlist",
@@ -99,6 +105,7 @@ test("プレイリスト未選択の playlist ビューはライブラリに倒�
 });
 
 test("trackListKey: 一覧が同じなら同じキー、どれか 1 つでも違えば違うキー", () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const key = (over: Partial<TrackListState>) => trackListKey(q(over));
   assert.equal(key({}), key({}));
   const variants: Partial<TrackListState>[] = [
@@ -123,6 +130,7 @@ test("trackListKey: 一覧が同じなら同じキー、どれか 1 つでも違
 });
 
 test("albumScopeOf: 曲の一覧と同じ範囲。メモリ上の一覧と一覧なしは null (手元の曲を束ねる)", () => {
+  covers(albumsGrid.stories.albumsCountOnlyTracksInScope);
   assert.deepEqual(albumScopeOf(q({ searchQuery: "x" })), { query: "x", playlistId: null });
   assert.deepEqual(albumScopeOf(q({ viewMode: "playlist", selectedPlaylistId: 3 })), {
     query: "",
@@ -134,6 +142,7 @@ test("albumScopeOf: 曲の一覧と同じ範囲。メモリ上の一覧と一覧
 });
 
 test("trackListGroupKey: 並び順だけが違う一覧は同じ、スコープ・検索語が違えば違う", () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const group = (over: Partial<TrackListState>) => trackListGroupKey(q(over));
   assert.equal(group({}), group({ sortField: "bpm", sortOrder: "desc" }));
   const pl = { viewMode: "playlist" as const, selectedPlaylistId: 1 };
@@ -160,6 +169,7 @@ test("プレイリストを選んだままライブラリ表示に切り替え�
 });
 
 test("trackListKey: プレイリストの並び順 (列・向き) だけが違っても別の一覧", () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const key = (over: Partial<TrackListState>) =>
     trackListKey(q({ viewMode: "playlist", selectedPlaylistId: 1, ...over }));
   assert.notEqual(key({ sortField: "bpm" }), key({ sortField: "name" }));

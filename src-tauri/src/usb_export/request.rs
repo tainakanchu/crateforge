@@ -701,6 +701,7 @@ mod tests {
     use crate::traktor_nml::{NmlCue, NmlEntry};
     use crate::usb_export::wire::CueKind;
 
+    // covers: usbExport.libraryValuesAreExported
     #[test]
     fn rating_maps_to_stars() {
         assert_eq!(rating_to_stars(None), None);
@@ -714,6 +715,7 @@ mod tests {
         assert_eq!(rating_to_stars(Some(-5)), Some(0));
     }
 
+    // covers: usbExport.libraryValuesAreExported
     #[test]
     fn camelot_converts_to_rekordbox_spelling() {
         assert_eq!(camelot_to_rekordbox("8A").as_deref(), Some("Am"));
@@ -880,6 +882,9 @@ mod tests {
         }
     }
 
+    // covers: usbExport.selectionExpandsFoldersAndSmartPlaylists
+    // covers: usbExport.libraryValuesAreExported, usbExport.missingTracksAreKeptOnUsb
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn builds_the_tree_tracks_and_metadata() {
         let f = fixture();
@@ -974,6 +979,32 @@ mod tests {
             .any(|w| w.contains("見つからない曲が 1 曲")));
     }
 
+    /// 仕様: 以前書き出した曲が見つからなくても、USB 上の曲を残して続けるので、中止と案内しない。
+    /// いまの注意書きは「書き出しが中止されます」と言う。直したら should_panic を外す。
+    // covers: usbExport.missingTrackNoticeSaysExportContinues
+    #[test]
+    #[should_panic(expected = "中止とは案内しない")]
+    fn spec_missing_track_notice_does_not_say_the_export_stops() {
+        let f = fixture();
+        let opts = UsbExportOptions {
+            playlist_ids: vec![f.sub.playlist_id],
+            ..Default::default()
+        };
+        let built = build_request(
+            &f.db,
+            &opts,
+            None,
+            &existing(&["/music/a.mp3", "/music/b.flac"]),
+        )
+        .unwrap();
+        assert_eq!(built.report.missing, 1);
+        let notice = built.report.warnings.join("\n");
+        assert!(
+            !notice.contains("中止されます"),
+            "中止とは案内しない: {notice}"
+        );
+    }
+
     #[test]
     fn selecting_nothing_is_an_error() {
         let f = fixture();
@@ -1023,6 +1054,9 @@ mod tests {
         )
     }
 
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
+    // covers: usbExport.cdjEditsOverwrittenUnlessPreferred
+    // covers: usbExport.olderPlayersConvertAndPlanNotes
     #[test]
     fn traktor_cues_and_grids_are_attached_to_matched_tracks() {
         let f = fixture();
@@ -1174,6 +1208,7 @@ mod tests {
         let ra = pid(&f.db, f.a);
         assert_eq!(built.request.playlists[0].tracks, vec![ra.clone(), ra]);
     }
+    // covers: usbExport.missingTracksAreKeptOnUsb
     #[test]
     fn missing_files_are_sent_and_matched_by_path_only() {
         let f = fixture();
@@ -1254,6 +1289,7 @@ mod tests {
         assert_eq!(built.request.tracks[0].cues, None);
         assert_eq!(built.report.traktor.as_ref().unwrap().unmatched, 1);
     }
+    // covers: usbExport.traktorUsedOnlyForMatchedTracks
     #[test]
     fn ambiguous_traktor_entries_are_reported_and_not_used() {
         let f = fixture();
@@ -1310,6 +1346,7 @@ mod tests {
         assert_eq!(built.report.traktor.as_ref().unwrap().ambiguous, 0);
         assert_eq!(built.request.tracks[0].cues, Some(vec![]));
     }
+    // covers: usbExport.libraryValuesAreExported
     #[test]
     fn blank_user_key_falls_back_to_the_analysed_key() {
         assert_eq!(

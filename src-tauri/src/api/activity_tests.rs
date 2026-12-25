@@ -82,6 +82,7 @@ fn db(dir: &tempfile::TempDir) -> crate::db::Database {
     crate::db::Database::open(dir.path()).unwrap()
 }
 
+// covers: activity.oneEntryPerOperation, activity.undoIsFinal
 #[tokio::test]
 async fn api_writes_are_recorded_one_entry_per_request() {
     let (dir, app) = setup();
@@ -186,6 +187,7 @@ async fn api_writes_are_recorded_one_entry_per_request() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+// covers: activity.recordsOnlyActualChanges, activity.conflictRejectsByDefault
 #[tokio::test]
 async fn detail_conflict_and_partial_undo() {
     let (dir, app) = setup();
@@ -244,6 +246,7 @@ async fn detail_conflict_and_partial_undo() {
     assert_eq!((t.name.as_deref(), t.year), (Some("Ichi"), Some(2000)));
 }
 
+// covers: activity.playlistChangesUndo
 #[tokio::test]
 async fn playlist_api_ops_are_recorded_and_undone() {
     let (dir, app) = setup();
@@ -323,6 +326,7 @@ async fn playlist_api_ops_are_recorded_and_undone() {
 }
 
 /// LAN からは一覧・詳細は読めるが、Undo は 403 (PATCH /api/tracks と同じくループバック専用)。
+// covers: activity.lanCannotUndo
 #[tokio::test]
 async fn lan_can_read_but_not_undo() {
     let (_dir, app) = setup();

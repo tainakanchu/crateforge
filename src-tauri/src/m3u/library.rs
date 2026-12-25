@@ -203,6 +203,8 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    // covers: organize.importStaysInPlaceWithoutRoot, m3u.usesLibraryTrackOrImportsFile
+    // covers: m3u.unusableEntriesAreReported, m3u.repeatedEntriesAreKept
     #[test]
     fn import_matches_library_imports_new_and_reports_missing() {
         let dir = tempfile::tempdir().unwrap();
@@ -245,6 +247,7 @@ mod tests {
         assert_eq!(t[0].location_path.as_deref(), Some(s(&fresh).as_str()));
     }
 
+    // covers: m3u.linkedFileIsSameTrack
     #[cfg(unix)]
     #[test]
     fn import_finds_library_track_through_symlink_and_hardlink() {
@@ -264,6 +267,35 @@ mod tests {
         assert_eq!((r.matched, r.imported), (2, 0));
     }
 
+    /// 仕様: 記録したサイズが古くても、名前の違うハードリンクはライブラリの曲と同じ曲として使う。
+    /// いまは別の曲として取り込む。直したら should_panic を外す。
+    // covers: m3u.linkedFileIsSameTrack
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "取り込み直さずに同じ曲を使う")]
+    fn spec_renamed_hardlink_with_stale_recorded_size_is_same_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.wav");
+        write_wav(&real, 1);
+        std::fs::hard_link(&real, dir.path().join("renamed.wav")).unwrap();
+
+        let db = Database::open_memory().unwrap();
+        let id = importer::import_in_place(&db, &real).unwrap();
+        db.conn
+            .execute("UPDATE tracks SET file_size_bytes = 1", [])
+            .unwrap();
+
+        let list = dir.path().join("set.m3u8");
+        std::fs::write(&list, "renamed.wav\n").unwrap();
+        let r = resolve_entries(&db, &parse_file(&list).unwrap()).unwrap();
+        assert_eq!(
+            (r.track_ids, r.matched, r.imported),
+            (vec![id], 1, 0),
+            "取り込み直さずに同じ曲を使う"
+        );
+    }
+
+    // covers: m3u.exportFollowsPlaylistOrder, m3u.exportFileFormat, m3u.exportPathStyles
     #[test]
     fn export_writes_relative_m3u8_that_imports_back() {
         let dir = tempfile::tempdir().unwrap();

@@ -866,6 +866,7 @@ mod tests {
         out
     }
 
+    // covers: fileImport.zipDestination, fileImport.zipExtractsAudioOnly
     #[test]
     fn extracts_audio_keeping_nested_dirs_and_skips_others() {
         let tmp = tempfile::tempdir().unwrap();
@@ -909,6 +910,7 @@ mod tests {
         assert!(!tmp.path().join("__MACOSX").exists());
     }
 
+    // covers: fileImport.zipDestination
     #[test]
     fn existing_folder_gets_numbered_suffix() {
         let tmp = tempfile::tempdir().unwrap();
@@ -932,6 +934,7 @@ mod tests {
         assert_eq!(rel_files(&tmp.path().join("Album")), vec!["keep.txt"]);
     }
 
+    // covers: fileImport.zipRejectsUnsafe
     #[test]
     fn zip_slip_entry_rejects_whole_zip() {
         let tmp = tempfile::tempdir().unwrap();
@@ -957,6 +960,7 @@ mod tests {
         assert!(!sub.join("x").exists());
     }
 
+    // covers: fileImport.zipRejectsUnsafe
     #[test]
     fn classify_rejects_traversal_and_absolute_paths() {
         assert_eq!(classify_entry_path("../a.flac"), EntryPath::Unsafe);
@@ -979,6 +983,7 @@ mod tests {
         );
     }
 
+    // covers: fileImport.zipExtractsAudioOnly
     #[test]
     fn shift_jis_names_without_utf8_flag_are_decoded() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1004,6 +1009,7 @@ mod tests {
         assert_eq!(rel_files(&tmp.path().join("sjis")), vec!["曲名/ソ.flac"]);
     }
 
+    // covers: fileImport.zipExtractsAudioOnly
     #[test]
     fn decode_prefers_utf8_then_shift_jis_then_crate_default() {
         assert_eq!(
@@ -1019,6 +1025,7 @@ mod tests {
         );
     }
 
+    // covers: fileImport.zipRejectsUnsafe
     #[test]
     fn size_limit_is_enforced_and_leaves_nothing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1053,6 +1060,7 @@ mod tests {
         assert_eq!(rel_files(&tmp.path().join("big")), vec!["a.flac", "b.flac"]);
     }
 
+    // covers: fileImport.zipRejectsUnsafe
     #[test]
     fn write_phase_stops_when_actual_size_exceeds_limit() {
         // ヘッダの申告値をすり抜けた場合の保険 (書き込み量での判定) を直接確かめる。
@@ -1067,6 +1075,7 @@ mod tests {
         assert!(err.contains("上限"), "{err}");
     }
 
+    // covers: fileImport.zipExtractsAudioOnly
     #[test]
     fn zip_without_audio_creates_no_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1098,6 +1107,7 @@ mod tests {
         assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
     }
 
+    // covers: fileImport.zipRejectsUnsafe
     #[test]
     fn corrupt_zip_reports_error_and_others_pass_through() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1127,6 +1137,7 @@ mod tests {
         assert!(!tmp.path().join("bad").exists());
     }
 
+    // covers: fileImport.zipRejectsUnsafe
     #[test]
     fn corrupt_entry_data_cleans_up_partial_output() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1158,6 +1169,7 @@ mod tests {
         buf
     }
 
+    // covers: fileImport.zipExtractsAudioOnly
     #[test]
     fn symlink_entries_are_not_extracted() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1178,6 +1190,7 @@ mod tests {
         assert_eq!(rel_files(&tmp.path().join("links")), vec!["real.flac"]);
     }
 
+    // covers: fileImport.zipDestination
     #[test]
     fn organize_mode_uses_staging_and_cleanup_removes_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1248,6 +1261,7 @@ mod tests {
         choose_artwork(Path::new(audio), &refs).map(|i| images[i].to_string())
     }
 
+    // covers: fileImport.zipArtwork
     #[test]
     fn artwork_name_priority() {
         let imgs = [
@@ -1286,6 +1300,7 @@ mod tests {
         );
     }
 
+    // covers: fileImport.zipArtwork
     #[test]
     fn artwork_nearest_dir_wins_and_walks_up_to_root() {
         let imgs = ["cover.jpg", "Disc 1/scan.png"];
@@ -1304,6 +1319,7 @@ mod tests {
         assert_eq!(choose("01.flac", &["Disc 1/cover.jpg"]), None);
     }
 
+    // covers: fileImport.zipArtwork
     #[test]
     fn artwork_ambiguous_sets_nothing() {
         // 優先語に当たらない画像が 2 枚 → 選ばない (大きさなどで推測しない)。
@@ -1329,6 +1345,7 @@ mod tests {
             .0
     }
 
+    // covers: fileImport.zipExtractsAudioOnly
     #[test]
     fn artwork_is_staged_not_extracted_and_macosx_is_ignored() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1413,6 +1430,7 @@ mod tests {
         fs::read(&p).unwrap()
     }
 
+    // covers: fileImport.zipDestination, fileImport.zipArtwork, organize.importCopiesIntoRoot
     #[test]
     fn embeds_only_into_imported_tracks_without_art() {
         let tmp = tempfile::tempdir().unwrap();

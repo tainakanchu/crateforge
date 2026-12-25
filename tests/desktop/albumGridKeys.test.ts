@@ -1,9 +1,12 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import { acceptsAlbumKey, moveAlbumFocus, moveGridIndex, sliceRange } from "../../src/lib/albumGridKeys.ts";
 import type { AlbumGridContext, AlbumKeyTarget } from "../../src/lib/albumGridKeys.ts";
+import { albumsGrid } from "./albumsGrid.test-stories.ts";
 
 test("グリッド: ← → は 1 枚、↑ ↓ は 1 行、Home / End、端では動かない", () => {
+  covers(albumsGrid.stories.cardFocusMoves);
   // 10 枚・4 列: 行 0 = 0..3, 行 1 = 4..7, 行 2 = 8..9
   assert.equal(moveGridIndex("ArrowRight", 0, 10, 4), 1);
   assert.equal(moveGridIndex("ArrowLeft", 0, 10, 4), 0);
@@ -16,6 +19,7 @@ test("グリッド: ← → は 1 枚、↑ ↓ は 1 行、Home / End、端で�
 });
 
 test("グリッド: 最後の行が短いときの ↓ は末尾へ、最後の行では動かない", () => {
+  covers(albumsGrid.stories.cardFocusMoves);
   assert.equal(moveGridIndex("ArrowDown", 6, 10, 4), 9);
   assert.equal(moveGridIndex("ArrowDown", 9, 10, 4), 9);
   assert.equal(moveGridIndex("ArrowDown", 8, 10, 4), 8);
@@ -36,6 +40,7 @@ const ctx = (over: Partial<AlbumGridContext> = {}): AlbumGridContext => ({
 });
 
 test("展開中の行のカードから ↓ で曲一覧の先頭へ、次の行のカードから ↑ で曲一覧の末尾へ", () => {
+  covers(albumsGrid.stories.arrowsEnterAndLeaveTrackList);
   assert.deepEqual(moveAlbumFocus({ kind: "card", index: 4 }, "ArrowDown", ctx()), { kind: "track", index: 0 });
   assert.deepEqual(moveAlbumFocus({ kind: "card", index: 9 }, "ArrowUp", ctx()), { kind: "track", index: 2 });
   // 展開行と関係ない行はグリッドどおり
@@ -49,6 +54,7 @@ test("展開中の行のカードから ↓ で曲一覧の先頭へ、次の行
 });
 
 test("曲一覧の中: ↑ ↓ で 1 曲ずつ、先頭で ↑ はカードへ、末尾で ↓ は次の行の同じ列のカードへ", () => {
+  covers(albumsGrid.stories.arrowsEnterAndLeaveTrackList);
   assert.deepEqual(moveAlbumFocus({ kind: "track", index: 0 }, "ArrowDown", ctx()), { kind: "track", index: 1 });
   assert.deepEqual(moveAlbumFocus({ kind: "track", index: 0 }, "ArrowUp", ctx()), { kind: "card", index: 5 });
   assert.deepEqual(moveAlbumFocus({ kind: "track", index: 2 }, "ArrowDown", ctx()), { kind: "card", index: 9 });
@@ -83,6 +89,7 @@ test("sliceRange: 順不同・両端を含む・配列に収める", () => {
 });
 
 test("acceptsAlbumKey: メニューが開いているあいだ・ビューの外の要素のキーは奪わない", () => {
+  covers(albumsGrid.stories.yieldsKeysToOtherControls);
   const at = (over: Partial<AlbumKeyTarget> = {}): AlbumKeyTarget => ({
     popupOpen: false,
     inView: false,

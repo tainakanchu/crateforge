@@ -546,6 +546,8 @@ mod tests {
 
     /// 既存ライブラリへの復元: 旧 PID は 2 つ目の XML の名前で解決され、既に条件がある行は
     /// 上書きしない設定ならそのまま。Grouping は空の曲だけ埋める。
+    // covers: relativeDate.itunesRelativeDateConverted
+    // covers: smartPlaylist.restoreKeepsExistingConditions
     #[test]
     fn restore_resolves_aliases_and_backfills_grouping() {
         let dir = tempfile::tempdir().unwrap();
@@ -696,6 +698,8 @@ mod tests {
 
     /// 通常の iTunes XML 取り込み: スマートプレイリストは取り込み後に変換され is_smart が立つ。
     /// 再取り込みではローカルで編集した条件を保持する。
+    // covers: relativeDate.itunesRelativeDateConverted, smartPlaylist.itunesConditionsConverted
+    // covers: fileImport.xmlAddsAndKeepsLocal
     #[test]
     fn import_converts_smart_playlists_and_preserves_local_edits() {
         let dir = tempfile::tempdir().unwrap();

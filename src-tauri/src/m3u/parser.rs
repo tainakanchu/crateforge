@@ -275,6 +275,7 @@ mod tests {
         p.entries.iter().map(|e| e.path.as_str()).collect()
     }
 
+    // covers: m3u.textEncodingAndLineEndings, m3u.acceptedTrackLocations
     #[test]
     fn extended_m3u_with_extinf_and_comments() {
         let p = unix(
@@ -304,6 +305,7 @@ mod tests {
         assert_eq!(p.entries[2].title, None);
     }
 
+    // covers: m3u.textEncodingAndLineEndings
     #[test]
     fn plain_m3u_without_header_and_lone_cr() {
         let p = unix("a.mp3\rb.mp3\n  c.mp3  \n");
@@ -326,6 +328,7 @@ mod tests {
         assert_eq!(e.title.as_deref(), Some("Title - Remix"));
     }
 
+    // covers: m3u.acceptedTrackLocations, m3u.unusableEntriesAreReported
     #[test]
     fn urls_are_skipped_and_file_urls_are_decoded() {
         let p = unix(
@@ -345,6 +348,7 @@ mod tests {
         assert_eq!(paths(&p), vec!["/music/lists/100%25 hits.mp3"]);
     }
 
+    // covers: m3u.acceptedTrackLocations
     #[test]
     fn windows_paths_on_windows() {
         let p = parse_str(
@@ -371,6 +375,7 @@ mod tests {
         );
     }
 
+    // covers: m3u.acceptedTrackLocations
     #[test]
     fn windows_relative_backslashes_on_unix() {
         let p = unix("Artist\\Album\\c.mp3\n..\\..\\x.mp3\n");
@@ -383,6 +388,7 @@ mod tests {
         assert_eq!(paths(&p), vec!["/a.mp3"]);
     }
 
+    // covers: m3u.textEncodingAndLineEndings
     #[test]
     fn decode_utf8_with_bom_and_crlf() {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
@@ -394,6 +400,7 @@ mod tests {
         assert_eq!(paths(&p), vec!["/music/lists/曲.mp3"]);
     }
 
+    // covers: m3u.textEncodingAndLineEndings
     #[test]
     fn decode_shift_jis_and_latin1_fallbacks() {
         let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("音楽\\曲.mp3");
@@ -407,6 +414,7 @@ mod tests {
         assert_eq!(s, "Café\n");
     }
 
+    // covers: m3u.textEncodingAndLineEndings
     #[test]
     fn decode_utf16_with_bom() {
         let mut bytes = vec![0xFF, 0xFE];
@@ -424,6 +432,7 @@ mod tests {
         assert_eq!(paths(&p), vec!["/music/lists/a.mp3"]);
     }
 
+    // covers: m3u.acceptedTrackLocations
     #[test]
     fn parse_file_resolves_against_its_folder() {
         let dir = tempfile::tempdir().unwrap();

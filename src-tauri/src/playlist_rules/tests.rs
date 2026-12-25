@@ -79,6 +79,7 @@ fn static_rows(db: &Database, playlist_id: i64) -> Vec<i64> {
 }
 
 /// 生成されるのはスマートプレイリストで、静的な行にも適用時点のメンバーが入る。
+// covers: smartPlaylist.rulesUpsertByPath
 #[test]
 fn apply_creates_smart_playlists() {
     let db = db();
@@ -123,6 +124,7 @@ fn apply_creates_smart_playlists() {
 }
 
 /// 親の定義を変えずとも、曲のレーティングを変えれば依存側も再適用なしで変わる。
+// covers: smartPlaylist.playlistMembershipReference
 #[test]
 fn generated_reference_is_live() {
     let db = db();
@@ -142,6 +144,7 @@ fn generated_reference_is_live() {
 }
 
 /// 再適用しても ID は変わらず、namespace 外からの参照もそのまま追従する。
+// covers: smartPlaylist.rulesUpsertByPath
 #[test]
 fn reapply_keeps_ids_and_outside_references() {
     let db = db();
@@ -201,6 +204,7 @@ fn reapply_keeps_ids_and_outside_references() {
 }
 
 /// removeExistingNamespace: true (既定) はルールに無いノードを消し、false は残す。
+// covers: smartPlaylist.rulesUpsertByPath
 #[test]
 fn pruning_on_and_off() {
     let two = "namespace: Gen\nplaylists:\n  - name: A\n    match: {field: genre, equals: Rock}\n  - name: Sub/B\n    match: {field: genre, equals: House}\n";
@@ -331,6 +335,7 @@ fn tree_counts(node: &super::TreeNodeOut, out: &mut HashMap<String, usize>) {
 }
 
 /// Preview は Apply と同じ件数・メンバーを返し、DB は変えない (初回・再適用の両方)。
+// covers: smartPlaylist.rulesPreviewIsDryRun
 #[test]
 fn preview_matches_apply_and_leaves_db_unchanged() {
     let db = db();
@@ -363,6 +368,7 @@ fn preview_matches_apply_and_leaves_db_unchanged() {
 }
 
 /// existing 参照はフォルダも可 (子孫の和集合)。
+// covers: smartPlaylist.playlistMembershipReference
 #[test]
 fn existing_reference_to_folder() {
     let db = db();

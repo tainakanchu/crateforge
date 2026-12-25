@@ -503,6 +503,7 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    // covers: fileImport.replaceKeepsTrack
     #[test]
     fn replace_repoints_row_and_keeps_identity() {
         let f = fixture();
@@ -589,6 +590,7 @@ pub(crate) mod tests {
         assert!(!staged.exists());
     }
 
+    // covers: fileImport.replaceKeepsTrack
     #[test]
     fn failure_leaves_row_and_old_file_untouched() {
         let f = fixture();
@@ -692,6 +694,7 @@ pub(crate) mod tests {
         assert_eq!(out.old_file, OldFileDisposition::Missing);
     }
 
+    // covers: fileImport.replaceKeepsTrack
     #[test]
     fn replaced_destination_layout() {
         let root = Path::new("/lib");

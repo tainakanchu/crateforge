@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   formatBytes,
@@ -10,6 +11,8 @@ import {
 } from "../../src/lib/format.ts";
 import { errorMessage } from "../../src/lib/errors.ts";
 import { combineQuery } from "../../src/lib/query.ts";
+import { search } from "./search.test-stories.ts";
+import { timeFormat } from "./timeFormat.test-stories.ts";
 
 // ---- 時間表示 (docs/ui-spec.md §3.8) ----
 const HOUR = 75 * 60_000 + 3_000; // 1 時間 15 分 3 秒
@@ -23,6 +26,11 @@ function table(fn: (ms: number | null | undefined) => string, rows: [number | nu
 }
 
 test("formatTrackTime: 1 時間以上は h:mm:ss (合計と同じ規則)・切り捨て・長さ不明は空", () => {
+  covers(
+    timeFormat.stories.hourBoundary,
+    timeFormat.stories.subSecondTruncated,
+    timeFormat.stories.unknownTrackLengthBlank,
+  );
   table(formatTrackTime, [
     [61_000, "1:01"],
     [ALMOST_MIN, "0:59"],
@@ -39,6 +47,11 @@ test("formatTrackTime: 1 時間以上は h:mm:ss (合計と同じ規則)・切�
 });
 
 test("formatTotalTime: 1 時間以上は h:mm:ss・切り捨て・値なしは 0:00", () => {
+  covers(
+    timeFormat.stories.hourBoundary,
+    timeFormat.stories.subSecondTruncated,
+    timeFormat.stories.emptyTotalShowsZero,
+  );
   table(formatTotalTime, [
     [61_000, "1:01"],
     [ALMOST_MIN, "0:59"],
@@ -55,6 +68,11 @@ test("formatTotalTime: 1 時間以上は h:mm:ss・切り捨て・値なしは 0
 });
 
 test("formatPlaybackTime: 1 時間以上は h:mm:ss・切り捨て・値なしは 0:00", () => {
+  covers(
+    timeFormat.stories.hourBoundary,
+    timeFormat.stories.subSecondTruncated,
+    timeFormat.stories.playerTimeWithoutValue,
+  );
   table(formatPlaybackTime, [
     [61_000, "1:01"],
     [ALMOST_MIN, "0:59"],
@@ -68,6 +86,7 @@ test("formatPlaybackTime: 1 時間以上は h:mm:ss・切り捨て・値なし�
 });
 
 test("formatRemainingTime: 先頭に - ・1 時間以上は -h:mm:ss・切り捨て・曲長を超えたら -0:00", () => {
+  covers(timeFormat.stories.subSecondTruncated, timeFormat.stories.playerTimeWithoutValue);
   assert.equal(formatRemainingTime(0, 185_000), "-3:05");
   assert.equal(formatRemainingTime(400, 60_000), "-0:59");
   assert.equal(formatRemainingTime(60_000, 60_000), "-0:00");
@@ -79,6 +98,11 @@ test("formatRemainingTime: 先頭に - ・1 時間以上は -h:mm:ss・切り捨
 });
 
 test("時間表示: Infinity は値なしとして扱う (NaN:NaN などを出さない)", () => {
+  covers(
+    timeFormat.stories.unknownTrackLengthBlank,
+    timeFormat.stories.emptyTotalShowsZero,
+    timeFormat.stories.playerTimeWithoutValue,
+  );
   for (const bad of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.equal(formatTrackTime(bad), "");
     assert.equal(formatTotalTime(bad), "0:00");
@@ -89,6 +113,7 @@ test("時間表示: Infinity は値なしとして扱う (NaN:NaN などを出�
 });
 
 test("時間表示: 同じ長さは用途によらず同じ書式になる", () => {
+  covers(timeFormat.stories.hourBoundary);
   for (const ms of [1_000, 61_000, ALMOST_HOUR, 3_600_000, HOUR]) {
     assert.equal(formatTrackTime(ms), formatTotalTime(ms));
     assert.equal(formatPlaybackTime(ms), formatTotalTime(ms));
@@ -129,6 +154,7 @@ test("errorMessage: Error / 素の {message} / それ以外", () => {
 });
 
 test("combineQuery: 検索語とチップを空白で結合し、空は落とす", () => {
+  covers(search.stories.termsAreAnded);
   assert.equal(combineQuery("", []), "");
   assert.equal(combineQuery("  ", []), "");
   assert.equal(combineQuery(" daft punk ", []), "daft punk");

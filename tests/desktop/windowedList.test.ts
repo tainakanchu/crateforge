@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   PageCache,
@@ -12,6 +13,7 @@ import {
   pageOf,
   pagesForRange,
 } from "../../src/lib/windowedList.ts";
+import { trackList } from "./trackList.test-stories.ts";
 
 // ---- ページ計算 ----
 
@@ -28,12 +30,14 @@ test("pageOf / pageCount: 通し番号とページの対応", () => {
 });
 
 test("pagesForRange: 表示中のページ → 後ろの先読み → 前の先読みの順", () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   assert.deepEqual(pagesForRange({ start: 450, end: 620 }, 10_000, 200), [2, 3, 4, 1]);
   assert.deepEqual(pagesForRange({ start: 450, end: 620 }, 10_000, 200, 0), [2, 3]);
   assert.deepEqual(pagesForRange({ start: 450, end: 620 }, 10_000, 200, 2), [2, 3, 4, 5, 1, 0]);
 });
 
 test("pagesForRange: 先頭と末尾では件数の外のページを含めない", () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   assert.deepEqual(pagesForRange({ start: 0, end: 30 }, 10_000, 200), [0, 1]);
   // 37,082 件の最後のページは 185。一番下までスクロールしても 186 は取りに行かない。
   assert.deepEqual(pagesForRange({ start: 37_050, end: 37_081 }, 37_082, 200), [185, 184]);
@@ -67,6 +71,7 @@ test("fetchTiming: 表示中のページが手元に無ければ止まるまで�
 });
 
 test("fetchTiming: 1 回で 1/4 ページ以上動いたら、手元にあるページの中でも待つ (スクロールバーのドラッグ)", () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const known = new Set([3, 4]);
   assert.equal(fetchTiming([3, 4], (p) => known.has(p), 50, 200), "settle");
   assert.equal(fetchTiming([3], (p) => known.has(p), -5000, 200), "settle");
@@ -85,6 +90,7 @@ test("PageCache: itemAt は通し番号で引ける。未取得は undefined", (
 });
 
 test("PageCache: 上限を超えたら最も使っていないページから捨てる", () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const c = new PageCache<number>(2, 3);
   c.set(0, [0, 1]);
   c.set(1, [2, 3]);
@@ -96,6 +102,7 @@ test("PageCache: 上限を超えたら最も使っていないページから捨
 });
 
 test("PageCache: 表示中 (keep) のページは上限を超えても捨てない", () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const c = new PageCache<number>(2, 2);
   c.set(0, [0, 1], [0, 1, 2]);
   c.set(1, [2, 3], [0, 1, 2]);
@@ -272,6 +279,7 @@ test("WindowLoader: 同じページを二重に取らない", () => {
 });
 
 test("WindowLoader: スクロールバーを速く引いても通過したページを取らない", async () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const { loader, src } = makeLoader(10_000, 15);
   loader.sync({ key: "a", revision: 0, count: 10_000 });
   loader.setVisibleRange(0, 7);
@@ -290,6 +298,7 @@ test("WindowLoader: スクロールバーを速く引いても通過したペー
 });
 
 test("WindowLoader: 普通のスクロール (表示中のページは手元にある) は先読みを待たずに取る", async () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const { loader, src } = makeLoader(10_000, 1000);
   loader.sync({ key: "a", revision: 0, count: 10_000 });
   loader.setVisibleRange(0, 7);
@@ -303,6 +312,7 @@ test("WindowLoader: 普通のスクロール (表示中のページは手元に�
 });
 
 test("WindowLoader: key が変わったら古い応答を捨て、キャッシュも捨てる", async () => {
+  covers(trackList.stories.outOfOrderResponses);
   const { loader, src } = makeLoader(1000);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(0, 7);
@@ -320,6 +330,7 @@ test("WindowLoader: key が変わったら古い応答を捨て、キャッシ�
 });
 
 test("WindowLoader: key が変わったら表示範囲は先頭に戻る (範囲を伝え直さなくても先頭のページを取る)", async () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const { loader, src } = makeLoader(1000);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(500, 507);
@@ -340,6 +351,7 @@ test("WindowLoader: key が変わったら表示範囲は先頭に戻る (範囲
 });
 
 test("WindowLoader: revision が変わったら表示中のページを取り直す。届くまで古い内容を表示する", async () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const { loader, src } = makeLoader(1000);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(20, 27);
@@ -359,6 +371,7 @@ test("WindowLoader: revision が変わったら表示中のページを取り直
 });
 
 test("WindowLoader: revision が変わる前に始めた取得の応答は捨てる", async () => {
+  covers(trackList.stories.outOfOrderResponses);
   const { loader, src } = makeLoader(1000);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(0, 7);
@@ -387,6 +400,7 @@ test("WindowLoader: 件数が減ったら範囲外の項目を返さない", asy
 });
 
 test("WindowLoader: キャッシュは上限までしか持たない (表示中のページは残す)", async () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const { loader, src } = makeLoader(10_000, 0);
   loader.sync({ key: "a", revision: 0, count: 10_000 });
   for (let start = 0; start < 200; start += 10) {
@@ -417,6 +431,7 @@ test("WindowLoader: ensure は未取得のページを取って返す。一覧�
 });
 
 test("WindowLoader: 取得に失敗したら少し待って自動で取り直す (一時的な失敗は見せない)", async () => {
+  covers(trackList.stories.failedPageIsRetried);
   const { loader, src, errors } = makeLoader(1000);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(0, 7);
@@ -435,6 +450,7 @@ test("WindowLoader: 取得に失敗したら少し待って自動で取り直す
 });
 
 test("WindowLoader: 再試行しても取れないページは失敗として覚え、勝手には取り直さない", async () => {
+  covers(trackList.stories.failedPageIsRetried);
   const { loader, src, errors, changes } = makeLoader(1000);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(0, 7);
@@ -469,6 +485,7 @@ test("WindowLoader: 再試行しても取れないページは失敗として覚
 });
 
 test("WindowLoader: 失敗の記録は一覧の切り替え・取り直しで消える", async () => {
+  covers(trackList.stories.failedPageIsRetried);
   const { loader, src } = makeLoader(1000, 15);
   loader.sync({ key: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(0, 7);
@@ -484,6 +501,7 @@ test("WindowLoader: 失敗の記録は一覧の切り替え・取り直しで消
 });
 
 test("WindowLoader: 件数より先にページが届いても、増えたぶんの末尾が未取得のまま残らない", async () => {
+  covers(trackList.stories.outOfOrderResponses);
   // 250 件 → 260 件に増えた取り直し。ページ (新しい内容で 60 件) が、件数の更新より先に届く。
   const src = fakeSource(260);
   const loader = new WindowLoader<string>({
@@ -513,6 +531,7 @@ test("WindowLoader: 件数より先にページが届いても、増えたぶん
 });
 
 test("WindowLoader: 件数だけが増えたら、短い最後のページを取り直す", async () => {
+  covers(trackList.stories.outOfOrderResponses);
   let total = 250;
   const calls: number[] = [];
   const loader = new WindowLoader<string>({
@@ -553,6 +572,7 @@ test("WindowLoader: stop のあとに届いた応答は捨てる", async () => {
 });
 
 test("WindowLoader: 並び順だけの変更 (同じ group) では先頭を空白にせず、届いたら入れ替える", async () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const { loader, src } = makeLoader(1000);
   loader.sync({ key: "a:name", group: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(0, 7);
@@ -575,6 +595,7 @@ test("WindowLoader: 並び順だけの変更 (同じ group) では先頭を空�
 });
 
 test("WindowLoader: 並び順の変更では、先頭以外の古いページを残さない", async () => {
+  covers(trackList.stories.refetchKeepsOldRows);
   const { loader, src } = makeLoader(1000);
   loader.sync({ key: "a:name", group: "a", revision: 0, count: 1000 });
   loader.setVisibleRange(500, 507);
@@ -663,6 +684,7 @@ test("pagesForRange: 1 件だけの範囲も取る。先読みは最後のペー
 });
 
 test("既定の自動再試行は 2 回 (400ms → 1200ms)", () => {
+  covers(trackList.stories.failedPageIsRetried);
   assert.deepEqual(WINDOW_RETRY_DELAYS_MS, [400, 1200]);
 });
 
@@ -821,6 +843,7 @@ test("WindowLoader: 範囲の始まりだけ・終わりだけが変わっても
 });
 
 test("WindowLoader: 見ているページは最近使った扱いになり、上限を超えても先に捨てられない", async () => {
+  covers(trackList.stories.fetchVisiblePagesOnly);
   const src = fakeSource(10_000);
   const loader = new WindowLoader<string>({
     fetchPage: src.fetchPage,

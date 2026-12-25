@@ -204,6 +204,7 @@ mod tests {
     }
 
     /// 表示値の畳み込み: カタカナ・ひらがな・半角カナ・全角英数・大文字小文字を同じに扱う (#156)。
+    // covers: trackList.nameSortOrder
     #[test]
     fn sort_key_folds_kana_width_and_case() {
         let k = |s: &str| sort_key(None, Some(s)).unwrap().into_owned();

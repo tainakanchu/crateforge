@@ -116,6 +116,7 @@ pub(crate) fn write_genre_tag(db: &Database, track_id: i64, genre: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::tracks::split_genre_tags;
 
     fn add_track(db: &Database, track_id: i64, genre: Option<&str>, path: Option<&str>) {
         db.conn
@@ -131,6 +132,7 @@ mod tests {
         db.get_track_by_track_id(track_id).unwrap().unwrap().genre
     }
 
+    // covers: genre.addAppendsTagOnce, genre.removeDropsOnlyThatTag
     #[test]
     fn add_and_remove_update_db() {
         let db = Database::open_memory().unwrap();
@@ -150,6 +152,7 @@ mod tests {
     }
 
     /// 変わらない曲・存在しない id は数えず、何も書かない。
+    // covers: genre.addAppendsTagOnce, genre.unchangedTracksAreNotWritten
     #[test]
     fn unchanged_and_missing_tracks_are_not_counted() {
         let db = Database::open_memory().unwrap();
@@ -171,6 +174,7 @@ mod tests {
     }
 
     /// 複数のタグの追加・削除は 1 回の呼び出しでまとめて反映する。
+    // covers: genre.removeDropsOnlyThatTag
     #[test]
     fn multiple_tags_in_one_call() {
         let db = Database::open_memory().unwrap();
@@ -183,6 +187,26 @@ mod tests {
         assert_eq!(genre(&db, 2).as_deref(), Some("Acid Dub"));
     }
 
+    /// 仕様: `Deep House` は Deep と House の 2 タグなので、足しても既にある House は重ねない。
+    /// いまは 1 つのタグとして足し、House が 2 つになる。直したら should_panic を外す。
+    // covers: genre.addSpacedNameDoesNotRepeatTag
+    #[test]
+    #[should_panic(expected = "House は 1 つだけ")]
+    fn spec_adding_a_spaced_name_does_not_repeat_a_tag() {
+        let db = Database::open_memory().unwrap();
+        add_track(&db, 1, Some("House"), None);
+
+        // 分けて足すか、断るかは問わない。
+        let _ = edit_genre_tags(&db, &[1], &["Deep House"], &[]);
+        let genre = genre(&db, 1).unwrap();
+        let houses = split_genre_tags(&genre)
+            .iter()
+            .filter(|t| t.eq_ignore_ascii_case("House"))
+            .count();
+        assert_eq!(houses, 1, "House は 1 つだけ: {genre}");
+    }
+
+    // covers: genre.blankTagIsRejected
     #[test]
     fn empty_tag_is_rejected() {
         let db = Database::open_memory().unwrap();
@@ -202,6 +226,7 @@ mod tests {
     /// ファイルへも書く: 実在するがタグを書けないファイルは fileWriteFailed に数える。
     /// 存在しないファイル・場所の無い曲は書き込みを試みないので数えない。
     /// genre が変わらない曲はファイルにも触らない (空の genre で上書きしない)。
+    // covers: genre.unchangedTracksAreNotWritten, genre.failedFileWriteKeepsDbUpdate
     #[test]
     fn file_write_is_attempted_only_for_changed_tracks() {
         let dir = tempfile::tempdir().unwrap();

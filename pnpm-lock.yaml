@@ -48,7 +48,7 @@ importers:
     devDependencies:
       '@mizchi/mutator':
         specifier: ^0.5.3
-        version: 0.5.3(vite@6.4.6)(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6))
+        version: 0.5.3(vite@6.4.6(jiti@2.7.0))(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))
       '@tauri-apps/cli':
         specifier: ^2.5.0
         version: 2.11.2
@@ -60,7 +60,10 @@ importers:
         version: 19.2.3(@types/react@19.2.15)
       '@vitejs/plugin-react':
         specifier: ^4.4.1
-        version: 4.7.0(vite@6.4.6)
+        version: 4.7.0(vite@6.4.6(jiti@2.7.0))
+      behoove:
+        specifier: github:tainakanchu/behoove#e44ee569b7367d2db04ceacd916d84a9279f8755
+        version: https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))
       jsdom:
         specifier: ^26
         version: 26.1.0
@@ -69,10 +72,10 @@ importers:
         version: 5.9.3
       vite:
         specifier: ^6.4.6
-        version: 6.4.6
+        version: 6.4.6(jiti@2.7.0)
       vitest:
         specifier: ^5.1.1
-        version: 5.1.1(jsdom@26.1.0)(vite@6.4.6)
+        version: 5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0))
 
 packages:
 
@@ -909,6 +912,14 @@ packages:
     engines: {node: '>=6.0.0'}
     hasBin: true
 
+  behoove@https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755:
+    resolution: {tarball: https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755}
+    version: 0.1.0
+    engines: {node: '>=20'}
+    hasBin: true
+    peerDependencies:
+      vitest: '>=3'
+
   browserslist@4.28.7:
     resolution: {integrity: sha512-JxV13hNrFxqjOc8alRbq9dK1MM79NEXYpma2B2J4wAtpWS5zIEIKqWPGCl7N4o7Uc7B7itylh7SuDujATRyyTw==}
     engines: {node: ^6 || ^7 || ^8 || ^9 || ^10 || ^11 || ^12 || >=13.7}
@@ -1022,6 +1033,10 @@ packages:
 
   is-potential-custom-element-name@1.0.1:
     resolution: {integrity: sha512-bCYeRA2rVibKZd+s2625gGnGF/t7DSqDs4dP7CrLA1m7jKWz6pps0LpYLJN8Q64HtmPKJ1hrN3nzPNKFEKOUiQ==}
+
+  jiti@2.7.0:
+    resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
+    hasBin: true
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -1703,12 +1718,12 @@ snapshots:
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator-playwright@0.5.3(vite@6.4.6)':
+  '@mizchi/mutator-playwright@0.5.3(vite@6.4.6(jiti@2.7.0))':
     dependencies:
       '@mizchi/mutator-core': 0.5.3
       '@mizchi/test-impact': 0.5.3
     optionalDependencies:
-      vite: 6.4.6
+      vite: 6.4.6(jiti@2.7.0)
 
   '@mizchi/mutator-typecheck@0.5.3':
     dependencies:
@@ -1716,22 +1731,22 @@ snapshots:
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator-vitest@0.5.3(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6))':
+  '@mizchi/mutator-vitest@0.5.3(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))':
     dependencies:
       '@mizchi/mutator-core': 0.5.3
     optionalDependencies:
-      vitest: 5.1.1(jsdom@26.1.0)(vite@6.4.6)
+      vitest: 5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0))
     transitivePeerDependencies:
       - '@playwright/test'
 
-  '@mizchi/mutator@0.5.3(vite@6.4.6)(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6))':
+  '@mizchi/mutator@0.5.3(vite@6.4.6(jiti@2.7.0))(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))':
     dependencies:
       '@mizchi/mutator-bun': 0.5.3
       '@mizchi/mutator-core': 0.5.3
       '@mizchi/mutator-jest': 0.5.3
-      '@mizchi/mutator-playwright': 0.5.3(vite@6.4.6)
+      '@mizchi/mutator-playwright': 0.5.3(vite@6.4.6(jiti@2.7.0))
       '@mizchi/mutator-typecheck': 0.5.3
-      '@mizchi/mutator-vitest': 0.5.3(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6))
+      '@mizchi/mutator-vitest': 0.5.3(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)))
       '@mizchi/test-impact': 0.5.3
       chokidar: 6.0.0
     transitivePeerDependencies:
@@ -2019,7 +2034,7 @@ snapshots:
       - '@codemirror/lint'
       - '@codemirror/search'
 
-  '@vitejs/plugin-react@4.7.0(vite@6.4.6)':
+  '@vitejs/plugin-react@4.7.0(vite@6.4.6(jiti@2.7.0))':
     dependencies:
       '@babel/core': 7.29.7
       '@babel/plugin-transform-react-jsx-self': 7.29.7(@babel/core@7.29.7)
@@ -2027,18 +2042,18 @@ snapshots:
       '@rolldown/pluginutils': 1.0.0-beta.27
       '@types/babel__core': 7.20.5
       react-refresh: 0.17.0
-      vite: 6.4.6
+      vite: 6.4.6(jiti@2.7.0)
     transitivePeerDependencies:
       - supports-color
 
-  '@vitest/mocker@5.1.1(vite@6.4.6)':
+  '@vitest/mocker@5.1.1(vite@6.4.6(jiti@2.7.0))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.1
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 6.4.6
+      vite: 6.4.6(jiti@2.7.0)
 
   '@vitest/spy@5.1.1': {}
 
@@ -2047,6 +2062,12 @@ snapshots:
   assertion-error@2.0.1: {}
 
   baseline-browser-mapping@2.11.34: {}
+
+  behoove@https://codeload.github.com/tainakanchu/behoove/tar.gz/e44ee569b7367d2db04ceacd916d84a9279f8755(vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0))):
+    dependencies:
+      jiti: 2.7.0
+      typescript: 5.9.3
+      vitest: 5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0))
 
   browserslist@4.28.7:
     dependencies:
@@ -2173,6 +2194,8 @@ snapshots:
       safer-buffer: 2.1.2
 
   is-potential-custom-element-name@1.0.1: {}
+
+  jiti@2.7.0: {}
 
   js-tokens@4.0.0: {}
 
@@ -2363,7 +2386,7 @@ snapshots:
       escalade: 3.2.0
       picocolors: 1.1.1
 
-  vite@6.4.6:
+  vite@6.4.6(jiti@2.7.0):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.7)
@@ -2373,11 +2396,12 @@ snapshots:
       tinyglobby: 0.2.17
     optionalDependencies:
       fsevents: 2.3.3
+      jiti: 2.7.0
 
-  vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6):
+  vitest@5.1.1(jsdom@26.1.0)(vite@6.4.6(jiti@2.7.0)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.1(vite@6.4.6)
+      '@vitest/mocker': 5.1.1(vite@6.4.6(jiti@2.7.0))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -2388,7 +2412,7 @@ snapshots:
       tinybench: 6.2.4
       tinyexec: 1.3.1
       tinyglobby: 0.2.17
-      vite: 6.4.6
+      vite: 6.4.6(jiti@2.7.0)
       why-is-node-running: 3.2.1
     optionalDependencies:
       jsdom: 26.1.0

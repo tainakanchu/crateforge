@@ -724,6 +724,7 @@ mod tests {
 
     /// Favorite J-POP: ALL[ ANY[genre contains J-POP, genre contains J-Indie],
     /// playlist is Favorite SONGS ]。メディアの種類のグループは消える。
+    // covers: smartPlaylist.itunesConditionsConverted
     #[test]
     fn favorite_jpop() {
         let (c, warnings) = decode_fixture(JPOP_CRITERIA, JPOP_INFO);
@@ -799,6 +800,7 @@ mod tests {
     }
 
     /// トップ 150: 「メディアの種類が Podcast でない」は常に真で消え、上限 150 曲 (よく再生した順)。
+    // covers: smartPlaylist.itunesConditionsConverted
     #[test]
     fn top150_limit_and_sort() {
         let (c, warnings) = decode_fixture(TOP150_CRITERIA, TOP150_INFO);
@@ -896,6 +898,7 @@ mod tests {
 
     /// #199: iTunes の rating (0-100) は小数点付きの星 (60 → "3.0") になり、iTunes と同じ
     /// 「ちょうどその値」の境界で一致する (整数 "3" だと 3〜3.5 星の区間になってしまう)。
+    // covers: rating.rulesAndItunesUseExactValue
     #[test]
     fn rating_values_become_exact_star_literals() {
         use crate::rating::{rating_matches_stars, StarCmp};
@@ -941,6 +944,7 @@ mod tests {
     }
 
     /// 未対応の条件は警告付きで落とす。残りがあれば変換する。
+    // covers: smartPlaylist.itunesConditionsConverted
     #[test]
     fn unsupported_rule_is_dropped_with_warning() {
         let blob = slst(
@@ -979,6 +983,7 @@ mod tests {
     }
 
     /// 落とした結果ルールが残らないなら失敗 (全曲に一致させない)。
+    // covers: relativeDate.itunesUnsupportedRelativeDateDropped
     #[test]
     fn fails_when_nothing_effective_remains() {
         // ALL[ ANY[メディアの種類 = ミュージック], ALL[チェック (未対応)] ]。
@@ -1016,6 +1021,7 @@ mod tests {
     }
 
     /// 相対日付「過去 N 日 / 週 / か月以内」は inLast、否定は notInLast に変換する。
+    // covers: relativeDate.itunesRelativeDateConverted
     #[test]
     fn relative_date_becomes_in_last() {
         let blob = slst(
@@ -1044,6 +1050,7 @@ mod tests {
     }
 
     /// 単位が不明・件数 0・上限超えの相対日付は警告付きで落とし、残りの条件は変換する。
+    // covers: relativeDate.itunesUnsupportedRelativeDateDropped
     #[test]
     fn unsupported_relative_date_is_dropped() {
         let blob = slst(

@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   DEFAULT_NAME_MAX,
@@ -10,6 +11,8 @@ import {
 import { resolveTrackListQuery, type TrackListState } from "../../src/lib/trackListQuery.ts";
 import { COMMAND_SPECS, commandEnabled, type CommandContext } from "../../src/commands/actions.ts";
 import type { SmartCriteria } from "../../src/types/smart.ts";
+import { commandPalette } from "./commandPalette.test-stories.ts";
+import { search } from "./search.test-stories.ts";
 
 const base: TrackListState = {
   viewMode: "library",
@@ -30,6 +33,7 @@ const playlists = [
 const q = (over: Partial<TrackListState>) => resolveTrackListQuery({ ...base, ...over });
 
 test("ライブラリ検索は検索欄 + 絞り込みチップのクエリだけを保存する", () => {
+  covers(search.stories.savedSearchMatchesSameTracks);
   assert.deepEqual(
     saveSearchTarget(q({ searchQuery: " bpm:120-128 ", filterTags: ["genre:House"] }), playlists),
     { query: "bpm:120-128 genre:House", scope: null },
@@ -45,6 +49,7 @@ test("ライブラリ検索は検索欄 + 絞り込みチップのクエリだ�
 });
 
 test("プレイリスト内の検索はそのプレイリストを範囲として持つ", () => {
+  covers(search.stories.savedSearchMatchesSameTracks);
   assert.deepEqual(
     saveSearchTarget(q({ viewMode: "playlist", selectedPlaylistId: 1, searchQuery: "house" }), playlists),
     { query: "house", scope: { playlistId: 1, persistentId: "PID1", name: "Warmup" } },
@@ -79,6 +84,7 @@ test("名前の初期値はクエリ (プレイリスト内なら名前付き、
 });
 
 test("プレイリスト内の検索は「プレイリストに含まれる」を先頭に足す", () => {
+  covers(search.stories.savedSearchMatchesSameTracks);
   const criteria: SmartCriteria = {
     matchAll: true,
     rules: [{ field: "anyText", op: "contains", value: "house" }],
@@ -101,6 +107,7 @@ test("プレイリスト内の検索は「プレイリストに含まれる」�
 });
 
 test("コマンド saveSearchAsSmart は検索中だけ有効で、ダイアログを開く", () => {
+  covers(commandPalette.stories.unavailableCommandsDoNotRun);
   const opened: unknown[] = [];
   const ctx = {
     playlists: [{ playlistId: 1, name: "Warmup", isFolder: false, isSmart: false, persistentId: "PID1" }],

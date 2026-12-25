@@ -527,6 +527,7 @@ mod tests {
         Prefix::parse(s).unwrap()
     }
 
+    // covers: relocate.matchesWholeFoldersOnly, relocate.rejectsInvalidPrefixes
     #[test]
     fn parse_normalizes_prefixes() {
         assert_eq!(p("D:\\Music\\").text, "D:\\Music");
@@ -546,6 +547,7 @@ mod tests {
         assert!(Prefix::parse("\\\\").is_err());
     }
 
+    // covers: relocate.matchesWholeFoldersOnly, relocate.ignoresCaseOnlyForWindowsPaths
     #[test]
     fn matches_only_on_folder_boundaries() {
         let from = p("/srv/music");
@@ -563,6 +565,7 @@ mod tests {
         assert_eq!(p("/").match_len("/a/b.mp3"), Some(0));
     }
 
+    // covers: relocate.ignoresCaseOnlyForWindowsPaths, relocate.convertsSeparatorsAcrossPlatforms
     #[test]
     fn remap_converts_separators_between_styles() {
         let (wf, pt) = (p("D:\\Music"), p("/srv/music"));
@@ -627,6 +630,8 @@ mod tests {
             .unwrap()
     }
 
+    // covers: relocate.matchesWholeFoldersOnly, relocate.skipsPathsUsedByOthers
+    // covers: relocate.previewReportsWithoutWriting, relocate.updatesLocationAndMissingState
     #[test]
     fn plan_reports_existing_files_and_conflicts() {
         let dir = tempfile::tempdir().unwrap();
@@ -668,6 +673,7 @@ mod tests {
         assert_eq!(loc(&db, 5).0, "D:\\Music\\c.mp3");
     }
 
+    // covers: relocate.rejectsInvalidPrefixes
     #[test]
     fn plan_rejects_same_prefix_and_relative_paths() {
         let db = Database::open_memory().unwrap();
@@ -680,6 +686,7 @@ mod tests {
         assert!(plan(&db, "D:\\Music", "d:\\music", None).is_ok());
     }
 
+    // covers: relocate.rewritesOrganizeRootToo
     #[test]
     fn plan_moves_library_root_under_the_prefix() {
         let db = Database::open_memory().unwrap();

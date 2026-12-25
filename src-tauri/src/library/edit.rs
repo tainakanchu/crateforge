@@ -294,6 +294,7 @@ mod tests {
     }
 
     /// 範囲外の rating は Invalid(Rating)。同じ edit の他の項目も含め、何も書き換えない。
+    // covers: rating.outOfRangeRating
     #[test]
     fn out_of_range_rating_is_rejected_without_writing() {
         let db = db_with_track(1);

@@ -1,4 +1,5 @@
 import { afterEach, test, vi } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   addTracksToPlaylist,
@@ -17,6 +18,7 @@ import {
   trackActionFailureMessage,
 } from "../../src/lib/trackActions.ts";
 import type { TrackActionKind } from "../../src/lib/trackActions.ts";
+import { trackActions } from "./trackActions.test-stories.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -164,6 +166,7 @@ test("runTrackAction: 成功したら true を返し、通知しない", async (
 });
 
 test("runTrackAction: 失敗したら throw せず false を返し、理由つきで 1 回通知する", async () => {
+  covers(trackActions.stories.failureToastHasReason);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const notes: string[] = [];
   const ok = await runTrackAction((m) => notes.push(m), "enqueue", async () => {
@@ -174,6 +177,7 @@ test("runTrackAction: 失敗したら throw せず false を返し、理由つ�
 });
 
 test("runTrackAction: Tauri の {message} 形式の失敗も理由を読む ([object Object] にしない)", async () => {
+  covers(trackActions.stories.failureToastHasReason);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const notes: string[] = [];
   await runTrackAction((m) => notes.push(m), "rating", async () => {
@@ -183,6 +187,7 @@ test("runTrackAction: Tauri の {message} 形式の失敗も理由を読む ([ob
 });
 
 test("runTrackAction: 実 API の手順と組み合わせると、途中の失敗が通知される", async () => {
+  covers(trackActions.stories.failureToastHasReason);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const api = fakeApi({ failOn: "enqueueTracksNext([1,2,3])" });
   const notes: string[] = [];
@@ -195,6 +200,7 @@ test("runTrackAction: 実 API の手順と組み合わせると、途中の失�
 });
 
 test("trackActionFailureMessage: どの操作にも文言があり、理由が付く", () => {
+  covers(trackActions.stories.failureToastHasReason);
   const kinds = Object.keys(TRACK_ACTION_FAILURE_LABEL) as TrackActionKind[];
   assert.ok(kinds.length >= 13);
   const seen = new Set<string>();
@@ -208,6 +214,7 @@ test("trackActionFailureMessage: どの操作にも文言があり、理由が�
 });
 
 test("trackActionFailureMessage: 再生は曲名が分かれば添える", () => {
+  covers(trackActions.stories.playFailureNamesTrack);
   assert.equal(
     trackActionFailureMessage("play", new Error("file not found"), "Song A"),
     "『Song A』を再生できませんでした: file not found",
@@ -223,6 +230,7 @@ test("trackActionFailureMessage: 再生は曲名が分かれば添える", () =>
 // ---- 複数の取得をまとめる (アーティストの全アルバムの曲) ----
 
 test("splitSettled: 成功した項目を順序どおり連結し、失敗の理由を集める", async () => {
+  covers(trackActions.stories.artistAlbumFailuresMerged);
   const results = await Promise.allSettled([
     Promise.resolve([1, 2]),
     Promise.reject(new Error("boom")),
@@ -237,6 +245,7 @@ test("splitSettled: 成功した項目を順序どおり連結し、失敗の理
 });
 
 test("albumLoadFailureMessage: 何枚失敗しても文言は 1 つ (枚数 + 最初の理由)", () => {
+  covers(trackActions.stories.artistAlbumFailuresMerged);
   assert.equal(albumLoadFailureMessage([]), null);
   assert.equal(
     albumLoadFailureMessage([new Error("offline")]),
@@ -249,6 +258,7 @@ test("albumLoadFailureMessage: 何枚失敗しても文言は 1 つ (枚数 + �
 });
 
 test("genreFileWriteFailureMessage: ファイルに書けなかった曲があるときだけ文言を返す", () => {
+  covers(trackActions.stories.genreFileWriteFailureNotified);
   assert.equal(genreFileWriteFailureMessage({ fileWriteFailed: 0 }), null);
   assert.equal(
     genreFileWriteFailureMessage({ fileWriteFailed: 1 }),
@@ -261,6 +271,7 @@ test("genreFileWriteFailureMessage: ファイルに書けなかった曲があ�
 });
 
 test("addGenreTagToTracks: 前後の空白を除いて 1 回で渡し、書き込めなかった曲の警告を返す", async () => {
+  covers(trackActions.stories.genreFileWriteFailureNotified);
   const calls: string[] = [];
   const api = {
     addGenreTag: async (ids: number[], tag: string) => {

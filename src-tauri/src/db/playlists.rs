@@ -1130,6 +1130,7 @@ mod tests {
 
     /// プレイリスト内検索: ライブラリ検索と同じ DSL で、そのプレイリストの中だけを絞り込む。
     /// プレイリスト外の曲 (track 4) は、条件に合っても出てこない。
+    // covers: search.searchWithinPlaylist
     #[test]
     fn playlist_tracks_filtered_by_query() {
         let db = playlist_search_db();
@@ -1156,6 +1157,7 @@ mod tests {
     }
 
     /// スマートプレイリストも同じ DSL で内部検索できる (criteria の結果へ AND)。
+    // covers: search.searchWithinPlaylist, smartPlaylist.evaluatesCurrentLibrary
     #[test]
     fn smart_playlist_tracks_filtered_by_query() {
         use crate::models::{SmartCriteria, SmartOp, SmartRule};

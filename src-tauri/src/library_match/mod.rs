@@ -362,6 +362,7 @@ mod tests {
         assert_eq!(strip_trailing_brackets("A (B) C"), "A (B) C");
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn exact_match_with_fold_variants() {
         let idx = MatchIndex::new(vec![row(
@@ -387,6 +388,7 @@ mod tests {
         assert_eq!(hits[0].kind, MatchKind::Exact);
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn duration_tolerance_rejects_far_lengths() {
         let idx = MatchIndex::new(vec![row(1, "Song", "Artist", "Album", Some(200_000))]);
@@ -419,6 +421,7 @@ mod tests {
         assert_eq!(h[0].kind, MatchKind::Weak);
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn album_differs_is_probable() {
         let idx = MatchIndex::new(vec![row(1, "Song", "Artist", "Best Of", Some(200_000))]);
@@ -428,6 +431,7 @@ mod tests {
         assert_eq!(h[0].kind, MatchKind::Probable);
     }
 
+    // covers: fileImport.findsImportedAndBrokenFiles
     #[test]
     fn artist_must_match_artist_or_album_artist() {
         let mut r = row(1, "Song", "Feat Guy", "Album", Some(200_000));

@@ -912,6 +912,7 @@ mod tests {
 
     /// rating の条件は検索構文 `rating:` と同じ規則 (#199 案 A)。
     /// 整数 n は n〜n.5 星 (is 3 = 60〜79)、小数点付きはその値だけ (is 3.0 = 60、is 3.5 = 70)。
+    // covers: rating.starConditionRange, rating.unratedTracks
     #[test]
     fn rating_uses_search_syntax_semantics() {
         let crit = |op, v: &str| SmartCriteria {
@@ -1061,6 +1062,7 @@ mod tests {
 
     /// 以前の変換器・ユーザー入力が保存していた形。マイグレーション後の新しい判定が、以前の判定と
     /// rating 0〜100 (と範囲外・値なし) のすべてで同じになる。
+    // covers: rating.upgradeKeepsStarConditions
     #[test]
     fn legacy_rating_migration_keeps_membership() {
         use SmartOp::*;
@@ -1144,6 +1146,7 @@ mod tests {
     }
 
     /// 書き換える形と書き換えない形。
+    // covers: rating.upgradeKeepsStarConditions
     #[test]
     fn legacy_rating_migration_rewrites() {
         use SmartOp::*;
@@ -1198,6 +1201,7 @@ mod tests {
         assert!(!migrate_legacy_rating_literals(&mut c));
     }
 
+    // covers: smartPlaylist.allAnyAndNestedGroups
     #[test]
     fn match_all_and_any() {
         let t = track(1, "Daft Punk", Some(124), Some(80)); // 80 -> 4 stars
@@ -1266,6 +1270,7 @@ mod tests {
         ));
     }
 
+    // covers: smartPlaylist.textIgnoresVariantsAndCase
     #[test]
     fn han_variant_matches_standard_only() {
         // genre="國楽" の曲。Standard では value="国" の Contains が字体ゆれを越えて一致する。
@@ -1287,6 +1292,7 @@ mod tests {
         assert!(!matches_lvl(&t, None, &crit, FoldLevel::Light));
     }
 
+    // covers: smartPlaylist.textIgnoresVariantsAndCase
     #[test]
     fn off_keeps_case_insensitive() {
         // Off でも大小無視は維持される (genre="House" に value="HOUSE" が一致)。
@@ -1319,6 +1325,7 @@ mod tests {
 
     /// UI のソート指定: 文字列フィールドの値なし (None・空・空白のみ) は昇順・降順とも末尾
     /// (一覧の ORDER BY と同じ。コンピレーションの空アルバムアーティストが先頭に来ないこと)。
+    // covers: trackList.blankValuesLast
     #[test]
     fn sort_tracks_puts_empty_text_last_both_directions() {
         let with_aa = |id: i64, aa: Option<&str>| {
@@ -1345,6 +1352,7 @@ mod tests {
     }
 
     /// スマートプレイリストの並びも一覧と同じく読み (#156) を優先し、かなを畳んで比べる。
+    // covers: trackList.nameSortOrder
     #[test]
     fn sort_tracks_uses_sort_fields_and_kana_fold() {
         let named = |id: i64, name: &str, sort_name: Option<&str>| {
@@ -1382,6 +1390,7 @@ mod tests {
     }
 
     /// 実効 BPM = タグ ?? 解析値。条件評価と並び替えの両方で同じ値を使う。
+    // covers: smartPlaylist.bpmAndKeyPreferUserValues
     #[test]
     fn effective_bpm_prefers_tag_then_analysis() {
         let tagged = track(1, "A", Some(120), None);
@@ -1435,6 +1444,7 @@ mod tests {
     }
 
     /// 入れ子グループ: ALL[ ANY[genre contains house, genre contains techno], bpm >= 120 ]。
+    // covers: smartPlaylist.allAnyAndNestedGroups
     #[test]
     fn nested_groups() {
         let c = crit(
@@ -1557,6 +1567,7 @@ mod tests {
         assert_eq!(referenced_playlists(&nested), vec!["B", "A"]);
     }
 
+    // covers: smartPlaylist.textIgnoresVariantsAndCase
     #[test]
     fn starts_with_and_ends_with() {
         let mut t = track(1, "Daft Punk", None, None);
@@ -1599,6 +1610,7 @@ mod tests {
     /// タグの無い曲 (artist / albumArtist / album が NULL または空文字): 値が無い扱いで、
     /// isNot / notContains は満たし、is / contains などは満たさない (取り込みでフォルダ名を
     /// 埋めなくなったので、空の曲がこの規則で Rules / スマートに入る)。
+    // covers: smartPlaylist.missingValueMatchesNegation
     #[test]
     fn untagged_artist_album_are_missing_values() {
         for empty in [None, Some(String::new())] {
@@ -1627,6 +1639,7 @@ mod tests {
     }
 
     /// 値が無い曲: isNot / notContains は満たす (iTunes 互換)、それ以外の演算は満たさない。
+    // covers: smartPlaylist.missingValueMatchesNegation, rating.unratedTracks
     #[test]
     fn missing_value_semantics() {
         let mut t = track(1, "X", None, None);
@@ -1688,6 +1701,7 @@ mod tests {
         )
     }
 
+    // covers: relativeDate.conditionFormat
     #[test]
     fn parse_relative_date_values() {
         assert_eq!(parse_relative_date("30d"), Some((30, RelativeUnit::Day)));
@@ -1728,6 +1742,7 @@ mod tests {
     }
 
     /// 過去 N 日 / 週: 現在時刻から 24 時間 × N を引いた時刻以降 (境界ちょうどを含む)。
+    // covers: relativeDate.daysAndWeeksBoundary
     #[test]
     fn in_last_days_and_weeks() {
         let now = "2026-03-31T12:00:00Z";
@@ -1784,6 +1799,7 @@ mod tests {
     }
 
     /// か月の境界は `now` のタイムゾーンの暦で引く (3/31 の 1 か月前は 2/28、月末は丸める)。
+    // covers: relativeDate.daysAndWeeksBoundary, relativeDate.monthsFollowCalendar
     #[test]
     fn month_threshold_uses_local_calendar() {
         let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap();
@@ -1881,6 +1897,7 @@ mod tests {
     }
 
     /// 過去 N か月の評価 (境界はローカル時刻の暦なので、境界から十分離れた日付で確かめる)。
+    // covers: relativeDate.monthsFollowCalendar
     #[test]
     fn in_last_months_uses_calendar_months() {
         let now = "2026-03-31T12:00:00Z";
@@ -1925,6 +1942,7 @@ mod tests {
     }
 
     /// 基準時刻は評価ごとの now (同じ曲でも、評価する日が変われば結果が変わる)。
+    // covers: relativeDate.daysAndWeeksBoundary
     #[test]
     fn in_last_is_relative_to_eval_time() {
         let mut t = track(1, "X", None, None);
@@ -1936,6 +1954,7 @@ mod tests {
 
     /// 日付が無い・読めない曲は値なし (inLast は満たさず notInLast は満たす)。
     /// 値 (30d など) が読めなければ、どちらの演算もどの曲にも一致しない。
+    // covers: relativeDate.invalidConditionMatchesNothing, relativeDate.tracksWithoutDate
     #[test]
     fn in_last_missing_and_invalid_values() {
         let now = "2026-03-31T12:00:00Z";
@@ -1995,6 +2014,7 @@ mod tests {
     }
 
     /// 日付以外のフィールドに付いた相対日付の条件は、どちらの演算でも一致しない。
+    // covers: relativeDate.invalidConditionMatchesNothing
     #[test]
     fn in_last_on_non_date_field_matches_nothing() {
         let now = "2026-03-31T12:00:00Z";
@@ -2019,6 +2039,7 @@ mod tests {
         }
     }
 
+    // covers: relativeDate.conditionFormat
     #[test]
     fn in_last_ops_serialize_camel_case() {
         let r = rule("dateAdded", SmartOp::InLast, "30d");
@@ -2108,6 +2129,7 @@ mod tests {
     }
 
     /// 検索と同じ条件を表すためのフィールド・演算子 (#127)。
+    // covers: genre.splitsIntoTags, smartPlaylist.genreTagVersusWholeText
     #[test]
     fn search_equivalent_fields_and_has_tag() {
         let mut t = track(1, "Daft Punk", None, None);

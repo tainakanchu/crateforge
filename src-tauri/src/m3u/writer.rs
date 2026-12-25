@@ -144,6 +144,7 @@ mod tests {
         }
     }
 
+    // covers: m3u.exportFileFormat
     #[test]
     fn writes_extinf_and_absolute_paths() {
         let w = write_m3u8(
@@ -172,6 +173,7 @@ mod tests {
         assert_eq!(w.absolute_fallbacks, 0);
     }
 
+    // covers: m3u.exportPathStyles
     #[test]
     fn relative_paths_unix() {
         assert_eq!(
@@ -189,6 +191,7 @@ mod tests {
         );
     }
 
+    // covers: m3u.exportPathStyles
     #[test]
     fn relative_paths_windows_same_and_different_drive() {
         assert_eq!(
@@ -223,6 +226,7 @@ mod tests {
         );
     }
 
+    // covers: m3u.exportPathStyles
     #[test]
     fn relative_mode_falls_back_to_absolute_per_entry() {
         let w = write_m3u8(

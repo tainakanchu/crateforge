@@ -575,6 +575,7 @@ mod tests {
     }
 
     /// rating は 0-100 → 星 (割るだけ)。10 の倍数でなくても正確に写るので警告は出さない。
+    // covers: rating.rulesAndItunesUseExactValue
     #[test]
     fn rating_is_converted_to_stars() {
         let (c, w) = convert_one("field: rating\ngte: 60");
@@ -610,6 +611,7 @@ mod tests {
 
     /// rating の equals / in は「ちょうどその値」。スマート条件の `is 3` は 60〜79 の区間なので、
     /// 小数点付きの `is 3.0` にして Rules の意味 (0-100 の値の一致) を保つ。
+    // covers: rating.rulesAndItunesUseExactValue
     #[test]
     fn rating_equals_stays_exact() {
         let (c, w) = convert_one("field: rating\nequals: 60");

@@ -1,4 +1,5 @@
 import { test } from "vitest";
+import { covers } from "behoove";
 import assert from "node:assert/strict";
 import {
   ACTIVITY_LIST_MAX,
@@ -38,6 +39,8 @@ import {
 } from "../../src/lib/activity.ts";
 import { upsertToastList } from "../../src/lib/toastQueue.ts";
 import type { ActivitySummary, UndoResult } from "../../src/types/activity.ts";
+import { activityUi } from "./activityUi.test-stories.ts";
+import { rating } from "./rating.test-stories.ts";
 
 function summary(id: number, over: Partial<ActivitySummary> = {}): ActivitySummary {
   return {
@@ -60,12 +63,17 @@ function summary(id: number, over: Partial<ActivitySummary> = {}): ActivitySumma
 // ---- トースト ----
 
 test("トーストは desktop の記録すべて (戻せないものも成功の知らせとして出す)、API は出さない", () => {
+  covers(activityUi.stories.toastOffersUndoOnlyWhenUndoable);
   assert.equal(shouldToastActivity({ source: "desktop" }), true);
   assert.equal(shouldToastActivity({ source: "api" }), false);
   assert.equal(activityToastKey(12), "activity:12");
 });
 
 test("activityToastView: 戻せる記録だけ「元に戻す」付き。戻せない記録・記録失敗 (id 0) は成功トースト", () => {
+  covers(
+    activityUi.stories.toastOffersUndoOnlyWhenUndoable,
+    activityUi.stories.toastsCapAtThreeAndCollapse,
+  );
   assert.deepEqual(activityToastView({ id: 5, undoable: true, kind: "rating" }), {
     kind: "info",
     withUndo: true,
@@ -90,6 +98,7 @@ test("activityToastView: 戻せる記録だけ「元に戻す」付き。戻せ�
 });
 
 test("analysisRefreshIds: 取り消しで Key の上書きが戻った曲だけ。それ以外は引き直さない", () => {
+  covers(activityUi.stories.keyOverrideUndoReloadsThatTrackOnly);
   assert.deepEqual(analysisRefreshIds({ kind: "undo", analysisTrackIds: [3, 4] }), [3, 4]);
   assert.deepEqual(analysisRefreshIds({ kind: "undo", analysisTrackIds: [] }), []);
   assert.deepEqual(analysisRefreshIds({ kind: "undo" }), []);
@@ -134,6 +143,7 @@ test("upsertToastList: key なしは常に足す・同じ key の重複は 1 つ
 });
 
 test("upsertToastList: group の直前と同じ種類なら置き換え、上限を超えたら group の古いものから消す", () => {
+  covers(activityUi.stories.toastsCapAtThreeAndCollapse);
   const g = { group: ACTIVITY_TOAST_GROUP, groupMax: ACTIVITY_TOAST_MAX };
   const rating = (id: number) => ({ id, key: `activity:${id}`, groupKind: "rating", ...g });
   const edit = (id: number) => ({ id, key: `activity:${id}`, groupKind: "track_edit", ...g });
@@ -176,6 +186,7 @@ test("upsertToastList: group の直前と同じ種類なら置き換え、上限
 // ---- 一覧の読み直し ----
 
 test("listNewestActivity: 200 件を超えて読んでいたら 200 件ずつ続けて読み、件数を減らさない", async () => {
+  covers(activityUi.stories.historyReloadKeepsLoadedRows);
   const all = Array.from({ length: 450 }, (_, i) => summary(450 - i));
   const calls: Array<[number, number | undefined]> = [];
   const fetchPage = async (limit: number, beforeId?: number) => {
@@ -205,6 +216,7 @@ test("listNewestActivity: 200 件を超えて読んでいたら 200 件ずつ続
 });
 
 test("markActivityUndone: 元の行は取り消し済みにしてその場に残し、取り消しの記録を先頭に足す", () => {
+  covers(activityUi.stories.historyUndoKeepsRowInPlace);
   const undoRec = summary(9, { kind: "undo", undoState: "unavailable", undoOf: 2, createdAt: "2026-12-09T00:00:00Z" });
   const items = [summary(3), summary(2), summary(1)];
   const next = markActivityUndone(items, 2, undoRec);
@@ -224,6 +236,7 @@ test("markActivityUndone: 元の行は取り消し済みにしてその場に残
 });
 
 test("mergeReloadedActivity: 読み直しの間に足した古い行を残す", () => {
+  covers(activityUi.stories.historyReloadKeepsLoadedRows);
   const fresh = [summary(9), summary(8)];
   const current = [summary(8), summary(7), summary(6)];
   assert.deepEqual(
@@ -258,6 +271,7 @@ test("formatActivityValue: null・空は「—」", () => {
 });
 
 test("formatActivityValue: rating は星、0 は「—」", () => {
+  covers(rating.stories.starScale);
   assert.equal(formatActivityValue("rating", 20), "★☆☆☆☆");
   assert.equal(formatActivityValue("rating", 70), "★★★½☆");
   assert.equal(formatActivityValue("rating", 100), "★★★★★");
@@ -384,6 +398,7 @@ test("衝突の表示: 記録時と現在、消えた対象は「削除済み」
 });
 
 test("undo の結果: 文言と部分取り消しの可否", () => {
+  covers(activityUi.stories.toastUndoRevertsOrReportsConflict);
   const undone: UndoResult = { status: "undone", activity: summary(1), reverted: 3, skipped: 0 };
   assert.equal(undoResultMessage(undone), "元に戻しました");
   assert.equal(
@@ -400,6 +415,7 @@ test("undo の結果: 文言と部分取り消しの可否", () => {
 // ---- ページング ----
 
 test("appendActivityPage / nextBeforeId: 重複を除いて末尾に足す", () => {
+  covers(activityUi.stories.historyReloadKeepsLoadedRows);
   const cur = [summary(10), summary(9)];
   const next = appendActivityPage(cur, [summary(9, { summary: "dup" }), summary(8), summary(7)]);
   assert.deepEqual(
@@ -433,6 +449,7 @@ test("新しい項目のラベル: 場所・削除・退避・送信、母艦へ
 });
 
 test("新しい種類の件数と、同期の出所バッジ", () => {
+  covers(activityUi.stories.toastOffersUndoOnlyWhenUndoable);
   assert.equal(formatItemCount("sync_evict", 24), "24 曲");
   assert.equal(formatItemCount("track_delete", 1), "1 曲");
   assert.equal(formatItemCount("sync_push", 3), "3 曲");
@@ -480,6 +497,7 @@ function undoDeps(latest: ActivitySummary | null, result: UndoResult | Error) {
 }
 
 test("undoLatestActivity: バックエンドが探した戻せる最新の記録を戻し、要約つきで知らせる", async () => {
+  covers(activityUi.stories.undoCommandRevertsLatestDesktop);
   const done: UndoResult = { status: "undone", activity: summary(10, { kind: "undo" }), reverted: 1, skipped: 0 };
   const { calls, deps } = undoDeps(summary(2, { summary: "「A」を編集" }), done);
   assert.equal(await createUndoLatest().run(deps), true);
@@ -487,6 +505,10 @@ test("undoLatestActivity: バックエンドが探した戻せる最新の記録
 });
 
 test("undoLatestActivity: 衝突なら何もせず履歴で衝突を見せる、戻せるものが無ければ知らせる", async () => {
+  covers(
+    activityUi.stories.undoCommandRevertsLatestDesktop,
+    activityUi.stories.undoCommandRetriesThenSkipsConflict,
+  );
   const conflict: UndoResult = { status: "conflict", conflicts: [], revertable: 0 };
   const a = undoDeps(summary(3), conflict);
   assert.equal(await createUndoLatest().run(a.deps), false);
@@ -527,6 +549,7 @@ function conflictWorld() {
 }
 
 test("undoLatestActivity: 衝突した記録は、今も衝突していれば飛ばしてその前の記録を戻す (Ctrl+Z が止まらない)", async () => {
+  covers(activityUi.stories.undoCommandRetriesThenSkipsConflict);
   const runner = createUndoLatest();
   const w = conflictWorld();
   assert.equal(await runner.run(w.deps), false);
@@ -536,6 +559,7 @@ test("undoLatestActivity: 衝突した記録は、今も衝突していれば飛
 });
 
 test("undoLatestActivity: 衝突が解消したら、飛ばしていた記録を次の Ctrl+Z で戻す (順番を崩さない)", async () => {
+  covers(activityUi.stories.undoCommandRetriesThenSkipsConflict);
   const runner = createUndoLatest();
   const w = conflictWorld();
   await runner.run(w.deps); // 20 が衝突
@@ -545,6 +569,7 @@ test("undoLatestActivity: 衝突が解消したら、飛ばしていた記録を
 });
 
 test("undoLatestActivity: 取り消しの途中に呼ばれたら何もしない (連打で 2 件戻さない)", async () => {
+  covers(activityUi.stories.undoShortcutOncePerPress);
   const runner = createUndoLatest();
   let release!: (r: UndoResult) => void;
   const calls: string[] = [];

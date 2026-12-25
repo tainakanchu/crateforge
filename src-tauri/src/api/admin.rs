@@ -341,6 +341,7 @@ mod tests {
         )
     }
 
+    // covers: relocate.apiIsAdminOnlyAndPreviewsByDefault
     #[tokio::test]
     async fn admin_requires_loopback_same_machine_and_secret() {
         let (_dir, state, secret) = setup();
@@ -551,6 +552,8 @@ mod tests {
         assert_eq!(read_admin_token(dir.path()).unwrap(), token);
     }
 
+    // covers: relocate.rejectsInvalidPrefixes, relocate.previewReportsWithoutWriting
+    // covers: relocate.apiIsAdminOnlyAndPreviewsByDefault
     #[tokio::test]
     async fn relocate_is_admin_only_and_defaults_to_dry_run() {
         let (dir, state, secret) = setup();

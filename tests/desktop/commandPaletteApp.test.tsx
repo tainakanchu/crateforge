@@ -7,9 +7,12 @@
  * - 開いている間にストアのプレイリストが増えたら、候補に反映される
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { covers } from "behoove";
 import { act, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Track } from "../../src/types";
+import { commandPalette } from "./commandPalette.test-stories.ts";
+import { shortcuts } from "./shortcuts.test-stories.ts";
 
 const renderCounts = vi.hoisted(() => ({}) as Record<string, number>);
 
@@ -220,6 +223,7 @@ describe("コマンドパレット × App", () => {
   }, 30_000);
 
   test("ダイアログ自体にフォーカスがあっても Esc で閉じる", async () => {
+    covers(commandPalette.stories.choosesByKeyboard);
     await mountApp();
     await openPalette();
     const dialog = document.querySelector<HTMLElement>(".cmdk")!;
@@ -231,6 +235,7 @@ describe("コマンドパレット × App", () => {
   }, 30_000);
 
   test("Triage の上で開いている間は、キーが Triage (capture) に漏れない", async () => {
+    covers(commandPalette.stories.suspendsPlaybackKeys);
     const { useStore } = await import("../../src/store/useStore");
     const T2 = { ...TRACK, trackId: 2, name: "Second" } as Track;
     useStore.setState({ viewMode: "inbox", triageMode: true });
@@ -313,6 +318,7 @@ describe("コマンドパレット × App", () => {
   }, 30_000);
 
   test("IME 変換の確定 (keyCode 229 / compositionstart〜end) の Enter では実行しない", async () => {
+    covers(commandPalette.stories.choosesByKeyboard);
     await mountApp();
     const input = await openPalette();
     await typeInto(input, "キーボードショートカット一覧");
@@ -367,6 +373,7 @@ describe("コマンドパレット × App", () => {
   }, 30_000);
 
   test("実際の配線: ショートカット一覧 → App の getCommandContext を通ってダイアログが開く", async () => {
+    covers(commandPalette.stories.choosesByKeyboard);
     const { command } = await import("../../src/commands/registry");
     await mountApp();
     const input = await openPalette();
@@ -378,6 +385,7 @@ describe("コマンドパレット × App", () => {
   }, 30_000);
 
   test("開いている間にプレイリストが増えたら、候補と有効・無効が更新される", async () => {
+    covers(commandPalette.stories.goesThroughSecondStep);
     const { useStore } = await import("../../src/store/useStore");
     const { command } = await import("../../src/commands/registry");
     await mountApp();
@@ -470,6 +478,7 @@ describe("コマンドパレット × App", () => {
   }, 30_000);
 
   test("ほかのダイアログ (ショートカット一覧) が開いている間は Ctrl+K で開かない", async () => {
+    covers(commandPalette.stories.staysClosedOverDialogs, shortcuts.stories.openPanelKeys);
     await mountApp();
     await key(document.body, "?");
     expect(document.querySelector(".shortcut-help")).not.toBeNull();

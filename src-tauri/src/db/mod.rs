@@ -1535,6 +1535,7 @@ mod tests {
         assert!(gen(&conn) > g2, "analysis delete");
     }
 
+    // covers: fileImport.xmlUpdatesOnlyWhenNewer
     #[test]
     fn merge_preserves_app_owned_track_fields() {
         let db = Database::open_memory().unwrap();
@@ -1594,6 +1595,7 @@ mod tests {
         );
     }
 
+    // covers: fileImport.xmlUpdatesOnlyWhenNewer
     #[test]
     fn merge_uses_date_modified_for_xml_metadata() {
         let db = Database::open_memory().unwrap();
@@ -1659,6 +1661,7 @@ mod tests {
         assert_eq!(name, "Local edit");
     }
 
+    // covers: rating.keepsDateModified, fileImport.xmlUpdatesOnlyWhenNewer
     #[test]
     fn rating_edit_does_not_block_newer_xml_metadata() {
         let db = Database::open_memory().unwrap();
@@ -1704,6 +1707,7 @@ mod tests {
         assert_eq!(merged, ("New XML name".to_string(), 80));
     }
 
+    // covers: fileImport.xmlAddsAndKeepsLocal
     #[test]
     fn merge_leaves_tracks_absent_from_xml_untouched() {
         let db = Database::open_memory().unwrap();
@@ -1739,6 +1743,7 @@ mod tests {
         );
     }
 
+    // covers: fileImport.xmlAddsAndKeepsLocal
     #[test]
     fn colliding_xml_track_is_remapped_and_playlist_uses_remapped_id() {
         let db = Database::open_memory().unwrap();
@@ -1831,6 +1836,7 @@ mod tests {
 
     /// #199: 保存済みスマート条件の rating を 1 回だけ書き換える。ほかの行・読めない行は触らず、
     /// 実施後にユーザーが新しい意味で書いた条件は次の起動でも書き換えない。
+    // covers: rating.upgradeKeepsStarConditions
     #[test]
     fn smart_rating_literals_migration_runs_once() {
         let conn = legacy_connection();
@@ -1896,6 +1902,7 @@ mod tests {
         assert_eq!(read(2).as_deref(), Some(user_new));
     }
 
+    // covers: fileImport.xmlAddsAndKeepsLocal
     #[test]
     fn matched_playlist_replaces_membership_and_local_playlist_is_untouched() {
         let db = Database::open_memory().unwrap();

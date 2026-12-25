@@ -80,6 +80,7 @@ fn criteria(rules: usize) -> SmartCriteria {
     }
 }
 
+// covers: activity.recordsOnlyActualChanges, activity.trackChangesUndo, activity.undoIsFinal
 #[test]
 fn metadata_edit_is_recorded_and_undone() {
     let db = db_with_tracks(2);
@@ -132,6 +133,7 @@ fn metadata_edit_is_recorded_and_undone() {
     ));
 }
 
+// covers: activityUi.keyOverrideUndoReloadsThatTrackOnly
 #[test]
 fn undo_reports_tracks_whose_key_override_changed() {
     let db = db_with_tracks(2);
@@ -178,6 +180,7 @@ fn undo_reports_tracks_whose_key_override_changed() {
     }
 }
 
+// covers: activity.recordsOnlyActualChanges
 #[test]
 fn unchanged_edit_is_not_recorded() {
     let db = db_with_tracks(1);
@@ -195,6 +198,7 @@ fn unchanged_edit_is_not_recorded() {
     assert_eq!(count(&db), 0);
 }
 
+// covers: activity.oneEntryPerOperation, activity.trackChangesUndo
 #[test]
 fn rating_single_and_many() {
     let db = db_with_tracks(3);
@@ -220,6 +224,7 @@ fn rating_single_and_many() {
     }
 }
 
+// covers: genre.undoRestoresDbAndFile
 #[test]
 fn genre_tags_undo() {
     let db = db_with_tracks(2);
@@ -234,6 +239,7 @@ fn genre_tags_undo() {
     assert_eq!(track(&db, 2).genre.as_deref(), Some("House"));
 }
 
+// covers: activity.recordsOnlyActualChanges, activity.trackChangesUndo
 #[test]
 fn tags_record_only_changed_tracks() {
     let db = db_with_tracks(3);
@@ -266,6 +272,7 @@ fn tags_record_only_changed_tracks() {
     assert!(j.commit(&db).is_none());
 }
 
+// covers: activity.playlistChangesUndo
 #[test]
 fn playlist_track_ops_undo() {
     use crate::library::playlists as pl;
@@ -311,6 +318,7 @@ fn playlist_track_ops_undo() {
     }
 }
 
+// covers: activity.playlistChangesUndo
 #[test]
 fn playlist_rename_and_smart_criteria_undo() {
     let db = db_with_tracks(1);
@@ -342,6 +350,7 @@ fn playlist_rename_and_smart_criteria_undo() {
     assert!(!db.get_playlist(p).unwrap().unwrap().is_smart);
 }
 
+// covers: activity.createdPlaylistUndo
 #[test]
 fn playlist_create_undo_deletes_only_when_empty() {
     let db = db_with_tracks(2);
@@ -377,6 +386,7 @@ fn playlist_create_undo_deletes_only_when_empty() {
 }
 
 /// 作成 + 曲の追加を group で 1 件にした記録は、その曲目のままならプレイリストごと消せる。
+// covers: activity.createdPlaylistUndo
 #[test]
 fn grouped_create_and_add_undo() {
     let db = db_with_tracks(2);
@@ -399,6 +409,7 @@ fn grouped_create_and_add_undo() {
     assert!(db.get_playlist(p).unwrap().is_none());
 }
 
+// covers: activity.deletedPlaylistRestored
 #[test]
 fn playlist_delete_restores_same_persistent_id() {
     let db = db_with_tracks(3);
@@ -443,6 +454,7 @@ fn playlist_delete_restores_same_persistent_id() {
     }
 }
 
+// covers: activity.recordOnlyOperations
 #[test]
 fn folder_delete_and_artwork_are_not_undoable() {
     let db = db_with_tracks(2);
@@ -481,6 +493,8 @@ fn folder_delete_and_artwork_are_not_undoable() {
     );
 }
 
+// covers: activity.conflictRejectsByDefault, activityUi.toastUndoRevertsOrReportsConflict
+// covers: activityUi.undoCommandRetriesThenSkipsConflict
 #[test]
 fn conflict_rejects_by_default_and_partial_reverts_the_rest() {
     let db = db_with_tracks(2);
@@ -538,6 +552,7 @@ fn conflict_rejects_by_default_and_partial_reverts_the_rest() {
     assert_eq!(row(&db, rec.id).undo_state, "undone");
 }
 
+// covers: activity.conflictRejectsByDefault
 #[test]
 fn missing_track_is_a_conflict() {
     let db = db_with_tracks(1);
@@ -561,6 +576,7 @@ fn missing_track_is_a_conflict() {
 
 /// プレイリストの曲順も persistent ID で持つ: track_id が振り直されても (再取り込みなど)
 /// 衝突判定・Undo は同じ曲として扱い、いまの track_id で書き戻す。
+// covers: activity.resolvesTracksByPersistentId
 #[test]
 fn playlist_tracks_are_resolved_by_persistent_id() {
     use crate::library::playlists as pl;
@@ -600,6 +616,7 @@ fn playlist_tracks_are_resolved_by_persistent_id() {
 }
 
 /// 対象は persistent ID で引く: 行 ID が変わっても (再取り込みなど) 同じ曲を戻す。
+// covers: activity.resolvesTracksByPersistentId
 #[test]
 fn tracks_are_resolved_by_persistent_id() {
     let db = db_with_tracks(1);
@@ -613,6 +630,7 @@ fn tracks_are_resolved_by_persistent_id() {
     assert_eq!(track(&db, 77).rating, Some(60));
 }
 
+// covers: activity.followUpChangesMerge, activityUi.toastsCapAtThreeAndCollapse
 #[test]
 fn group_merges_within_window_and_same_source() {
     let db = db_with_tracks(3);
@@ -685,6 +703,7 @@ fn insert_row(db: &Database, at: &str, source: &str) -> i64 {
 }
 
 /// 件数の上限: 出所ごとに新しい順で MAX_ENTRIES 件。
+// covers: activity.retentionLimits
 #[test]
 fn retention_prunes_by_count_per_source() {
     let db = db_with_tracks(1);
@@ -722,6 +741,7 @@ fn retention_prunes_by_count_per_source() {
 
 /// 期間の上限: 90 日より古い記録は、件数が上限未満でも消える。
 /// (古い行を最後に足す = id が最大なので、件数の規則では消えない。期間の規則が壊れたら落ちる。)
+// covers: activity.retentionLimits
 #[test]
 fn retention_prunes_by_age() {
     let db = db_with_tracks(1);
@@ -752,6 +772,7 @@ fn retention_prunes_by_age() {
     assert_eq!(count(&db), 3);
 }
 
+// covers: activity.over5000IsNotUndoable
 #[test]
 fn huge_operation_is_recorded_without_undo() {
     let n = MAX_UNDO_ITEMS as i64 + 1;
@@ -774,6 +795,34 @@ fn huge_operation_is_recorded_without_undo() {
     assert!(j.commit(&db).unwrap().undoable);
 }
 
+/// 仕様: 5000 件の上限は対象の曲数で数えるので、2501 曲の 2 項目を変えても戻せる。
+/// いまは変更の数 (曲 × 項目) で数え、戻せない記録になる。直したら should_panic を外す。
+// covers: activity.over5000IsNotUndoable
+#[test]
+#[should_panic(expected = "上限以下の曲数なら戻せる")]
+fn spec_undo_limit_counts_tracks_not_changed_fields() {
+    let n = MAX_UNDO_ITEMS as i64 / 2 + 1;
+    let db = db_with_tracks(n);
+    let e = edit(|e| {
+        e.name = Some("New".into());
+        e.year = Some(Some(1999));
+    });
+    let mut j = desktop();
+    for id in 1..=n {
+        j.apply_track_edit(&db, id, &e).unwrap().unwrap();
+    }
+    let rec = j.commit(&db).unwrap();
+    assert_eq!(rec.item_count, n);
+    assert!(rec.undoable, "上限以下の曲数なら戻せる");
+
+    undo_ok(&db, rec.id);
+    for id in [1, n] {
+        let t = track(&db, id);
+        assert_eq!((t.name, t.year), (Some(format!("T{id}")), Some(2000)));
+    }
+}
+
+// covers: activity.followUpChangesMerge, activity.over5000IsNotUndoable, activity.retentionLimits
 #[test]
 fn constants_are_fixed() {
     assert_eq!(MAX_ENTRIES, 1000);
@@ -782,6 +831,7 @@ fn constants_are_fixed() {
     assert_eq!(GROUP_WINDOW_SECS, 120);
 }
 
+// covers: activityUi.historyReloadKeepsLoadedRows
 #[test]
 fn list_pages_newest_first() {
     let db = db_with_tracks(1);
@@ -856,6 +906,7 @@ fn conflict_reasons(outcome: UndoOutcome) -> Vec<(String, &'static str)> {
     }
 }
 
+// covers: activity.organizedMoveUndo
 #[test]
 fn organized_move_is_recorded_and_undone_to_the_original_path() {
     let (_dir, db, src) = organized_library();
@@ -900,6 +951,7 @@ fn organized_move_is_recorded_and_undone_to_the_original_path() {
     assert_eq!(track(&db, 1).artist.filter(|a| !a.is_empty()), None);
 }
 
+// covers: activity.movedFileConflicts
 #[test]
 fn organized_move_undo_refuses_when_the_original_path_is_occupied() {
     let (_dir, db, src) = organized_library();
@@ -941,6 +993,7 @@ fn file_title(path: &str) -> Option<String> {
     tag.and_then(|t| t.title().map(|g| g.to_string()))
 }
 
+// covers: activity.undoRestoresFileTags, activity.movedFileConflicts
 #[test]
 fn organized_move_undo_after_a_later_edit_of_the_same_file() {
     let (_dir, db, src) = audio_library();
@@ -970,6 +1023,7 @@ fn organized_move_undo_after_a_later_edit_of_the_same_file() {
     );
 }
 
+// covers: activity.followUpChangesMerge, activity.movedFileConflicts
 #[test]
 fn organized_move_undo_with_a_genre_edit_in_the_same_group() {
     let (_dir, db, src) = audio_library();
@@ -998,6 +1052,7 @@ fn organized_move_undo_with_a_genre_edit_in_the_same_group() {
     assert_eq!(t.genre.filter(|g| !g.is_empty()), None);
 }
 
+// covers: activity.movedFileConflicts
 #[test]
 fn organized_move_undo_still_refuses_a_file_changed_outside_the_app() {
     let (_dir, db, _src) = audio_library();
@@ -1020,6 +1075,7 @@ fn organized_move_undo_still_refuses_a_file_changed_outside_the_app() {
 }
 
 /// 元の場所に「別のファイル」があるように見えても、同じファイル (大文字小文字だけの違い・ハードリンク) なら戻せる。
+// covers: activity.movedFileConflicts
 #[test]
 fn organized_move_undo_when_the_original_path_is_the_same_file() {
     // ハードリンク: 実際に同じファイルを指す 2 つのパス。
@@ -1090,6 +1146,7 @@ fn undo_leftovers(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+// covers: activity.movedFileConflicts
 #[test]
 fn organized_move_undo_refuses_when_the_moved_file_changed() {
     let (_dir, db, src) = organized_library();
@@ -1120,6 +1177,7 @@ fn organized_move_undo_refuses_when_the_moved_file_changed() {
     assert!(!src.exists());
 }
 
+// covers: activity.movedFileConflicts
 #[test]
 fn organized_move_undo_refuses_after_a_later_move() {
     let (_dir, db, _src) = organized_library();
@@ -1159,6 +1217,7 @@ fn edit_without_organize_root_records_no_location() {
     assert_eq!(track(&db, 1).name.as_deref(), Some("Track 01"));
 }
 
+// covers: activity.relinkUndo
 #[test]
 fn relink_is_recorded_and_undone_while_the_old_file_exists() {
     let dir = tempfile::tempdir().unwrap();
@@ -1203,6 +1262,7 @@ fn relink_is_recorded_and_undone_while_the_old_file_exists() {
 }
 
 /// 切れた参照の付け直し (元のファイルが無い) は戻せない記録にする (Ctrl+Z が衝突で止まらないように)。
+// covers: activity.recordsOnlyActualChanges, activity.relinkUndo
 #[test]
 fn relink_of_a_missing_file_is_recorded_as_not_undoable() {
     let dir = tempfile::tempdir().unwrap();
@@ -1232,6 +1292,7 @@ fn relink_of_a_missing_file_is_recorded_as_not_undoable() {
     assert!(j.commit(&db).is_none());
 }
 
+// covers: activity.pulledValuesUndo
 #[test]
 fn writeback_pull_is_undoable_and_push_is_reported_as_sent() {
     let db = db_with_tracks(2);
@@ -1287,6 +1348,7 @@ fn writeback_pull_is_undoable_and_push_is_reported_as_sent() {
     assert_eq!(track(&db, 2).album.filter(|a| !a.is_empty()), None);
 }
 
+// covers: activity.pulledValuesUndo
 #[test]
 fn writeback_pull_undo_conflicts_after_a_local_edit() {
     let db = db_with_tracks(1);
@@ -1311,6 +1373,7 @@ fn writeback_pull_undo_conflicts_after_a_local_edit() {
     assert_eq!(track(&db, 1).album.as_deref(), Some("Mine"));
 }
 
+// covers: activity.pulledValuesUndo
 #[test]
 fn writeback_with_only_pushes_is_not_undoable() {
     let db = db_with_tracks(1);
@@ -1326,6 +1389,7 @@ fn writeback_with_only_pushes_is_not_undoable() {
     ));
 }
 
+// covers: activity.recordOnlyOperations
 #[test]
 fn push_evict_and_delete_are_recorded_without_undo() {
     let db = db_with_tracks(3);
@@ -1376,6 +1440,7 @@ fn push_evict_and_delete_are_recorded_without_undo() {
     ));
 }
 
+// covers: activity.recordOnlyOperations
 #[test]
 fn deleting_with_files_records_files_deleted() {
     let (dir, db, src) = organized_library();
@@ -1410,6 +1475,8 @@ fn deleting_more_than_the_limit_records_only_the_count() {
 }
 
 /// 「元に戻す」(コマンド) が戻す記録: desktop の戻せる最新。API の記録が 1 ページぶん以上続いても見つかる。
+// covers: activityUi.undoCommandRevertsLatestDesktop
+// covers: activityUi.undoCommandRetriesThenSkipsConflict
 #[test]
 fn latest_undoable_skips_other_sources_and_unavailable_records() {
     let db = db_with_tracks(1);
@@ -1471,6 +1538,7 @@ fn bytes_are_formatted_shortly() {
 }
 
 /// group 合流で上限を超えて payload を捨てた後も、件数と要約は最後のコマンドだけにならない。
+// covers: activity.over5000IsNotUndoable
 #[test]
 fn group_merge_past_limit_keeps_item_count_and_summary() {
     let n = MAX_UNDO_ITEMS as i64 + 2;
@@ -1509,6 +1577,7 @@ fn group_merge_past_limit_keeps_item_count_and_summary() {
 }
 
 /// 大量の選択 (上限超) は曲の行を読まずに件数だけ記録する (Undo 不可)。
+// covers: activity.over5000IsNotUndoable
 #[test]
 fn oversize_selection_records_count_only() {
     let n = MAX_UNDO_ITEMS as i64 + 1;
@@ -1534,6 +1603,7 @@ fn oversize_selection_records_count_only() {
 }
 
 /// ジャンルタグの Undo はジャンルだけを戻し、整理先が設定されていてもファイルを動かさない。
+// covers: genre.undoRestoresDbAndFile, activity.organizedMoveUndo
 #[test]
 fn genre_undo_does_not_relocate_files() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -1580,6 +1650,7 @@ fn genre_undo_does_not_relocate_files() {
 }
 
 /// Undo の DB 側は 1 トランザクション: 途中で失敗したら、先に戻した分も含めて何も変わらない。
+// covers: activity.undoIsAtomic
 #[test]
 fn undo_failure_rolls_back_everything() {
     let db = db_with_tracks(1);
@@ -1620,6 +1691,7 @@ fn undo_failure_rolls_back_everything() {
 }
 
 /// 記録の書き込みに失敗しても操作は成功のまま。ログに残し、id 0 の通知 (Undo 不可) を返す。
+// covers: activityUi.toastOffersUndoOnlyWhenUndoable
 #[test]
 fn journal_commit_failure_is_reported_not_swallowed() {
     let db = db_with_tracks(1);
@@ -1669,6 +1741,7 @@ fn merge_never_resurrects_an_undone_row() {
 }
 
 /// 削除したプレイリストの復元は is_user_created も元に戻す (取り込み由来は false のまま)。
+// covers: activity.deletedPlaylistRestored
 #[test]
 fn playlist_delete_undo_restores_user_created_flag() {
     let db = db_with_tracks(1);
@@ -1686,6 +1759,7 @@ fn playlist_delete_undo_restores_user_created_flag() {
 }
 
 /// 作成したスマートプレイリストの条件を後で変えていたら、作成の Undo は消さずに衝突。
+// covers: activity.createdPlaylistUndo
 #[test]
 fn created_smart_playlist_with_later_criteria_change_conflicts() {
     let db = db_with_tracks(1);
@@ -1734,6 +1808,7 @@ fn list_does_not_read_payload() {
 
 /// 移動を戻す Undo で DB 側が途中で失敗したら、トランザクションを取り消し、元のパスへ戻した
 /// ファイルも移動先へ戻す (DB とファイルの場所が食い違わない)。
+// covers: activity.undoIsAtomic
 #[test]
 fn organized_move_undo_failure_puts_the_file_back() {
     let (_dir, db, src) = organized_library();
@@ -1764,6 +1839,8 @@ fn organized_move_undo_failure_puts_the_file_back() {
 
 /// 並べ替え用の読み (#156) の編集も記録・取り消しでき、取り消しで消えた読みはファイルのタグからも消える。
 /// 編集していない読み (DB は空でもタグにある) は書き戻しで触らない。
+// covers: activity.trackChangesUndo, activity.undoRestoresFileTags
+// covers: organize.editWithoutRootKeepsFile
 #[test]
 fn sort_field_edit_is_recorded_and_undone() {
     let db = db_with_tracks(1);
@@ -1817,11 +1894,47 @@ fn sort_field_edit_is_recorded_and_undone() {
     assert_eq!(tags.sort.album.as_deref(), Some("たぐのよみ"), "untouched");
 }
 
+/// 仕様: 編集を元に戻すと、編集前に空だった年・トラック番号・BPM はファイルのタグでも空に戻る。
+/// いまはファイルに編集後の値が残る (空の数値を書かない)。直したら should_panic を外す。
+// covers: activity.undoRestoresFileTags
+#[test]
+#[should_panic(expected = "ファイルのタグも空に戻る")]
+fn spec_undo_clears_file_tags_that_were_empty_before_the_edit() {
+    let db = db_with_tracks(1);
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("song.wav");
+    crate::library_match::replace::tests::write_wav(&f, 1);
+    db.conn
+        .execute(
+            "UPDATE tracks SET location_path = ?1, year = NULL WHERE track_id = 1",
+            [f.to_string_lossy()],
+        )
+        .unwrap();
+    let in_file = || {
+        let tags = crate::importer::read_file_tags(&f).unwrap();
+        (tags.year, tags.track_number, tags.bpm)
+    };
+
+    let e = edit(|e| {
+        e.year = Some(Some(1999));
+        e.track_number = Some(Some(5));
+        e.bpm = Some(Some(128));
+    });
+    let rec = edit_and_commit(&db, &e);
+    assert_eq!(in_file(), (Some(1999), Some(5), Some(128)));
+
+    undo_ok(&db, rec.id);
+    let t = track(&db, 1);
+    assert_eq!((t.year, t.track_number, t.bpm), (None, None, None));
+    assert_eq!(in_file(), (None, None, None), "ファイルのタグも空に戻る");
+}
+
 fn location_of(db: &Database, id: i64) -> String {
     track(db, id).location_path.unwrap_or_default()
 }
 
 /// パスの一括付け替え (#88): 1 件として記録し、今も付け替え先にある曲だけを逆の付け替えで戻す。
+// covers: relocate.updatesLocationAndMissingState, relocate.rewritesOrganizeRootToo
 #[test]
 fn path_remap_is_one_entry_and_undo_reverses_tracks_still_there() {
     let db = db_with_tracks(4);
