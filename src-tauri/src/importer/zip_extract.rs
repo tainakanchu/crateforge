@@ -909,6 +909,46 @@ mod tests {
         assert!(!tmp.path().join("__MACOSX").exists());
     }
 
+    /// ドロップした zip の取り込みでも、アルバムアーティストを DB と整理先のフォルダ名に使う。
+    #[test]
+    fn dropped_zip_import_uses_album_artist_tag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("src.wav");
+        crate::importer::tests::comp_wav(&wav, "Song", "Guest", Some("Various Artists"));
+        let bytes = build_zip(&[("song.wav", &fs::read(&wav).unwrap())]);
+        let zip = write_zip(tmp.path(), "Comp.zip", &bytes);
+        let lib = tmp.path().join("lib");
+        let db = crate::db::Database::open_memory().unwrap();
+        db.set_state("library_root", &lib.to_string_lossy())
+            .unwrap();
+
+        let r = prepare_drop_paths(
+            &[zip.to_string_lossy().into_owned()],
+            true,
+            &tmp.path().join("staging"),
+            MAX_TOTAL_UNCOMPRESSED_BYTES,
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let files = crate::importer::collect_audio_files(
+            &r.paths.iter().map(PathBuf::from).collect::<Vec<_>>(),
+        );
+        let items: Vec<_> = files
+            .iter()
+            .map(|f| crate::models::ImportActionItem {
+                path: f.to_string_lossy().into_owned(),
+                action: crate::models::ItemAction::Import,
+                replace_track_id: None,
+            })
+            .collect();
+        let s = crate::importer::import_with_actions(&db, &items, |_, _| {});
+        assert_eq!((s.imported, s.failed), (1, 0));
+
+        let t = &db.get_all_tracks().unwrap()[0];
+        assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
+        let p = Path::new(t.location_path.as_deref().unwrap());
+        assert_eq!(p.parent().unwrap(), lib.join("Various Artists/Comp"));
+    }
+
     #[test]
     fn existing_folder_gets_numbered_suffix() {
         let tmp = tempfile::tempdir().unwrap();

@@ -81,7 +81,6 @@ pub struct ActivityTrackRow {
     pub persistent_id: Option<String>,
     pub name: Option<String>,
     pub rating: Option<i64>,
-    pub genre: Option<String>,
 }
 
 /// 新しく書く行 (id・undone_* を除く)。
@@ -290,7 +289,7 @@ impl Database {
         let json = serde_json::to_string(track_ids)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let mut stmt = self.conn.prepare(
-            "SELECT track_id, persistent_id, name, rating, genre FROM tracks
+            "SELECT track_id, persistent_id, name, rating FROM tracks
              WHERE track_id IN (SELECT DISTINCT value FROM json_each(?1))",
         )?;
         let rows = stmt.query_map(params![json], |r| {
@@ -299,7 +298,6 @@ impl Database {
                 persistent_id: r.get(1)?,
                 name: r.get(2)?,
                 rating: r.get(3)?,
-                genre: r.get(4)?,
             })
         })?;
         rows.collect()

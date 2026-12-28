@@ -18,3 +18,4 @@ pub mod playback;
 pub mod playlists;
 pub mod relocate;
 pub mod similar;
+pub mod tag_recheck;

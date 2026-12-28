@@ -246,6 +246,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 這些項目帶有 `albumKey`（依資料夾分的項目另有上層資料夾 `folderPath`），可用 `GET /api/tracks?albumKey=<albumKey>` 只取得該項目的曲目
 （「未知的演出者」「未知的專輯」等顯示名稱請由用戶端自行加上）。
 沒有演出者的曲目也可透過 `GET /api/tracks?artist=`（空值）取得，所有沒有專輯的曲目可透過 `GET /api/tracks?album=&albumExact=true` 取得。
+沒有專輯演出者標籤的曲目，匯入時會以演出者作為專輯演出者。
 
 查詢參數的布林值除了 `true` / `false` 之外，也接受 `1` / `0`。
 用戶端送出 `Accept-Encoding: gzip` 時，較大的 JSON 回應（例如全部曲目清單）會以 gzip 壓縮回傳。
@@ -272,6 +273,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 
 中繼資料的寫入除了更新 DB 之外，還會 **寫回實際檔案的 ID3 / Vorbis / MP4 標籤**，
 並即時反映到 GUI。寫回的處理與桌面 GUI 的編輯共用同一條路徑。
+檔案中的值已相同的項目不會被改動（多個演出者、類型等，只要不變更該項目就會保留）。
 若已設定整理目標資料夾（自動整理），會與 GUI 編輯相同，依編輯後的中繼資料 **移動資料夾並重新命名**，
 回應中的 `locationPath` 即為移動後的路徑（移動失敗時編輯本身仍視為成功，並以 `relocateFailed` 告知）。
 
