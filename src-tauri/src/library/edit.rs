@@ -1,12 +1,14 @@
 //! 曲メタデータの編集 (GUI の `update_track` と `PATCH /api/tracks[/:id]` の共通手順)。
 
 use std::fmt;
+use std::path::Path;
 
 use crate::db::tracks::{CheckedTrackEdit, InvalidTrackEdit};
 use crate::db::Database;
 use crate::library::tag_recheck;
+use crate::metadata::tags;
 use crate::models::{Track, TrackEdit};
-use crate::organizer;
+use crate::organizer::{self, AlbumArtistTag};
 
 /// [`apply_track_edit`] の失敗。
 #[derive(Debug)]
@@ -49,6 +51,8 @@ pub struct TrackEditOutcome {
     pub track: Track,
     /// タグの書き込みを試みて失敗したか (ファイルが無い場合は試みないので false)。
     pub file_write_failed: bool,
+    /// この編集で、ファイルのアルバムアーティストのタグが付いたか消えたか。操作履歴に残す。
+    pub album_artist_tag: Option<AlbumArtistTag>,
     /// 整理 (フォルダ移動 + リネーム) を試みて失敗したか。
     pub relocate_failed: bool,
 }
@@ -61,7 +65,8 @@ pub struct TrackEditOutcome {
 ///    ([`tag_recheck::settle`]。手順 3 で、読み落とした値でファイルを上書きしないため)。
 /// 2. DB を更新する (ここまでは必ず確定させる。Key と本体の UPDATE は 1 トランザクション)。
 /// 3. **更新後の DB の値** を最終値として実ファイルのタグへ書き戻す (他アプリにも見えるように。
-///    整理先フォルダの設定とは無関係に常に行う: #163)。最終値の導出はここ 1 か所。
+///    整理先フォルダの設定とは無関係に常に行う: #163)。最終値の導出はここ 1 か所。取り込みがアーティストで
+///    代用したアルバムアーティストは書かない ([`AlbumArtistTouched`])。
 /// 4. 整理先ルートが設定されていれば、同じ最終値でフォルダ移動 + リネームし DB の location を追従させる。
 ///
 /// タグ書き戻し・移動の失敗は編集の失敗にせず、[`TrackEditOutcome`] のフラグで知らせる。
@@ -99,7 +104,7 @@ pub fn apply_checked_edit(
         return Ok(None);
     };
 
-    let file_write_failed = write_back_tags(db, &track, SortTouched::of_edit(edit.as_edit()));
+    let written = write_back_tags(db, &track, Touched::of_edit(edit.as_edit()));
 
     // 整理 (フォルダ分け + iTunes 準拠リネーム) と DB location の追従。
     // 整理先未設定 / 無効なら移動しない。移動後の DB 更新失敗だけは Err。
@@ -125,9 +130,52 @@ pub fn apply_checked_edit(
     Ok(Some(TrackEditOutcome {
         before,
         track,
-        file_write_failed,
+        file_write_failed: written.failed,
+        album_artist_tag: written.album_artist_tag,
         relocate_failed,
     }))
+}
+
+/// この操作が触った項目のうち、DB の値だけでは書き戻し方が決まらないもの ([`write_back_tags`])。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Touched {
+    pub sort: SortTouched,
+    pub album_artist: AlbumArtistTouched,
+}
+
+impl Touched {
+    fn of_edit(edit: &TrackEdit) -> Self {
+        Self {
+            sort: SortTouched::of_edit(edit),
+            album_artist: match edit.album_artist {
+                Some(_) => AlbumArtistTouched::Set,
+                None => AlbumArtistTouched::No,
+            },
+        }
+    }
+}
+
+/// アルバムアーティストを、この操作で決めたか。
+///
+/// 取り込みは、タグの無い曲のアルバムアーティストをアーティストで代用する。DB の値を見ても代用した値かどうかは
+/// 分からないので、ファイルにタグが無く、値がアーティストと同じなら **書かない** のが既定で、その操作で値を
+/// 決めたときだけ書く。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AlbumArtistTouched {
+    /// 触っていない。
+    #[default]
+    No,
+    /// 利用者が決めた (取り消しでは、消したタグを付け直す)。アーティストと同じ値でも書く。
+    Set,
+    /// 取り消しで、タグの無かった状態に戻す。値がアーティストと同じ (= 代用した値) に戻ったなら、タグを消す。
+    Unset,
+}
+
+/// 取り込みがアーティストで代用しただけのアルバムアーティストか (アーティストと同じ値で、曲のファイルにタグが
+/// 無い)。別のファイルへ写すときに、書いてよい値かを決めるのに使う。ファイルを読めなければ、代用した値とみなす。
+pub(crate) fn album_artist_is_substitute(track: &Track) -> bool {
+    let file = track.location_path.as_deref().map(Path::new);
+    track.album_artist == track.artist && !file.is_some_and(tags::has_album_artist)
 }
 
 /// 並べ替え用の読み (#156) のうち、この操作で書き換えた項目。
@@ -170,12 +218,16 @@ impl SortTouched {
 }
 
 /// 手順 3: **いまの DB の値** を最終値として実ファイルのタグへ書き戻す (全項目。ファイルの値が既に同じ項目には
-/// 触らない: [`organizer::write_tags`])。書けたらファイルサイズを DB に揃える (#291)。書き込みを試みて失敗したら true
-/// (ファイルが無い曲は試みないので false)。整理 (移動) はしない。
+/// 触らない: [`organizer::write_tags`])。書けたらファイルサイズを DB に揃える (#291)。整理 (移動) はしない。
 /// 操作履歴の Undo も、DB を戻したあとにこれでタグだけを書き戻す (#126)。
 /// `track` は [`tag_recheck::settle`] の後に読んだものを渡す。
-/// 並べ替え用の読みは、DB が空なら `touched` の項目だけタグからも消す ([`SortTouched`])。
-pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched) -> bool {
+/// 並べ替え用の読みは、DB が空なら `touched` の項目だけタグからも消す ([`SortTouched`])。アルバムアーティストは、
+/// 代用した値かもしれなければ `touched` に従う ([`AlbumArtistTouched`])。
+pub(crate) fn write_back_tags(
+    db: &Database,
+    track: &Track,
+    touched: Touched,
+) -> organizer::WriteOutcome {
     // 読み: DB の値があれば書く。空なら、この操作で消したときだけタグから除く (空文字 = 除去)。
     let sort = |v: &Option<String>, touched: bool| -> Option<String> {
         match v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -183,10 +235,10 @@ pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched
             None => touched.then(String::new),
         }
     };
-    let sort_name = sort(&track.sort_name, touched.name);
-    let sort_artist = sort(&track.sort_artist, touched.artist);
-    let sort_album = sort(&track.sort_album, touched.album);
-    let sort_album_artist = sort(&track.sort_album_artist, touched.album_artist);
+    let sort_name = sort(&track.sort_name, touched.sort.name);
+    let sort_artist = sort(&track.sort_artist, touched.sort.artist);
+    let sort_album = sort(&track.sort_album, touched.sort.album);
+    let sort_album_artist = sort(&track.sort_album_artist, touched.sort.album_artist);
     // BPM / Key もファイルタグへ書く (#164)。BPM はトラック自身の値 (ユーザーが編集した
     // 可能性がある) を優先し、未設定なら解析結果へフォールバックする。Key は実効キー
     // (手動上書き ?? 解析値, #172) を DJ ソフトが読む音楽表記 ("Am" 等) に変換して InitialKey へ書く。
@@ -200,10 +252,18 @@ pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched
         organizer::effective_initial_key(track.key_camelot_user.as_deref(), analysis.as_ref());
 
     let checked = tag_recheck::values_for_tags(db, track);
+    let untag =
+        touched.album_artist == AlbumArtistTouched::Unset && track.album_artist == track.artist;
     let w = organizer::TagWrite {
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
-        album_artist: checked.album_artist,
+        // 空文字 = タグを除去。
+        album_artist: if untag {
+            Some("")
+        } else {
+            checked.album_artist
+        },
+        album_artist_explicit: touched.album_artist == AlbumArtistTouched::Set,
         composer: track.composer.as_deref(),
         album: track.album.as_deref(),
         genre: checked.genre,
@@ -221,13 +281,13 @@ pub(crate) fn write_back_tags(db: &Database, track: &Track, touched: SortTouched
         sort_album: sort_album.as_deref(),
         sort_album_artist: sort_album_artist.as_deref(),
     };
-    let failed = organizer::write_tags_to_location(track.location_path.as_deref(), &w);
-    if !failed {
+    let written = organizer::write_tags_to_location(track.location_path.as_deref(), &w);
+    if !written.failed {
         if let Some(loc) = track.location_path.as_deref() {
             let _ = db.record_file_size_after_write(track.track_id, loc);
         }
     }
-    failed
+    written
 }
 
 #[cfg(test)]

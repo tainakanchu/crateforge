@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
 use crate::importer;
+use crate::library::edit::album_artist_is_substitute;
 use crate::library::tag_recheck;
 use crate::models::{ConvertFormat, ConvertProgress, ConvertRequest, Track};
 
@@ -87,7 +88,8 @@ pub fn convert_tracks(
 }
 
 /// 変換する曲を読む (見つからない曲は飛ばす)。DB の値を新しいファイルのタグに書くので、以前の版が読み落とした
-/// かもしれない値は先に確かめる (確かめられなければ空にして、元のファイルのタグを引き継ぐ)。
+/// かもしれない値は先に確かめる (確かめられなければ空にして、元のファイルのタグを引き継ぐ)。取り込みがアーティストで
+/// 代用したアルバムアーティストも空にする (元のファイルにタグが無いので、新しいファイルにも付かない)。
 fn load_tracks(db: &Database, track_ids: &[i64]) -> Vec<Track> {
     track_ids
         .iter()
@@ -95,7 +97,10 @@ fn load_tracks(db: &Database, track_ids: &[i64]) -> Vec<Track> {
             tag_recheck::settle(db, id);
             let mut track = db.get_track_by_track_id(id).ok().flatten()?;
             let checked = tag_recheck::values_for_tags(db, &track);
-            let album_artist = checked.album_artist.map(str::to_string);
+            let album_artist = checked
+                .album_artist
+                .filter(|_| !album_artist_is_substitute(&track))
+                .map(str::to_string);
             let genre = checked.genre.map(str::to_string);
             track.album_artist = album_artist;
             track.genre = genre;
@@ -262,5 +267,39 @@ mod tests {
         let track = &load_tracks(&t.db, &[t.id])[0];
         assert_eq!((&track.album_artist, &track.genre), (&None, &None));
         assert_eq!(track.artist.as_deref(), Some("Guest"));
+    }
+
+    /// 取り込みがアーティストで代用したアルバムアーティストは、変換先のタグに書かない。元のファイルのタグにある値と、
+    /// アーティストと違う値は書く。
+    #[test]
+    fn a_substituted_album_artist_is_not_written_to_the_converted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (tag, library, expected)) in [
+            (None, "Guest", None),
+            (Some("Guest"), "Guest", Some("Guest")),
+            // ドライブが外れているあいだに DB だけが変わった曲。
+            (Some("Label"), "Guest", Some("Guest")),
+            (None, "Label", Some("Label")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let db = Database::open_memory().unwrap();
+            let f = dir.path().join(format!("{i}.wav"));
+            crate::importer::tests::comp_wav(&f, "Song", "Guest", None);
+            if let Some(tag) = tag {
+                crate::metadata::tags::tests::add_items(
+                    &f,
+                    &[(lofty::tag::ItemKey::AlbumArtist, tag)],
+                );
+            }
+            let id = importer::import_in_place(&db, &f).unwrap();
+            db.conn
+                .execute("UPDATE tracks SET album_artist = ?1", [library])
+                .unwrap();
+            let track = &load_tracks(&db, &[id])[0];
+            assert_eq!(track.album_artist.as_deref(), expected, "{tag:?} {library}");
+            assert_eq!(track.artist.as_deref(), Some("Guest"));
+        }
     }
 }

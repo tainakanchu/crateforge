@@ -410,7 +410,7 @@ pub(crate) fn read_file_tags(path: &Path) -> Result<FileTags, String> {
         Some(t) => (
             nonempty_tag(t.title().map(|s| s.to_string())),
             nonempty_tag(t.artist().map(|s| s.to_string())),
-            read_album_artist(t),
+            tags::read_album_artist(t).map(str::to_string),
             nonempty_tag(t.album().map(|s| s.to_string())),
             tags::read_genre(t),
             tags::read_year(t),
@@ -943,12 +943,6 @@ fn read_grouping(tag: &Tag) -> Option<String> {
         .map(str::to_string)
 }
 
-/// アルバムアーティストを読む (ID3 TPE2・MP4 aART・Vorbis ALBUMARTIST / ALBUM ARTIST・APE "Album Artist")。
-/// 空 / 空白のみは未設定。
-fn read_album_artist(tag: &Tag) -> Option<String> {
-    nonempty_tag(tag.get_string(ItemKey::AlbumArtist).map(str::to_string))
-}
-
 /// 取り込み済みの曲の読み直し ([`crate::library::tag_recheck`]) で見るタグ。空白だけのタグは None。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RecheckTags {
@@ -973,7 +967,7 @@ pub(crate) fn read_recheck_tags(path: &Path) -> Result<RecheckTags, String> {
     };
     Ok(RecheckTags {
         artist: nonempty_tag(tag.artist().map(|s| s.to_string())),
-        album_artist: read_album_artist(tag),
+        album_artist: tags::read_album_artist(tag).map(str::to_string),
         first_genre: nonempty_tag(tag.genre().map(|s| s.to_string())),
         joined_genres: tags::joined_genres(tag),
         compilation: tags::read_compilation(tag),
@@ -2073,6 +2067,7 @@ pub(crate) mod tests {
                 title: Some(title),
                 artist: Some(artist),
                 album_artist,
+                album_artist_explicit: true,
                 album: Some("Comp"),
                 ..Default::default()
             },
@@ -2321,7 +2316,7 @@ pub(crate) mod tests {
             let mut vc = lofty::ogg::tag::VorbisComments::default();
             vc.push("ALBUMARTIST".to_string(), value.to_string());
             let tag: Tag = vc.into();
-            assert_eq!(read_album_artist(&tag).as_deref(), expected);
+            assert_eq!(tags::read_album_artist(&tag), expected);
 
             let mut ilst = Ilst::default();
             ilst.insert(Atom::new(
@@ -2329,7 +2324,7 @@ pub(crate) mod tests {
                 AtomData::UTF8(value.to_string()),
             ));
             let tag: Tag = ilst.into();
-            assert_eq!(read_album_artist(&tag).as_deref(), expected);
+            assert_eq!(tags::read_album_artist(&tag), expected);
         }
     }
 
@@ -2356,20 +2351,15 @@ pub(crate) mod tests {
             let placed = PathBuf::from(t.location_path.unwrap());
             assert_eq!(placed.parent().unwrap(), lib.join("Compilations/Comp"));
 
-            // アルバムアーティストの無い曲には、これまでどおり DB の値 (アーティストで代用) が入る。
             let kept = || {
                 let mut items = tags::tests::all_items(&placed);
-                items.retain(|i| ![ItemKey::Comment, ItemKey::AlbumArtist].contains(&i.key()));
+                items.retain(|i| i.key() != ItemKey::Comment);
                 items
             };
             let before = kept();
             let out = edit_comment(&db, id);
             assert_eq!(out.track.location_path.as_deref(), placed.to_str());
             assert_eq!(kept(), before, "{title}");
-            assert_eq!(
-                tags::tests::values(&placed, ItemKey::AlbumArtist),
-                [album_artist.unwrap_or(artist)]
-            );
         }
     }
 

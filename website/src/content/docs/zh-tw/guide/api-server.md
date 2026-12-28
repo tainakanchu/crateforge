@@ -246,7 +246,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 這些項目帶有 `albumKey`（依資料夾分的項目另有上層資料夾 `folderPath`），可用 `GET /api/tracks?albumKey=<albumKey>` 只取得該項目的曲目
 （「未知的演出者」「未知的專輯」等顯示名稱請由用戶端自行加上）。
 沒有演出者的曲目也可透過 `GET /api/tracks?artist=`（空值）取得，所有沒有專輯的曲目可透過 `GET /api/tracks?album=&albumExact=true` 取得。
-沒有專輯演出者標籤的曲目，匯入時會以演出者作為專輯演出者。
+沒有專輯演出者標籤的曲目，匯入時會以演出者作為專輯演出者（僅限音樂庫中的值，不會寫入檔案）。
 
 查詢參數的布林值除了 `true` / `false` 之外，也接受 `1` / `0`。
 用戶端送出 `Accept-Encoding: gzip` 時，較大的 JSON 回應（例如全部曲目清單）會以 gzip 壓縮回傳。
@@ -257,6 +257,7 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
   name / artist / album / genre / year / composer / comments 會寫回實際檔案的標籤，`rating` / `disabled` / `playCount` / `skipCount` 僅寫入 DB。
   `rating` 為 0〜100，超出範圍會回傳 `400`（不會更新任何內容）。只更新 `rating` 時不會推進 `dateModified`。
   也可更新排序用讀音 `sortName` / `sortArtist` / `sortAlbum` / `sortAlbumArtist`（`""` 表示清除），並寫回標籤。
+  沒有專輯演出者標籤的曲目，只要 `albumArtist` 與演出者相同就不會寫入標籤。`PATCH` 中有指定 `albumArtist` 時，即使與演出者相同也會寫入。
 - `PATCH /api/tracks`（`{trackIds, edit}` 或 `{persistentIds, edit}`） — 多曲一次更新。`trackIds` 與 `persistentIds` 只能指定其中一個（兩者皆有或皆無為 `400`）。
   找不到的曲目會以所指定的值（trackId / persistentId）列在 `notFound`。
 - `PATCH /api/tracks/batch`（`[{ trackId, edit, expect? }, ...]`） — 一次對各曲套用不同的編輯。`edit` / `expect` 的格式與單曲 `PATCH` 相同。

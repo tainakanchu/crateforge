@@ -5,7 +5,8 @@
 //!
 //! 0. 以前の版が取り込みで読み落とした値があるかもしれない曲は、旧ファイル (読めなければ新ファイル) のタグで
 //!    DB の値を確かめる ([`crate::library::tag_recheck`]。この後で失敗しても戻さない)。
-//! 1. 既存行のメタデータ (ユーザー編集が優先) を新ファイルのタグへ書く。
+//! 1. 既存行のメタデータ (ユーザー編集が優先) を新ファイルのタグへ書く。取り込みがアーティストで代用した
+//!    アルバムアーティスト (旧ファイルにタグが無く、アーティストと同じ値) は、新ファイルにもタグが無ければ書かない。
 //! 2. 旧ファイルのアートワークが読めれば新ファイルへ埋め込む。
 //! 3. 新ファイルから長さ・技術メタデータを読む。
 //! 4. 旧ファイルは消さずに `_replaced/<YYYYMMDD>/` へ退避する
@@ -27,6 +28,7 @@ use serde::Serialize;
 
 use crate::db::Database;
 use crate::itunes_xml::writer::path_to_file_url;
+use crate::library::edit::album_artist_is_substitute;
 use crate::library::tag_recheck;
 use crate::metadata::{tags, tech};
 use crate::models::Track;
@@ -214,6 +216,8 @@ pub fn finalize_replacement(
         title: track.name.as_deref(),
         artist: track.artist.as_deref(),
         album_artist: checked.album_artist,
+        // 取り込みがアーティストで代用しただけの値は、タグの無い新ファイルに書き足さない。
+        album_artist_explicit: !album_artist_is_substitute(&track),
         composer: track.composer.as_deref(),
         album: track.album.as_deref(),
         genre: checked.genre,
