@@ -281,8 +281,9 @@ loginctl enable-linger $USER           # 登出後、重新開機後也持續執
 
 - **BPM** — 以整數寫入 TBPM（ID3v2）/ tmpo（MP4）/ `BPM`（Vorbis Comments）。
   優先採用曲目自身的 BPM，未設定時則採用解析結果。
-- **Key** — 將實際採用的調性（有手動覆寫則用覆寫值，否則用解析結果）寫入 **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY），
-  使用音樂記法（例如 `Am`）而非 Camelot。
+- **Key** — 手動覆寫值會寫入 **InitialKey**（ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY），
+  使用音樂記法（例如 `Am`）而非 Camelot。解析結果只寫入沒有 Key 的檔案，檔案中原有的 Key 不會被改寫
+  （[標籤寫回檔案](../import/#標籤寫回檔案)）。
 
 ### 執行解析
 

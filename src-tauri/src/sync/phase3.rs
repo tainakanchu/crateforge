@@ -159,6 +159,7 @@ pub(crate) enum MetadataMerge {
 /// base_meta は実際に適用できたフィールドだけ母艦値へ進める。
 /// `carries_key_override` が偽 (母艦が `keyCamelotUser` を運ばない旧版) なら Key の手動上書きは
 /// 比較せず、手元の値も base_meta もそのまま残す ([`merge_fields`])。
+/// ファイルから読んだキー (`keyCamelotFile`) は利用者の編集ではないので、比較せずに母艦の値を写す。
 pub(crate) fn merge_synced_track_metadata(
     db: &Database,
     persistent_id: &str,
@@ -205,6 +206,14 @@ pub(crate) fn merge_synced_track_metadata(
             baseline_fields.insert(field.clone());
         }
     }
+    // 旧版の母艦は送ってこないので、値が無いことを「ファイルから消えた」とは読まない。
+    let new_file_key = master
+        .key_camelot_file
+        .as_deref()
+        .filter(|key| local.key_camelot_file.as_deref() != Some(*key));
+    if let Some(key) = new_file_key {
+        db.copy_file_key_from_peer(persistent_id, key)?;
+    }
     if let Some(base) = merged_base.as_object_mut() {
         for field in baseline_fields {
             base.insert(field.clone(), field_value(&master_json, &field));
@@ -216,7 +225,7 @@ pub(crate) fn merge_synced_track_metadata(
             .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,
     )?;
     Ok(MetadataMerge::Merged {
-        updated: pulls.len() > skipped.len(),
+        updated: pulls.len() > skipped.len() || new_file_key.is_some(),
     })
 }
 
@@ -914,6 +923,7 @@ mod tests {
             file_size_bytes: None,
             codec: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             grouping: None,
             sort_name: None,
             sort_artist: None,
@@ -1456,6 +1466,7 @@ mod tests {
                     key_camelot: Some("8A".to_string()),
                     key_name: Some("A minor".to_string()),
                     key_camelot_user: None,
+                    key_camelot_file: None,
                     energy: Some(0.5),
                     loudness_lufs: Some(-10.0),
                     replaygain_db: Some(-3.0),
@@ -1619,6 +1630,7 @@ mod tests {
                     key_camelot: Some("9A".to_string()),
                     key_name: Some("E minor".to_string()),
                     key_camelot_user: None,
+                    key_camelot_file: None,
                     energy: Some(0.8),
                     loudness_lufs: Some(-8.0),
                     replaygain_db: Some(-4.0),
@@ -1897,5 +1909,63 @@ mod tests {
         merge_synced_track_metadata(&db, pid, &base_meta, &local(), &master, true).unwrap();
         assert_eq!(local().key_camelot_user, None);
         assert_eq!(stored_base()["keyCamelotUser"], Value::from("8A"));
+    }
+
+    /// 再同期は、母艦がファイルから読んだキーを写し、更新した曲に数える。利用者の編集ではないので、手元で編集した
+    /// 項目・その基準・date_modified は変えない。旧版の母艦 (JSON に項目が無い) では手元の値を残す。
+    #[test]
+    fn resync_copies_the_file_key_without_touching_edits() {
+        let db = Database::open_memory().unwrap();
+        let path = Path::new("/synced/song.mp3");
+        let source = db
+            .upsert_sync_source("file-key-resync", None, "http://key", "token")
+            .unwrap();
+        let pid = "5A5A5A5A5A5A5A0C";
+        let base = track(pid, "Keyed", path);
+        db.upsert_synced_track(&base, path, source.id).unwrap();
+        let base_meta = serde_json::to_string(&base).unwrap();
+        db.record_sync_track(pid, source.id, &base_meta).unwrap();
+        db.conn
+            .execute(
+                "UPDATE tracks SET comments = 'local note', key_camelot_user = '1A',
+                     date_modified = '2026-01-01T00:00:00Z' WHERE persistent_id = ?1",
+                [pid],
+            )
+            .unwrap();
+        let row = || db.list_synced_track_snapshots(source.id).unwrap().remove(0);
+        let merge = |master: &Track| {
+            let row = row();
+            match merge_synced_track_metadata(&db, pid, &row.base_meta, &row.local, master, true)
+                .unwrap()
+            {
+                MetadataMerge::Merged { updated } => updated,
+                MetadataMerge::InvalidBase(error) => panic!("{error}"),
+            }
+        };
+        let mut master = Track {
+            key_camelot_file: Some("5A".to_string()),
+            date_modified: Some("2026-02-02T00:00:00Z".to_string()),
+            ..base
+        };
+        assert!(merge(&master));
+        assert!(!merge(&master), "同じ値なら更新した曲に数えない");
+        master.key_camelot_file = Some("6A".to_string());
+        assert!(merge(&master));
+
+        let mut old = track_json(&master).unwrap();
+        old.as_object_mut().unwrap().remove("keyCamelotFile");
+        assert!(!merge(&serde_json::from_value(old).unwrap()));
+
+        let row = row();
+        assert_eq!(row.local.key_camelot_file.as_deref(), Some("6A"));
+        assert_eq!(row.local.comments.as_deref(), Some("local note"));
+        assert_eq!(row.local.key_camelot_user.as_deref(), Some("1A"));
+        assert_eq!(
+            row.local.date_modified.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        let stored_base: Value = serde_json::from_str(&row.base_meta).unwrap();
+        assert_eq!(stored_base["comments"], Value::Null);
+        assert_eq!(stored_base["keyCamelotUser"], Value::Null);
     }
 }

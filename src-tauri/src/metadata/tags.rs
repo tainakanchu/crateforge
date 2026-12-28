@@ -31,6 +31,7 @@ use lofty::tag::items::popularimeter::{
 };
 use lofty::tag::{ItemKey, Tag, TagExt, TagItem, TagType};
 
+use crate::analyzer::similarity::{camelot_to_key_name, normalize_key_to_camelot};
 use crate::db::tracks::{merge_tag, split_genre_tags};
 
 /// 音声ファイルを開いて、`options` で選んだもの (タグ・長さなど・カバー) を読む。
@@ -220,6 +221,9 @@ fn id3v2_with_changes(mut raw: Id3v2Tag, before: &Tag, tag: &Tag) -> Id3v2Tag {
 ///
 /// lofty の [`Tag`] をそのまま書くと、別名は 1 つの名前にそろえられる。VirtualDJ や Engine DJ が読む `KEY` は
 /// `INITIALKEY` になり、`3/12` は 2 つに分かれる。
+///
+/// 変わった項目は標準の名前だけで書く。ただしキーは、ファイルに `KEY` があればそちらにも同じ値を書く。読む名前が
+/// アプリによって違い、`INITIALKEY` だけにすると、`KEY` を読むアプリからキーが消える。
 fn comments_with_changes(mut raw: VorbisComments, before: &Tag, tag: &Tag) -> VorbisComments {
     // 変わった項目は、別名で書いてあるものも消す (`remove` は大文字と小文字を区別するので、書いてある名前で)。
     let old: Vec<String> = raw
@@ -233,10 +237,14 @@ fn comments_with_changes(mut raw: VorbisComments, before: &Tag, tag: &Tag) -> Vo
     for name in &old {
         let _ = raw.remove(name);
     }
+    let key_alias = old.iter().find(|name| name.eq_ignore_ascii_case("KEY"));
     for item in changed_items(before, tag).items() {
         let name = item.key().map_key(TagType::VorbisComments);
         if let (Some(name), Some(value)) = (name, item.value().text()) {
             raw.push(name.to_string(), value.to_string());
+            if let Some(alias) = key_alias.filter(|_| item.key() == ItemKey::InitialKey) {
+                raw.push(alias.clone(), value.to_string());
+            }
         }
     }
     if before.pictures() != tag.pictures() {
@@ -327,6 +335,79 @@ pub(crate) fn parse_bpm(value: &str) -> Option<i64> {
     (bpm > 0).then_some(bpm)
 }
 
+/// キーの項目 (ID3 TKEY・MP4 initialkey・Vorbis INITIALKEY / KEY) の値を全部返す。前後の空白は落とし、空の値は除く。
+pub(crate) fn key_values(tag: &Tag) -> impl Iterator<Item = &str> {
+    tag.get_strings(ItemKey::InitialKey)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+/// キーを読む (Camelot)。値が複数あれば、解釈できる 1 つ目。
+pub(crate) fn read_key(tag: &Tag) -> Option<String> {
+    key_values(tag).find_map(parse_key)
+}
+
+/// タグに書いてあるキーを Camelot の正規形にする (`Cm` → `5A`)。Camelot (`8A` / `08a`)・Open Key (`1m` / `1d`)・
+/// 音楽表記 (`Am` / `A minor` / `Amin`) を読む。それ以外 (`8A/9A`・無調の `o` など) は None。
+pub(crate) fn parse_key(value: &str) -> Option<String> {
+    // 音楽表記は先にそろえる。検索用の変換は大文字と小文字を区別しないので、長調の `CM` を短調と読む。
+    let text = key_name_to_initial_key(value);
+    normalize_key_to_camelot(text.as_deref().unwrap_or(value))
+}
+
+/// 同じキーか。表記の違い (`8A` と `Am`、`Abm` と `G#m`) は問わない。どちらかが解釈できなければ、文字で比べる。
+pub(crate) fn same_key(a: &str, b: &str) -> bool {
+    match (parse_key(a), parse_key(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.trim() == b.trim(),
+    }
+}
+
+/// Camelot のキーを、ファイルに書く音楽表記にする (`8A` → `Am`、`1A` → `G#m`)。解釈できなければ None。
+pub(crate) fn key_text(camelot: &str) -> Option<String> {
+    camelot_to_key_name(camelot)
+        .as_deref()
+        .and_then(key_name_to_initial_key)
+}
+
+/// 解析結果の `key_name` ("A minor" / "F# major") を、DJ ソフトが読む
+/// `InitialKey` の表記 ("Am" / "F#") へ変換する。解釈できなければ `None`。
+/// 空白の無い "Amin" / "Cmaj" も受ける (ほかのアプリがタグに書く表記)。
+///
+/// rekordbox / Serato / Traktor は TKEY 等に入る **音楽表記** を読む。
+/// Camelot ("8A") はそのまま書いても解釈されないため、この関数は
+/// 音名で始まらない入力 (Camelot を含む) を `None` として弾く。
+pub(crate) fn key_name_to_initial_key(key_name: &str) -> Option<String> {
+    let mut chars = key_name.trim().chars();
+    // 1 文字目は音名 A..G のみ。数字始まり (Camelot "8A") はここで弾かれる。
+    let letter = chars.next()?.to_ascii_uppercase();
+    if !('A'..='G').contains(&letter) {
+        return None;
+    }
+    // 変化記号 (# / b、ユニコードの ♯ / ♭ も受ける)。
+    let rest = chars.as_str();
+    let (accidental, quality) = if let Some(rest) = rest.strip_prefix(['#', '\u{266f}']) {
+        ("#", rest)
+    } else if let Some(rest) = rest.strip_prefix(['b', '\u{266d}']) {
+        ("b", rest)
+    } else {
+        ("", rest)
+    };
+    let minor = match quality.trim_start() {
+        "" | "M" => false,
+        "m" => true,
+        quality => match quality.to_ascii_lowercase().as_str() {
+            "minor" | "min" => true,
+            "major" | "maj" => false,
+            _ => return None,
+        },
+    };
+    Some(format!(
+        "{letter}{accidental}{}",
+        if minor { "m" } else { "" }
+    ))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -380,6 +461,16 @@ pub(crate) mod tests {
             assert!(tag.push(TagItem::new(*key, ItemValue::Text(value.to_string()))));
         }
         save(&mut tag, path).unwrap();
+    }
+
+    /// ファイルのキーのタグを `keys` だけにする (無ければ消す)。
+    pub(crate) fn set_keys(path: &Path, keys: &[&str]) {
+        let mut tag = read_primary(path).unwrap();
+        tag.remove_key(ItemKey::InitialKey);
+        save(&mut tag, path).unwrap();
+        let items: Vec<_> = keys.iter().map(|k| (ItemKey::InitialKey, *k)).collect();
+        add_items(path, &items);
+        assert_eq!(values(path, ItemKey::InitialKey), keys, "前提: {path:?}");
     }
 
     /// ファイルのタグにある `key` の値を全部返す。
@@ -541,5 +632,169 @@ pub(crate) mod tests {
         #[error("outer")]
         struct Outer(#[source] Middle);
         assert_eq!(error_chain(&Outer(Middle(Inner))), "outer: middle: inner");
+    }
+
+    #[test]
+    fn key_name_to_initial_key_converts_analyzer_output() {
+        // analyzer/features.rs の key_name は "<音名> <minor|major>" 形式。
+        assert_eq!(key_name_to_initial_key("A minor").as_deref(), Some("Am"));
+        assert_eq!(key_name_to_initial_key("C major").as_deref(), Some("C"));
+        assert_eq!(key_name_to_initial_key("F# minor").as_deref(), Some("F#m"));
+        assert_eq!(key_name_to_initial_key("D# major").as_deref(), Some("D#"));
+        assert_eq!(key_name_to_initial_key(" G  minor ").as_deref(), Some("Gm"));
+        // フラット表記も受ける。
+        assert_eq!(key_name_to_initial_key("Bb minor").as_deref(), Some("Bbm"));
+    }
+
+    #[test]
+    fn key_name_to_initial_key_accepts_compact_forms() {
+        assert_eq!(key_name_to_initial_key("Am").as_deref(), Some("Am"));
+        assert_eq!(key_name_to_initial_key("am").as_deref(), Some("Am"));
+        assert_eq!(key_name_to_initial_key("C").as_deref(), Some("C"));
+        assert_eq!(key_name_to_initial_key("f#m").as_deref(), Some("F#m"));
+        assert_eq!(key_name_to_initial_key("Bb").as_deref(), Some("Bb"));
+        assert_eq!(key_name_to_initial_key("Amin").as_deref(), Some("Am"));
+        assert_eq!(key_name_to_initial_key("Cmaj").as_deref(), Some("C"));
+        assert_eq!(key_name_to_initial_key("F#minor").as_deref(), Some("F#m"));
+        assert_eq!(key_name_to_initial_key("CM").as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn key_name_to_initial_key_rejects_camelot_and_garbage() {
+        // Camelot は DJ ソフトが InitialKey として解釈しないので弾く。
+        assert_eq!(key_name_to_initial_key("8A"), None);
+        assert_eq!(key_name_to_initial_key("12B"), None);
+        assert_eq!(key_name_to_initial_key(""), None);
+        assert_eq!(key_name_to_initial_key("   "), None);
+        assert_eq!(key_name_to_initial_key("Unknown"), None);
+        assert_eq!(key_name_to_initial_key("H minor"), None);
+        assert_eq!(key_name_to_initial_key("A dorian"), None);
+        assert_eq!(key_name_to_initial_key("A minor ish"), None);
+    }
+
+    /// 24 のキー全部に書く表記があり、読み直すと同じキーになる。
+    #[test]
+    fn every_camelot_key_has_a_text_to_write() {
+        for (camelot, text) in [
+            ("8A", "Am"),
+            ("8B", "C"),
+            ("1A", "G#m"),
+            ("6B", "A#"),
+            ("11A", "F#m"),
+        ] {
+            assert_eq!(key_text(camelot).as_deref(), Some(text));
+        }
+        for n in 1..=12 {
+            for side in ["A", "B"] {
+                let camelot = format!("{n}{side}");
+                let text = key_text(&camelot).unwrap();
+                assert_eq!(parse_key(&text), Some(camelot), "{text}");
+            }
+        }
+        assert_eq!(key_text("13A"), None);
+    }
+
+    /// タグに使われる表記は、どれも同じ Camelot のキーになる。
+    #[test]
+    fn keys_are_read_in_every_common_notation() {
+        for (values, camelot) in [
+            (&["8A", "8a", "08A", " 08a ", "1m"][..], "8A"),
+            (&["8B", "08b", "1d", "1D"], "8B"),
+            (&["12A", "5m"], "12A"),
+            (
+                &[
+                    "Am", "am", "A m", "Amin", "AMin", "A min", "A minor", "A Minor", "AMINOR",
+                ],
+                "8A",
+            ),
+            // `M` は長調。
+            (
+                &["C", "CM", "C M", "Cmaj", "CMaj", "C major", "C Major"],
+                "8B",
+            ),
+            (&["AM"], "11B"),
+            (&["F#m", "F♯m", "Gbm", "F#minor", "F♯ minor"], "11A"),
+            (&["Abm", "A♭m", "A♭ minor", "G#m", "Abmin"], "1A"),
+            (&["Db", "D♭", "C#", "DbM", "Dbmaj"], "3B"),
+            (&["Bb", "A#", "Bb major"], "6B"),
+        ] {
+            for value in values {
+                assert_eq!(parse_key(value).as_deref(), Some(camelot), "{value:?}");
+            }
+        }
+    }
+
+    /// キーではない値と、2 つのキーが書いてある値は解釈しない。
+    #[test]
+    fn values_that_are_not_one_key_are_not_read() {
+        for value in [
+            "",
+            "  ",
+            "o",
+            "All",
+            "H",
+            "Hm",
+            "Unknown",
+            "0A",
+            "13A",
+            "0m",
+            "13d",
+            "8",
+            "8C",
+            "8A/9A",
+            "8A 9A",
+            "Am/C",
+            "A dorian",
+            "A minor ish",
+            "8A♭",
+            "ハ長調",
+        ] {
+            assert_eq!(parse_key(value), None, "{value:?}");
+        }
+    }
+
+    /// 表記の違いは同じキーとみなす。解釈できない値は、前後の空白を除いた文字で比べる。
+    #[test]
+    fn same_key_ignores_the_notation() {
+        for (a, b, same) in [
+            ("8A", "Am", true),
+            ("Abm", "G#m", true),
+            ("1m", "Am", true),
+            ("Am", "A", false),
+            ("8A", "8B", false),
+            ("8A/9A", " 8A/9A ", true),
+            ("8A/9A", "8A", false),
+        ] {
+            assert_eq!(same_key(a, b), same, "{a:?} {b:?}");
+            assert_eq!(same_key(b, a), same, "{b:?} {a:?}");
+        }
+    }
+
+    /// 値が複数あれば、解釈できる 1 つ目を読む。Vorbis コメントでは、別名の `KEY` も読む。
+    #[test]
+    fn the_first_readable_key_is_used() {
+        for tag_type in [TagType::Id3v2, TagType::VorbisComments, TagType::Mp4Ilst] {
+            for (written, values, key) in [
+                (&[][..], &[][..], None),
+                (&["5A"], &["5A"], Some("5A")),
+                (&["Cm", "8B"], &["Cm", "8B"], Some("5A")),
+                (
+                    &["", " 8A/9A ", " Cm", "8B"],
+                    &["8A/9A", "Cm", "8B"],
+                    Some("5A"),
+                ),
+                (&["o", " "], &["o"], None),
+            ] {
+                let items: Vec<_> = written.iter().map(|v| (ItemKey::InitialKey, *v)).collect();
+                let tag = tag_with(tag_type, &items);
+                assert_eq!(key_values(&tag).collect::<Vec<_>>(), values, "{written:?}");
+                assert_eq!(read_key(&tag).as_deref(), key, "{written:?}");
+            }
+        }
+        for name in ["INITIALKEY", "initialkey", "KEY", "Key"] {
+            let mut comments = VorbisComments::default();
+            comments.push(name.to_string(), "5A".to_string());
+            assert_eq!(read_key(&comments.into()).as_deref(), Some("5A"), "{name}");
+        }
     }
 }

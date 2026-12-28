@@ -294,10 +294,8 @@ pub struct TagWrite<'a> {
     pub compilation: Option<bool>,
     /// BPM。整数へ丸めて書き込む (タグ側が整数しか持てないため)。
     pub bpm: Option<f64>,
-    /// キー。音楽表記 ("Am" / "F#m" / "C") を `InitialKey` へ書く。
-    /// Camelot ("8A") は DJ ソフトが解釈しないので書かない。
-    /// 空文字を渡すとキーごと除去する (クリア)。
-    pub key: Option<String>,
+    /// キー。ファイルにあるキーを書き換えるかの規則は [`KeyWrite`]。
+    pub key: Option<KeyWrite>,
     /// 並べ替え用の読み (#156)。ID3v2 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・
     /// Vorbis TITLESORT/ARTISTSORT/ALBUMSORT/ALBUMARTISTSORT へ書く。空文字はキーごと除去 (クリア)。
     pub sort_name: Option<&'a str>,
@@ -306,87 +304,43 @@ pub struct TagWrite<'a> {
     pub sort_album_artist: Option<&'a str>,
 }
 
-/// 実効キー (手動上書き Camelot ?? 解析結果の key_name) を `InitialKey` 表記へ変換する。
-/// 上書きは Camelot ("8A") で保存されているので、キー名へ戻してから変換する。
-pub fn effective_initial_key(
-    key_camelot_user: Option<&str>,
-    analysis: Option<&crate::models::TrackAnalysis>,
-) -> Option<String> {
-    let name = match key_camelot_user {
-        Some(k) => crate::analyzer::similarity::camelot_to_key_name(k),
-        None => analysis.and_then(|a| a.key_name.clone()),
-    };
-    name.as_deref().and_then(key_name_to_initial_key)
+/// ファイルの `InitialKey` に書くキー ([`TagWrite::key`])。
+///
+/// ファイルにあるキーは、もとからあったか、ほかのアプリ (Mixed In Key など) が書いた値かもしれないので、残すのが
+/// 既定。書き換えるのは、ライブラリの値を優先するとき (`forced`) と、アプリが前に書いた値のままのとき (全部の値が
+/// `written` と同じ文字) だけ。どちらでも、表記が違うだけの同じキー (`8A` と `Am`) なら書き換えない。
+#[derive(Debug, Clone, Default)]
+pub struct KeyWrite {
+    /// 書く値 ([`effective_initial_key`])。音楽表記 ("Am" / "F#m" / "C") で渡す。Camelot ("8A") は DJ ソフトが
+    /// 解釈しないので書かない。None なら、アプリが前に書いた値を消す。
+    pub value: Option<String>,
+    /// ファイルにほかのキーがあっても `value` に書き換える。編集では、手動の上書きがあるときだけ。
+    pub forced: bool,
+    /// アプリがこのファイルへ最後に書いた文字 ([`crate::db::Database::key_tag_written`])。
+    pub written: Option<String>,
 }
 
-/// 解析結果の `key_name` ("A minor" / "F# major") を、DJ ソフトが読む
-/// `InitialKey` の表記 ("Am" / "F#") へ変換する。解釈できなければ `None`。
-///
-/// rekordbox / Serato / Traktor は TKEY 等に入る **音楽表記** を読む。
-/// Camelot ("8A") はそのまま書いても解釈されないため、この関数は
-/// 音名で始まらない入力 (Camelot を含む) を `None` として弾く。
-pub fn key_name_to_initial_key(key_name: &str) -> Option<String> {
-    let s = key_name.trim();
-    if s.is_empty() {
-        return None;
+/// [`write_tags`] がキーのタグをどうしたか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyTag {
+    /// 触っていない。
+    Untouched,
+    /// この文字に書き換えた (None なら消した)。呼び出し側は、次の [`KeyWrite::written`] として DB に残す。
+    Rewritten(Option<String>),
+}
+
+/// ファイルに書くキー ([`KeyWrite::value`])。曲が持つキー ([`crate::models::Track::own_key`]) ?? 解析値を、
+/// 音楽表記にしたもの。どちらも無ければ None。
+pub fn effective_initial_key(
+    own_key: Option<&str>,
+    analysis: Option<&crate::models::TrackAnalysis>,
+) -> Option<String> {
+    match own_key {
+        Some(k) => tags::key_text(k),
+        None => analysis
+            .and_then(|a| a.key_name.as_deref())
+            .and_then(tags::key_name_to_initial_key),
     }
-    let mut parts = s.split_whitespace();
-    let tonic_raw = parts.next()?;
-    let quality_raw = parts.next();
-    // 3 語以上 ("A minor something") は解釈しない。
-    if parts.next().is_some() {
-        return None;
-    }
-
-    let mut chars = tonic_raw.chars();
-    // 1 文字目は音名 A..G のみ。数字始まり (Camelot "8A") はここで弾かれる。
-    let letter = chars.next()?.to_ascii_uppercase();
-    if !letter.is_ascii_alphabetic() || !('A'..='G').contains(&letter) {
-        return None;
-    }
-    let rest: Vec<char> = chars.collect();
-
-    // 変化記号 (# / b、ユニコードの ♯ / ♭ も受ける)。
-    let mut idx = 0;
-    let accidental = match rest.first() {
-        Some('#' | '\u{266f}') => {
-            idx = 1;
-            "#"
-        }
-        Some('b' | '\u{266d}') => {
-            idx = 1;
-            "b"
-        }
-        _ => "",
-    };
-
-    let minor = match quality_raw {
-        // "A minor" 形式。残りは音名 + 変化記号だけのはず。
-        Some(q) => {
-            if rest.len() != idx {
-                return None;
-            }
-            match q {
-                "M" => false,
-                _ => match q.to_ascii_lowercase().as_str() {
-                    "minor" | "min" | "m" => true,
-                    "major" | "maj" => false,
-                    _ => return None,
-                },
-            }
-        }
-        // "Am" / "C" のような 1 語形式。
-        None => match rest.get(idx) {
-            None => false,
-            Some('m' | 'M') if rest.len() == idx + 1 => rest[idx] == 'm',
-            _ => return None,
-        },
-    };
-
-    Some(format!(
-        "{letter}{accidental}{}",
-        if minor { "m" } else { "" }
-    ))
 }
 
 /// lofty で実ファイルのプライマリタグを更新して保存する。
@@ -396,16 +350,19 @@ pub fn key_name_to_initial_key(key_name: &str) -> Option<String> {
 /// 値しか持たないので、同じ項目まで書き直すと、関係のない編集のたびに、ファイルにある 2 つ目以降の
 /// アーティストや BPM の小数が消える。同じかどうかは、取り込みがそのファイルから読む値と比べて決める。
 /// 違う項目が 1 つも無ければ、ファイルには触らない (更新日時も変わらない)。
-pub fn write_tags(path: &Path, w: &TagWrite) -> Result<(), String> {
+///
+/// キーだけは、ファイルの値と違っても残すことがある ([`KeyWrite`])。書き換えたかどうかを返す。
+pub fn write_tags(path: &Path, w: &TagWrite) -> Result<KeyTag, String> {
     let mut tag = tags::read_primary(path)?;
-    if !apply_changes(&mut tag, w) {
-        return Ok(());
+    let (changed, key) = apply_changes(&mut tag, w);
+    if changed {
+        tags::save(&mut tag, path).map_err(|e| format!("save tags failed: {e}"))?;
     }
-    tags::save(&mut tag, path).map_err(|e| format!("save tags failed: {e}"))
+    Ok(key)
 }
 
-/// `w` のうち、いまの値と違う項目だけを `tag` に書く。何か変えたら true。
-fn apply_changes(tag: &mut Tag, w: &TagWrite) -> bool {
+/// `w` のうち、いまの値と違う項目だけを `tag` に書く。何か (キーを含む) を変えたかと、キーをどうしたかを返す。
+fn apply_changes(tag: &mut Tag, w: &TagWrite) -> (bool, KeyTag) {
     let mut changed = false;
     for (key, value) in [
         (ItemKey::TrackTitle, w.title),
@@ -470,12 +427,11 @@ fn apply_changes(tag: &mut Tag, w: &TagWrite) -> bool {
             changed |= tag.insert_text(key, bpm.to_string());
         }
     }
-    if let Some(k) = &w.key {
-        // rekordbox / Serato / Traktor が読む InitialKey
-        // (ID3v2 TKEY / MP4 ----:com.apple.iTunes:initialkey / Vorbis INITIALKEY)。
-        // 値は音楽表記 ("Am" 等)。
-        changed |= set_or_remove(tag, ItemKey::InitialKey, k);
-    }
+    let key = match &w.key {
+        Some(k) => set_key(tag, k),
+        None => KeyTag::Untouched,
+    };
+    changed |= key != KeyTag::Untouched;
     for (key, value) in [
         (ItemKey::TrackTitleSortOrder, w.sort_name),
         (ItemKey::TrackArtistSortOrder, w.sort_artist),
@@ -489,7 +445,7 @@ fn apply_changes(tag: &mut Tag, w: &TagWrite) -> bool {
             }
         }
     }
-    changed
+    (changed, key)
 }
 
 /// 項目の (1 つ目の) 値が `value` と違えば、`value` 1 つに置き換える。置き換えたら true。
@@ -506,6 +462,29 @@ fn set_or_remove(tag: &mut Tag, key: ItemKey, value: &str) -> bool {
     let removed = tag.get(key).is_some();
     tag.remove_key(key);
     removed
+}
+
+/// キーを書く。書き換えてよいかの規則は [`KeyWrite`]。
+///
+/// 書くのは rekordbox / Serato / Traktor が読む InitialKey (ID3v2 TKEY / MP4 ----:com.apple.iTunes:initialkey /
+/// Vorbis INITIALKEY と、ファイルにあれば KEY)。
+fn set_key(tag: &mut Tag, w: &KeyWrite) -> KeyTag {
+    let current: Vec<&str> = tags::key_values(tag).collect();
+    let no_key = current.is_empty();
+    let by_app = current.iter().all(|k| Some(*k) == w.written.as_deref());
+    let Some(value) = &w.value else {
+        if no_key || !by_app {
+            return KeyTag::Untouched;
+        }
+        tag.remove_key(ItemKey::InitialKey);
+        return KeyTag::Rewritten(None);
+    };
+    let writable = no_key || by_app || w.forced;
+    let same = !no_key && current.iter().all(|k| tags::same_key(k, value));
+    if same || !writable || !tag.insert_text(ItemKey::InitialKey, value.clone()) {
+        return KeyTag::Untouched;
+    }
+    KeyTag::Rewritten(Some(value.clone()))
 }
 
 /// 利用者のコメントを `value` にする (空文字なら除去)。変えたら true。
@@ -562,27 +541,18 @@ fn set_year(tag: &mut Tag, year: i64) -> bool {
 /// DB の `location_path` が指す実ファイルへタグを書き戻す。
 ///
 /// パスが無い / 空 / ファイルが存在しない場合は何もしない (= 失敗ではない)。
-/// 書き込みを試みて失敗したときだけ `true` を返す (呼び出し側は
-/// `fileWriteFailed` として利用者へ伝える)。
+/// 書き込みを試みて失敗したときだけ `Err` を返す (ログには残してある。呼び出し側は
+/// `fileWriteFailed` として利用者へ伝える)。`Ok` は [`write_tags`] と同じ。
 ///
 /// この関数は整理 (フォルダ移動) を一切行わない。移動は整理先ルートが
 /// 設定されている場合にのみ [`organize_target`] + [`relocate`] で別途行う。
 /// GUI コマンドと HTTP API の双方がこの 1 か所を呼ぶことで、
 /// 「整理先未設定だとタグが書き戻されない」差異をなくす (#163)。
-pub fn write_tags_to_location(loc: Option<&str>, w: &TagWrite) -> bool {
-    let Some(loc) = loc else { return false };
-    if loc.trim().is_empty() {
-        return false;
-    }
-    let path = Path::new(loc);
-    if !path.exists() {
-        return false;
-    }
-    if let Err(e) = write_tags(path, w) {
-        crate::elog!("write_tags failed for {loc}: {e}");
-        return true;
-    }
-    false
+pub fn write_tags_to_location(loc: Option<&str>, w: &TagWrite) -> Result<KeyTag, String> {
+    let Some(loc) = loc.filter(|l| !l.trim().is_empty() && Path::new(l).exists()) else {
+        return Ok(KeyTag::Untouched);
+    };
+    write_tags(Path::new(loc), w).inspect_err(|e| crate::elog!("write_tags failed for {loc}: {e}"))
 }
 
 #[cfg(test)]
@@ -839,6 +809,7 @@ mod tests {
             key_camelot: Some("8A".into()),
             key_name: Some("A minor".into()),
             key_camelot_user: None,
+            key_camelot_file: None,
             energy: None,
             loudness_lufs: None,
             replaygain_db: None,
@@ -861,51 +832,14 @@ mod tests {
     }
 
     #[test]
-    fn key_name_to_initial_key_converts_analyzer_output() {
-        // analyzer/features.rs の key_name は "<音名> <minor|major>" 形式。
-        assert_eq!(key_name_to_initial_key("A minor").as_deref(), Some("Am"));
-        assert_eq!(key_name_to_initial_key("C major").as_deref(), Some("C"));
-        assert_eq!(key_name_to_initial_key("F# minor").as_deref(), Some("F#m"));
-        assert_eq!(key_name_to_initial_key("D# major").as_deref(), Some("D#"));
-        assert_eq!(key_name_to_initial_key(" G  minor ").as_deref(), Some("Gm"));
-        // フラット表記も受ける。
-        assert_eq!(key_name_to_initial_key("Bb minor").as_deref(), Some("Bbm"));
-    }
-
-    #[test]
-    fn key_name_to_initial_key_accepts_compact_forms() {
-        assert_eq!(key_name_to_initial_key("Am").as_deref(), Some("Am"));
-        assert_eq!(key_name_to_initial_key("am").as_deref(), Some("Am"));
-        assert_eq!(key_name_to_initial_key("C").as_deref(), Some("C"));
-        assert_eq!(key_name_to_initial_key("f#m").as_deref(), Some("F#m"));
-        assert_eq!(key_name_to_initial_key("Bb").as_deref(), Some("Bb"));
-    }
-
-    #[test]
-    fn key_name_to_initial_key_rejects_camelot_and_garbage() {
-        // Camelot は DJ ソフトが InitialKey として解釈しないので弾く。
-        assert_eq!(key_name_to_initial_key("8A"), None);
-        assert_eq!(key_name_to_initial_key("12B"), None);
-        assert_eq!(key_name_to_initial_key(""), None);
-        assert_eq!(key_name_to_initial_key("   "), None);
-        assert_eq!(key_name_to_initial_key("Unknown"), None);
-        assert_eq!(key_name_to_initial_key("H minor"), None);
-        assert_eq!(key_name_to_initial_key("A dorian"), None);
-        assert_eq!(key_name_to_initial_key("A minor ish"), None);
-    }
-
-    #[test]
     fn write_tags_to_location_skips_missing_paths() {
         // パス無し / 空 / 実体無し は「書き込み失敗」ではない。
         let w = TagWrite::default();
-        assert!(!write_tags_to_location(None, &w));
-        assert!(!write_tags_to_location(Some(""), &w));
-        assert!(!write_tags_to_location(Some("   "), &w));
         let missing = unique_tmp_dir().join("nope.mp3");
-        assert!(!write_tags_to_location(
-            Some(&missing.to_string_lossy()),
-            &w
-        ));
+        let missing = missing.to_string_lossy();
+        for loc in [None, Some(""), Some("   "), Some(&*missing)] {
+            assert_eq!(write_tags_to_location(loc, &w), Ok(KeyTag::Untouched));
+        }
     }
 
     #[test]

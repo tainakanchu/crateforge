@@ -72,9 +72,13 @@ pub struct Track {
     pub codec: Option<String>,
     /// ユーザーが手動で上書きした Key (Camelot 表記, 例 "8A")。未設定なら None。
     /// 解析値 (`track_analysis.key_camelot`) とは別に持ち、再解析で消えない。
-    /// 実効キーは「上書き ?? 解析値」。同期ワイヤ互換のため欠落時は None。
+    /// 実効キーは「上書き ?? ファイルのキー ?? 解析値」。同期ワイヤ互換のため欠落時は None。
     #[serde(default)]
     pub key_camelot_user: Option<String>,
+    /// ファイルのタグから読んだ Key (Camelot 表記, 例 "5A")。取り込みのときに入る。タグに無いか、
+    /// キーとして解釈できなければ None。同期ワイヤ互換のため欠落時は None。
+    #[serde(default)]
+    pub key_camelot_file: Option<String>,
     /// グルーピング (iTunes の "Grouping" / タグの TIT1・GRP1・©grp)。未設定なら None。
     /// 同期ワイヤ互換のため欠落時は None。
     #[serde(default)]
@@ -95,6 +99,16 @@ pub struct Track {
     /// アルバムアーティストの読み (Sort Album Artist)。
     #[serde(default)]
     pub sort_album_artist: Option<String>,
+}
+
+impl Track {
+    /// 曲が持つキー (Camelot)。手動の上書き ?? ファイルのキー。どちらも無ければ None (呼び出し側は解析値を使う)。
+    /// 実効キーの順をここに置き、使う側で上書きとファイルのキーを別々に見ないようにする。
+    pub fn own_key(&self) -> Option<&str> {
+        self.key_camelot_user
+            .as_deref()
+            .or(self.key_camelot_file.as_deref())
+    }
 }
 
 /// 並べ替え用の読み 4 項目 (#156)。タグから読んだ値を DB に入れるときなどにまとめて運ぶ。
@@ -352,6 +366,9 @@ pub struct TrackAnalysis {
     /// 実効キーは [`TrackAnalysis::effective_key_camelot`] を使う。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_camelot_user: Option<String>,
+    /// ファイルのタグから読んだ Key (Camelot 表記)。`tracks.key_camelot_file` を、上と同じく合成する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_camelot_file: Option<String>,
     /// エネルギー (0..1)。体感の激しさ・推進力の近似。
     pub energy: Option<f64>,
     /// EBU R128 統合ラウドネス (LUFS)。
@@ -366,26 +383,31 @@ pub struct TrackAnalysis {
 }
 
 impl TrackAnalysis {
-    /// 実効キー (Camelot)。手動上書き ?? 解析値。
+    /// 実効キー (Camelot)。手動上書き ?? ファイルのキー ?? 解析値。
     pub fn effective_key_camelot(&self) -> Option<&str> {
+        self.own_key().or(self.key_camelot.as_deref())
+    }
+
+    /// 曲が持つキー ([`Track::own_key`] と同じ値)。解析値は含まない。
+    fn own_key(&self) -> Option<&str> {
         self.key_camelot_user
             .as_deref()
-            .or(self.key_camelot.as_deref())
+            .or(self.key_camelot_file.as_deref())
     }
 
     /// `key_camelot` / `key_name` を実効キーで置き換えた版を返す。
     /// 上書きフィールドを知らない外部クライアント (LAN API) へ渡す用。
     pub fn into_effective_key(mut self) -> Self {
-        if self.key_camelot_user.is_some() {
+        if let Some(key) = self.own_key().map(str::to_string) {
             self.key_name = self.effective_key_name();
-            self.key_camelot = self.key_camelot_user.clone();
+            self.key_camelot = Some(key);
         }
         self
     }
 
-    /// 実効キーの人間可読名 ("A minor" 等)。上書き時は Camelot から導出する。
+    /// 実効キーの人間可読名 ("A minor" 等)。解析値でなければ Camelot から導出する。
     pub fn effective_key_name(&self) -> Option<String> {
-        match self.key_camelot_user.as_deref() {
+        match self.own_key() {
             Some(k) => crate::analyzer::similarity::camelot_to_key_name(k),
             None => self.key_name.clone(),
         }

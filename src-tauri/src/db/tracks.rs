@@ -23,7 +23,8 @@ macro_rules! track_columns {
          track_type, disabled, compilation, disc_number, disc_count, \
          track_number, track_count, file_exists, last_played, \
          bitrate_kbps, sample_rate_hz, bit_depth, channels, file_size_bytes, codec, \
-         key_camelot_user, grouping, sort_name, sort_artist, sort_album, sort_album_artist"
+         key_camelot_user, key_camelot_file, grouping, \
+         sort_name, sort_artist, sort_album, sort_album_artist"
     };
 }
 
@@ -39,8 +40,8 @@ pub(crate) const TRACK_COLUMNS_T: &str =
      t.track_type, t.disabled, t.compilation, t.disc_number, t.disc_count, \
      t.track_number, t.track_count, t.file_exists, t.last_played, \
      t.bitrate_kbps, t.sample_rate_hz, t.bit_depth, t.channels, t.file_size_bytes, t.codec, \
-     t.key_camelot_user, t.grouping, t.sort_name, t.sort_artist, t.sort_album, \
-     t.sort_album_artist";
+     t.key_camelot_user, t.key_camelot_file, t.grouping, \
+     t.sort_name, t.sort_artist, t.sort_album, t.sort_album_artist";
 
 /// `/api/albums` で返す、ライブラリ内の distinct なアルバム 1 件分の情報。
 /// `sample_track_id` はアートワーク表示用の代表トラック (アルバム内最小 track_id)。
@@ -667,11 +668,12 @@ fn term_clause(
     }
 }
 
-/// 実効キー = 手動上書き (tracks.key_camelot_user) ?? 解析値 (#172) を大文字にした式。
-/// 上書きは未解析の曲にも付けられるので、解析行が無くても拾えるよう相関サブクエリで引く。
+/// 実効キー = 手動上書き (key_camelot_user) ?? ファイルのキー (key_camelot_file) ?? 解析値 (#172) を
+/// 大文字にした式。[`Track::own_key`] と同じ順。
+/// 上書きとファイルのキーは未解析の曲にもあるので、解析行が無くても拾えるよう相関サブクエリで引く。
 fn effective_key_expr(prefix: &str) -> String {
     format!(
-        "UPPER(COALESCE({prefix}key_camelot_user, \
+        "UPPER(COALESCE({prefix}key_camelot_user, {prefix}key_camelot_file, \
          (SELECT key_camelot FROM track_analysis WHERE track_id = {prefix}track_id)))"
     )
 }
@@ -1148,6 +1150,10 @@ impl Database {
             ) {
                 Ok(_) => {
                     claimed_track_ids.insert(track_id);
+                    if !location_path.is_empty() {
+                        // XML にキーは無いので、取り込んだ後でファイルから読む。
+                        tag_recheck::queue_file_key(&self.conn, &persistent_id)?;
+                    }
                     return Ok(track_id);
                 }
                 Err(err) if super::should_retry_constraint(&err, attempt) => {
@@ -1857,6 +1863,36 @@ impl Database {
         self.conn.execute(
             "UPDATE tracks SET compilation = ?1 WHERE track_id = ?2",
             params![compilation, track_id],
+        )?;
+        Ok(())
+    }
+
+    /// ファイルのキー (Camelot) を設定する (ファイル取り込み時のタグ値)。
+    pub fn set_track_file_key(&self, track_id: i64, key_camelot: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET key_camelot_file = ?1 WHERE track_id = ?2",
+            params![key_camelot, track_id],
+        )?;
+        Ok(())
+    }
+
+    /// アプリが曲のファイルへ最後に書いたキー (書いた文字のまま)。書いていなければ None。
+    pub fn key_tag_written(&self, track_id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT key_tag_written FROM tracks WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// 曲のファイルのキーを書き換えたときに、書いた文字 (消したなら None) を残す。
+    pub fn set_key_tag_written(&self, track_id: i64, text: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET key_tag_written = ?1 WHERE track_id = ?2",
+            params![text, track_id],
         )?;
         Ok(())
     }
@@ -2773,6 +2809,7 @@ pub fn row_to_track(row: &rusqlite::Row) -> rusqlite::Result<Track> {
         codec: row.get("codec")?,
         // SELECT * 経由 (列順がスキーマ順) でも引けるよう列名で取る。
         key_camelot_user: row.get("key_camelot_user")?,
+        key_camelot_file: row.get("key_camelot_file")?,
         grouping: row.get("grouping")?,
         sort_name: row.get("sort_name")?,
         sort_artist: row.get("sort_artist")?,
@@ -4108,7 +4145,7 @@ mod tests {
         assert!(ids(&db, "key:compat:99Z").is_empty());
     }
 
-    /// Key の手動上書き (#172): 検索・解析読み出しは実効キー (上書き ?? 解析値) を使い、
+    /// Key の手動上書き (#172): 検索・解析読み出しは実効キー (上書き ?? ファイルのキー ?? 解析値) を使い、
     /// 再解析の upsert でも上書きが消えないこと。date_modified (XML LWW 時計) は進めない。
     #[test]
     fn key_override_is_effective_and_survives_reanalysis() {
@@ -4185,6 +4222,27 @@ mod tests {
             db.get_analysis(1).unwrap().unwrap().effective_key_camelot(),
             Some("9A")
         );
+    }
+
+    /// `key:` / `key:compat:` は、手動の上書き > ファイルのキー > 解析値 の順で最初にあるキーで探す。
+    /// ファイルのキーは未解析の曲 (3) でも効く。
+    #[test]
+    fn key_search_uses_override_then_file_key_then_analysis() {
+        let db = Database::open_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO tracks (track_id, name, file_exists, key_camelot_user, key_camelot_file)
+                 VALUES (1,'override',1,'2A','5A'), (2,'file',1,NULL,'5A'),
+                        (3,'unanalyzed',1,NULL,'5A'), (4,'analyzed',1,NULL,NULL);
+                 INSERT INTO track_analysis (persistent_id, track_id, version, key_camelot) VALUES
+                   ('P1',1,1,'8B'), ('P2',2,1,'8B'), ('P4',4,1,'8B');",
+            )
+            .unwrap();
+        assert_eq!(ids(&db, "key:2A"), vec![1]);
+        assert_eq!(ids(&db, "key:5A"), vec![2, 3]);
+        assert_eq!(ids(&db, "key:8B"), vec![4]);
+        assert_eq!(ids(&db, "key:compat:4A"), vec![2, 3]);
+        assert_eq!(ids(&db, "key:compat:8A"), vec![4]);
     }
 
     /// 互換キー集合そのものの単体確認 (SQL を介さない)。

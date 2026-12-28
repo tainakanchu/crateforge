@@ -30,7 +30,7 @@ pub fn parse_camelot(s: &str) -> Option<(u8, bool)> {
     if s.len() < 2 {
         return None;
     }
-    let (num_part, letter) = s.split_at(s.len() - 1);
+    let (num_part, letter) = s.split_at_checked(s.len() - 1)?;
     let is_minor = match letter {
         "A" | "a" => true,
         "B" | "b" => false,
@@ -168,7 +168,7 @@ fn passes(base: &TrackAnalysis, c: &TrackAnalysis, opts: &SimilarOpts) -> bool {
         }
     }
     if opts.key_compatible {
-        // 手動上書きがあればそれを優先する (実効キー)。
+        // 実効キー (手動上書き ?? ファイルのキー ?? 解析値) で比べる。
         if let (Some(bk), Some(ck)) = (base.effective_key_camelot(), c.effective_key_camelot()) {
             if !camelot_compatible(bk, ck) {
                 return false;
@@ -312,6 +312,9 @@ mod tests {
         assert_eq!(parse_camelot("13A"), None);
         assert_eq!(parse_camelot("X"), None);
         assert_eq!(parse_camelot("0B"), None);
+        // ファイルのタグや検索語はどんな文字でも来る。
+        assert_eq!(parse_camelot("8A♭"), None);
+        assert_eq!(parse_camelot("ハ長調"), None);
     }
 
     #[test]
@@ -364,6 +367,7 @@ mod tests {
             key_camelot: Some(key.to_string()),
             key_name: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             energy: Some(0.5),
             loudness_lufs: None,
             replaygain_db: None,

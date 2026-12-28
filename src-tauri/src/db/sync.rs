@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::tracks::{SEARCH_TEXT_EXPR, TRACK_COLUMNS_T};
 use super::Database;
+use crate::metadata::tags;
 use crate::models::{Playlist, Track};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +82,13 @@ fn file_fingerprint(path: &Path) -> (Option<i64>, Option<i64>) {
         .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
         .and_then(|value| i64::try_from(value.as_secs()).ok());
     (size, mtime)
+}
+
+/// 母艦から取ってきたファイルに、母艦のアプリが書いたはずのキー (`tracks.key_tag_written` に入れる文字)。
+/// 母艦は手動の上書きをファイルのタグにも書く。覚えておかないと、手元で上書きを解除してもほかのアプリの値と
+/// 見分けられず、解除した値がファイルに残る。ファイルの文字と違えば使われないだけなので、確かめずに入れてよい。
+fn landed_key_text(master: &Track) -> Option<String> {
+    master.key_camelot_user.as_deref().and_then(tags::key_text)
 }
 
 impl Database {
@@ -206,6 +214,9 @@ impl Database {
     /// 他のユーザー編集項目と同じく母艦の値にする。ただし `carries_key_override` が偽
     /// (母艦が `keyCamelotUser` を送らない旧版で、`None` が「欠落」か「上書きなし」か区別できない)
     /// なら、既存行の上書きは手元の値を残す (新規行は上書きなし)。
+    ///
+    /// ファイルから読んだキー (`key_camelot_file`) は母艦の値を写す。旧版の母艦は送ってこないので、値が無ければ
+    /// 既存行は手元の値を残す。`path` は母艦から取ってきたばかりのファイルで、`key_tag_written` はそれに合わせる。
     pub fn upsert_synced_track_with(
         &self,
         track: &Track,
@@ -259,10 +270,11 @@ impl Database {
                      year, rating, play_count, skip_count, total_time_ms, date_added, date_modified,
                      bpm, comments, location_raw, location_path, track_type, disabled, compilation,
                      disc_number, disc_count, track_number, track_count, file_exists, last_played,
-                     key_camelot_user)
+                     key_camelot_user, key_camelot_file, key_tag_written)
                  VALUES
                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, 1, ?27, ?28)",
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, 1, ?27, ?28, ?29,
+                     ?30)",
                 params![
                     track_id,
                     persistent_id,
@@ -292,6 +304,8 @@ impl Database {
                     track.track_count,
                     track.last_played,
                     track.key_camelot_user,
+                    track.key_camelot_file,
+                    landed_key_text(track),
                 ],
             );
             match inserted {
@@ -347,7 +361,8 @@ impl Database {
                  location_path=?17, track_type=?18, disabled=?19, compilation=?20,
                  disc_number=?21, disc_count=?22, track_number=?23, track_count=?24,
                  file_exists=1, last_played=?25,
-                 key_camelot_user=CASE WHEN ?27 THEN ?28 ELSE key_camelot_user END
+                 key_camelot_user=CASE WHEN ?27 THEN ?28 ELSE key_camelot_user END,
+                 key_camelot_file=COALESCE(?29, key_camelot_file), key_tag_written=?30
              WHERE track_id=?26",
             params![
                 track.name,
@@ -378,20 +393,42 @@ impl Database {
                 track_id,
                 carries_key_override,
                 track.key_camelot_user,
+                track.key_camelot_file,
+                landed_key_text(track),
             ],
         )?;
         self.recompute_synced_search_text(track_id)
     }
 
-    /// 既存の同期曲を取り直したときの着地先だけを更新する。
-    /// メタデータは三者マージ側が扱うため触らない。
-    pub fn update_synced_track_location(&self, persistent_id: &str, path: &Path) -> Result<()> {
+    /// 既存の同期曲を取り直したときの着地先と、そのファイルに書いてあるはずのキー (`key_tag_written`) だけを
+    /// 更新する。メタデータは三者マージ側が扱うため触らない。
+    pub fn update_synced_track_location(
+        &self,
+        persistent_id: &str,
+        path: &Path,
+        master: &Track,
+    ) -> Result<()> {
         let location_path = path.to_string_lossy().to_string();
         let location_raw = crate::itunes_xml::writer::path_to_file_url(&location_path);
         self.conn.execute(
-            "UPDATE tracks SET location_raw=?1, location_path=?2, file_exists=1
-             WHERE persistent_id=?3",
-            params![location_raw, location_path, persistent_id],
+            "UPDATE tracks SET location_raw=?1, location_path=?2, file_exists=1, key_tag_written=?3
+             WHERE persistent_id=?4",
+            params![
+                location_raw,
+                location_path,
+                landed_key_text(master),
+                persistent_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 相手のサーバーがファイルから読んだキー (`keyCamelotFile`) を曲へ写す。
+    /// 利用者の編集ではないので `date_modified` は進めない。
+    pub fn copy_file_key_from_peer(&self, persistent_id: &str, key: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET key_camelot_file = ?1 WHERE persistent_id = ?2",
+            params![key, persistent_id],
         )?;
         Ok(())
     }
@@ -1111,6 +1148,7 @@ mod tests {
             file_size_bytes: None,
             codec: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             grouping: None,
             sort_name: None,
             sort_artist: None,
@@ -1567,6 +1605,51 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(key_of(&db), None);
+    }
+
+    /// ファイルから読んだキーは母艦の値を写し、旧版の母艦 (送ってこない) からの取り直しでは手元の値を残す。
+    /// 取ってきたファイルに母艦のアプリが書いたはずのキー (手動の上書き) は、ファイルを着地させるたびに覚え直す。
+    #[test]
+    fn synced_track_copies_file_key_and_remembers_the_written_override() {
+        const PID: &str = "AAAABBBBCCCCEE03";
+        let db = Database::open_memory().unwrap();
+        let source = db
+            .upsert_sync_source("file-key-server", None, "http://key", "token")
+            .unwrap();
+        let path = Path::new("/synced/song.mp3");
+        let keys = || -> (Option<String>, Option<String>) {
+            db.conn
+                .query_row(
+                    "SELECT key_camelot_file, key_tag_written FROM tracks WHERE persistent_id = ?1",
+                    [PID],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap()
+        };
+        let pair = |file: Option<&str>, written: Option<&str>| {
+            (file.map(str::to_string), written.map(str::to_string))
+        };
+        let mut master = track(PID, "Keyed", 60);
+        master.key_camelot_file = Some("5A".to_string());
+        master.key_camelot_user = Some("8A".to_string());
+        db.upsert_synced_track(&master, path, source.id).unwrap();
+        db.record_sync_track(PID, source.id, "{}").unwrap();
+        assert_eq!(keys(), pair(Some("5A"), Some("Am")));
+
+        // 旧版の母艦からの取り直し。
+        master.key_camelot_file = None;
+        master.key_camelot_user = None;
+        db.upsert_synced_track_with(&master, path, source.id, false)
+            .unwrap();
+        assert_eq!(keys(), pair(Some("5A"), None));
+
+        // メタデータは三者マージに任せて、着地先だけを更新する取り直し。
+        master.key_camelot_file = Some("6A".to_string());
+        master.key_camelot_user = Some("1A".to_string());
+        db.update_synced_track_location(PID, path, &master).unwrap();
+        assert_eq!(keys(), pair(Some("5A"), Some("G#m")));
+        db.upsert_synced_track(&master, path, source.id).unwrap();
+        assert_eq!(keys(), pair(Some("6A"), Some("G#m")));
     }
 
     #[test]

@@ -34,12 +34,13 @@ fn row_to_analysis(row: &rusqlite::Row) -> rusqlite::Result<TrackAnalysis> {
         replaygain_db: row.get(8)?,
         vector,
         key_camelot_user: row.get(10)?,
+        key_camelot_file: row.get(11)?,
         // peaks は一覧クエリでは読まない (重いため)。get_analysis で個別に充填する。
         peaks: Vec::new(),
     })
 }
 
-/// 末尾の key_camelot_user は tracks 側の手動 Key 上書き (track_analysis には保存しない。
+/// 末尾の 2 つは tracks 側の Key (手動上書きとファイルのキー。track_analysis には保存しない。
 /// 再解析の upsert で消えないよう、解析行とは別テーブルに置いている)。
 /// 解析行 `a` を外側に置いた LEFT JOIN ([`FROM_ANALYSIS`]) で 1 パスに合成する。
 /// tracks.track_id は UNIQUE なので結合は高々 1 行で、以前の相関サブクエリ
@@ -48,7 +49,7 @@ fn row_to_analysis(row: &rusqlite::Row) -> rusqlite::Result<TrackAnalysis> {
 const SELECT_COLS: &str =
     "a.track_id, a.version, a.analyzed_at, a.bpm, a.key_camelot, a.key_name, \
                            a.energy, a.loudness_lufs, a.replaygain_db, a.vector, \
-                           t.key_camelot_user";
+                           t.key_camelot_user, t.key_camelot_file";
 
 /// [`SELECT_COLS`] と組で使う FROM 句。
 const FROM_ANALYSIS: &str = "track_analysis a LEFT JOIN tracks t ON t.track_id = a.track_id";
@@ -181,7 +182,7 @@ impl Database {
             let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
                 let persistent_id: String = row.get(0)?;
                 let vector_json: Option<String> = row.get(10)?;
-                let peaks_json: Option<String> = row.get(12)?;
+                let peaks_json: Option<String> = row.get(13)?;
                 Ok((
                     persistent_id,
                     TrackAnalysis {
@@ -198,6 +199,7 @@ impl Database {
                             .and_then(|value| serde_json::from_str(&value).ok())
                             .unwrap_or_default(),
                         key_camelot_user: row.get(11)?,
+                        key_camelot_file: row.get(12)?,
                         peaks: peaks_json
                             .and_then(|value| serde_json::from_str(&value).ok())
                             .unwrap_or_default(),
@@ -331,6 +333,8 @@ mod tests {
     const OLD_COLS: &str = "track_id, version, analyzed_at, bpm, key_camelot, key_name, \
                             energy, loudness_lufs, replaygain_db, vector, \
                             (SELECT key_camelot_user FROM tracks \
+                             WHERE tracks.track_id = track_analysis.track_id), \
+                            (SELECT key_camelot_file FROM tracks \
                              WHERE tracks.track_id = track_analysis.track_id)";
 
     fn old_all(db: &Database) -> Vec<String> {

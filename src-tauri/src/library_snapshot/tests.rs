@@ -168,6 +168,24 @@ fn artist_file_content() {
     assert_eq!(comp["artists"][0]["albums"][0]["tracks"][0]["artist"], "X");
 }
 
+/// `key` は、手動の上書き > ファイルのキー > 解析値 の順で最初にあるもの (未解析の曲でもファイルのキーが出る)。
+/// `analysis.key` は解析値のまま。
+#[test]
+fn key_prefers_override_then_file_key_then_analysis() {
+    let db = sample_db();
+    db.conn
+        .execute("UPDATE tracks SET key_camelot_file = '2B'", [])
+        .unwrap();
+    let snap = build(&db).unwrap();
+    let v: serde_json::Value = serde_json::from_str(file(&snap, &artist_path("Ann"))).unwrap();
+    let albums = &v["artists"][0]["albums"];
+    let (one, two) = (&albums[0]["tracks"][0], &albums[0]["tracks"][1]);
+    assert_eq!(one["key"], "2B");
+    assert_eq!(one["analysis"]["key"], "5A");
+    assert_eq!(two["key"], "8A");
+    assert_eq!(albums[1]["tracks"][0]["key"], "2B");
+}
+
 #[test]
 fn no_paths_or_internal_ids_in_output() {
     let db = sample_db();

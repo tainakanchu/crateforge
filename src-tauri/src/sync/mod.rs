@@ -167,6 +167,7 @@ impl AnalysisItem {
             key_camelot: self.key_camelot,
             key_name: self.key_name,
             key_camelot_user: None,
+            key_camelot_file: None,
             energy: self.energy,
             loudness_lufs: self.loudness_lufs,
             replaygain_db: self.replaygain_db,
@@ -755,7 +756,7 @@ where
             // 既存曲: ローカル編集と base_meta を保つため、母艦 DTO は三者マージで取り込む。
             Some(snapshot) => {
                 if downloaded {
-                    db.update_synced_track_location(pid, &landed)?;
+                    db.update_synced_track_location(pid, &landed, track)?;
                     db.record_sync_track_landing(pid, &dest_root)?;
                 }
                 if let Some(analysis) = analyses.remove(pid) {
@@ -1084,6 +1085,7 @@ mod tests {
             file_size_bytes: None,
             codec: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             grouping: None,
             sort_name: None,
             sort_artist: None,
@@ -1238,6 +1240,7 @@ mod tests {
                         key_camelot: Some("8A".to_string()),
                         key_name: Some("A minor".to_string()),
                         key_camelot_user: None,
+                        key_camelot_file: None,
                         energy: Some(0.75),
                         loudness_lufs: Some(-9.0),
                         replaygain_db: Some(-5.0),
@@ -1247,6 +1250,13 @@ mod tests {
                 )
                 .unwrap();
         }
+        master
+            .conn
+            .execute(
+                "UPDATE tracks SET key_camelot_file = '5A' WHERE track_id = 1",
+                [],
+            )
+            .unwrap();
         master
             .conn
             .execute(
@@ -1332,6 +1342,9 @@ mod tests {
             tracks.iter().map(|t| t.bpm).collect::<Vec<_>>()
         );
         assert!(slave.get_analysis(tracks[0].track_id).unwrap().is_some());
+        // 母艦がファイルから読んだキーも入る。
+        assert_eq!(tracks[0].key_camelot_file.as_deref(), Some("5A"));
+        assert_eq!(tracks[1].key_camelot_file, None);
         let playlist = slave
             .get_playlists()
             .unwrap()
@@ -1471,7 +1484,7 @@ mod tests {
         master
             .conn
             .execute(
-                "UPDATE tracks SET genre='Updated Genre' WHERE track_id=1",
+                "UPDATE tracks SET genre='Updated Genre', key_camelot_file='5A' WHERE track_id=1",
                 [],
             )
             .unwrap();
@@ -1480,9 +1493,9 @@ mod tests {
         let slave = Database::open(slave_dir.path()).unwrap();
         let second = provision(
             slave,
-            source,
+            source.clone(),
             vec!["111122223333BBBB".to_string()],
-            destination,
+            destination.clone(),
             |_| {},
         )
         .await
@@ -1500,6 +1513,7 @@ mod tests {
         assert_eq!(stored.rating, Some(20));
         assert_eq!(stored.comments.as_deref(), Some("local note"));
         assert_eq!(stored.genre.as_deref(), Some("Updated Genre"));
+        assert_eq!(stored.key_camelot_file.as_deref(), Some("5A"));
 
         // base_meta は適用できたフィールドだけ進める。rating は母艦値のままなので
         // 次の書き戻しがローカル編集として検出できる。
@@ -1515,6 +1529,33 @@ mod tests {
         assert_eq!(base["rating"], serde_json::json!(80));
         assert_eq!(base["genre"], serde_json::json!("Updated Genre"));
         assert!(writeback::has_local_changes(&base_meta, &stored).unwrap());
+
+        // 手元から消えたファイルを取り直すと、母艦の上書きが書いてあるファイルに替わるので、その文字を覚える。
+        std::fs::remove_file(stored.location_path.unwrap()).unwrap();
+        Database::open(master_dir.path())
+            .unwrap()
+            .conn
+            .execute(
+                "UPDATE tracks SET key_camelot_user='8A' WHERE track_id=1",
+                [],
+            )
+            .unwrap();
+        let third = provision(
+            slave,
+            source,
+            vec!["111122223333BBBB".to_string()],
+            destination,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(third.bytes > 0);
+        let written: Option<String> = Database::open(slave_dir.path())
+            .unwrap()
+            .conn
+            .query_row("SELECT key_tag_written FROM tracks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(written.as_deref(), Some("Am"));
         server.abort();
     }
 

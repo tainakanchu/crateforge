@@ -18,6 +18,8 @@ use crate::models::{Playlist, Track};
 /// 三者マージで母艦と手元を突き合わせるユーザー編集項目 (Track の camelCase 名)。
 /// 解析値 (BPM / Key / Energy の解析結果) は含めない。解析値は `/api/analysis/lookup` と
 /// push の解析送信で別に運び、Key の手動上書き (`keyCamelotUser`) はここで運ぶ (#195)。
+/// ファイルから読んだ Key (`keyCamelotFile`) も利用者の編集ではないので含めない。母艦の値を写すだけ
+/// ([`Database::copy_file_key_from_peer`])。
 pub(crate) const WRITEBACK_FIELDS: [&str; 16] = [
     "rating",
     "name",
@@ -37,7 +39,7 @@ pub(crate) const WRITEBACK_FIELDS: [&str; 16] = [
     KEY_OVERRIDE_FIELD,
 ];
 
-/// Key の手動上書き (`tracks.key_camelot_user`)。`null` は「上書きなし (解析値を使う)」。
+/// Key の手動上書き (`tracks.key_camelot_user`)。`null` は「上書きなし (ファイルのキーか解析値を使う)」。
 /// v0.13.0 (#172) より前の母艦はキー自体を送らないので、そのときは三者マージから外す ([`merge_fields`])。
 pub(crate) const KEY_OVERRIDE_FIELD: &str = "keyCamelotUser";
 
@@ -1324,6 +1326,7 @@ mod tests {
             file_size_bytes: None,
             codec: None,
             key_camelot_user: None,
+            key_camelot_file: None,
             grouping: None,
             sort_name: None,
             sort_artist: None,
@@ -2671,6 +2674,51 @@ mod tests {
         let shared = old_client.clone();
         shared.decode_tracks(vec![json]).unwrap();
         assert!(!old_client.carries_key_override());
+    }
+
+    /// ファイルから読んだキーは利用者の編集ではないので、母艦と違っても確認画面に出さず、退避の判定でも手元の変更に
+    /// 数えない。ワイヤ形式では常に出て (null 含む)、旧版の JSON (項目なし) も読める。
+    #[test]
+    fn file_key_is_on_the_wire_but_never_in_the_plan() {
+        let with = |key: Option<&str>| Track {
+            key_camelot_file: key.map(str::to_string),
+            ..track_fixture(KEY_PID, "Song")
+        };
+        let json = |key| serde_json::to_value(with(key)).unwrap();
+        assert_eq!(json(None).get("keyCamelotFile"), Some(&Value::Null));
+        assert_eq!(json(Some("5A"))["keyCamelotFile"], value("5A"));
+        let mut old = json(Some("5A"));
+        old.as_object_mut().unwrap().remove("keyCamelotFile");
+        let read: Track = serde_json::from_value(old).unwrap();
+        assert_eq!(read.key_camelot_file, None);
+
+        for (base, local, master) in [
+            (None, Some("5A"), None),
+            (None, None, Some("5A")),
+            (Some("5A"), Some("6A"), Some("7A")),
+        ] {
+            let base_meta = json(base).to_string();
+            assert!(!has_local_changes(&base_meta, &with(local)).unwrap());
+            let plan = compute_plan(
+                &LocalInput {
+                    tracks: vec![SyncedTrackSnapshot {
+                        persistent_id: KEY_PID.to_string(),
+                        base_meta,
+                        local: with(local),
+                    }],
+                    playlists: Vec::new(),
+                    selections: Vec::new(),
+                },
+                &RemoteInput {
+                    tracks: HashMap::from([(KEY_PID.to_string(), with(master))]),
+                    playlists: HashMap::new(),
+                    carries_key_override: true,
+                },
+            )
+            .unwrap();
+            assert!(plan.track_changes.is_empty() && plan.pulls.is_empty());
+            assert!(plan.conflicts.is_empty());
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

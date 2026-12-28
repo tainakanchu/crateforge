@@ -5,7 +5,7 @@
 //!   `persistent_id` そのもの。ファイルを移動しても USB 上の同じ曲として扱われる。
 //!   プレイリスト / フォルダの `id` も `persistent_id` から同様に導く (改名しても同一)。
 //! - **rating**: crateforge の 0–100 (★1 = 20) → 0–5 の星。半星は切り上げ (70 → 4)。
-//! - **key**: 実効キー (`key_camelot_user ?? 解析 key_camelot`、空白だけの値は未設定扱い) を rekordbox の綴り
+//! - **key**: 実効キー (手動の上書き ?? ファイルのキー ?? 解析値、空白だけの値は未設定扱い) を rekordbox の綴り
 //!   (`Am`, `F#m`, `Db` — 黒鍵はフラット、F# のみシャープ) に変換して送る。
 //!   無ければ省略し、rbx-cli の解析キー (`detectKey`) に任せる。
 //! - **BPM は送らない**: rbx-cli は `bpm` 省略時、送ったグリッドの先頭テンポ → 無ければ
@@ -244,12 +244,12 @@ fn non_empty(s: &Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 実効キー: 手動のキー ?? 解析キー。空 (空白だけ) の手動キーは未設定扱いにして解析キーを使う。
-pub fn effective_key(user: Option<&str>, analysed: Option<&str>) -> Option<String> {
+/// 実効キー: 曲が持つキー ([`Track::own_key`]) ?? 解析キー。空 (空白だけ) のキーは未設定扱いにして解析キーを使う。
+pub fn effective_key(own: Option<&str>, analysed: Option<&str>) -> Option<String> {
     fn clean(k: Option<&str>) -> Option<&str> {
         k.map(str::trim).filter(|k| !k.is_empty())
     }
-    clean(user).or_else(|| clean(analysed)).map(str::to_string)
+    clean(own).or_else(|| clean(analysed)).map(str::to_string)
 }
 
 fn track_label(t: &Track) -> String {
@@ -552,10 +552,8 @@ pub fn build_request(
         refs.insert(*tid, reference.clone());
         by_path.insert(path.to_string(), reference.clone());
 
-        let effective_key = effective_key(
-            t.key_camelot_user.as_deref(),
-            analysis.get(&pid).and_then(|k| k.as_deref()),
-        );
+        let effective_key =
+            effective_key(t.own_key(), analysis.get(&pid).and_then(|k| k.as_deref()));
         let mut input = TrackInput {
             path: path.to_string(),
             reference: Some(reference),
@@ -836,6 +834,7 @@ mod tests {
                 key_camelot: Some("8A".into()),
                 key_name: None,
                 key_camelot_user: None,
+                key_camelot_file: None,
                 energy: None,
                 loudness_lufs: None,
                 replaygain_db: None,
@@ -972,6 +971,35 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.contains("見つからない曲が 1 曲")));
+    }
+
+    /// キーは、手動の上書き > ファイルのキー > 解析値 の順で最初にあるものを送る。
+    /// ファイルのキーは未解析の曲 (gone) でも使う。
+    #[test]
+    fn key_prefers_override_then_file_key_then_analysis() {
+        let f = fixture();
+        f.db.conn
+            .execute("UPDATE tracks SET key_camelot_file = '5A'", [])
+            .unwrap();
+        let opts = UsbExportOptions {
+            playlist_ids: vec![f.sub.playlist_id],
+            ..Default::default()
+        };
+        let built = build_request(&f.db, &opts, None, &|_| Some(1)).unwrap();
+        let keys: Vec<_> = built
+            .request
+            .tracks
+            .iter()
+            .map(|t| (t.path.as_str(), t.key.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("/music/a.mp3", "Cm"),
+                ("/music/gone.mp3", "Cm"),
+                ("/music/b.flac", "F#m"),
+            ]
+        );
     }
 
     #[test]

@@ -282,8 +282,9 @@ and `locationPath` in the response points to the new path (a failed move does no
 
 - **BPM** — written as an integer to TBPM (ID3v2) / tmpo (MP4) / `BPM` (Vorbis Comments).
   The track's own BPM takes priority, falling back to the analysis result.
-- **Key** — the effective key (the manual override if set, otherwise the analyzed key) is written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY)
-  in musical notation (`Am`, etc.) rather than Camelot.
+- **Key** — a manual override is written to **InitialKey** (ID3v2 TKEY / MP4 initialkey / Vorbis INITIALKEY)
+  in musical notation (`Am`, etc.) rather than Camelot. The analysis result is written only to files without a key;
+  a key already in the file is not overwritten ([Writing tags back to files](../import/#writing-tags-back-to-files)).
 
 ### Running analysis
 

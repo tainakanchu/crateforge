@@ -149,6 +149,7 @@ fn build_track(id: i64, path: &str, t: crate::importer::FileTags) -> Track {
         file_size_bytes: t.tech.file_size_bytes,
         codec: t.tech.codec,
         key_camelot_user: None,
+        key_camelot_file: t.key,
         grouping: t.grouping,
         sort_name: t.sort.name,
         sort_artist: t.sort.artist,
@@ -204,7 +205,7 @@ mod tests {
     }
 
     /// 一時再生曲の表示にも、取り込みと同じくタグのアルバムアーティスト・全部のジャンル・コンピレーションの
-    /// フラグを使う。
+    /// フラグ・キーを使う。
     #[test]
     fn register_shows_the_same_tags_as_import() {
         use lofty::tag::ItemKey;
@@ -216,6 +217,7 @@ mod tests {
         assert_eq!(t.artist.as_deref(), Some("Guest"));
         assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
         assert_eq!((t.genre, t.compilation), (None, false));
+        assert_eq!(t.key_camelot_file, None);
 
         let flagged = dir.path().join("flagged.wav");
         std::fs::copy(&f, &flagged).unwrap();
@@ -225,10 +227,12 @@ mod tests {
                 (ItemKey::Genre, "House"),
                 (ItemKey::Genre, "Techno"),
                 (ItemKey::FlagCompilation, "1"),
+                (ItemKey::InitialKey, "Cm"),
             ],
         );
         let t = reg.get(reg.register(&flagged)).unwrap().track;
         assert_eq!(t.genre.as_deref(), Some("House Techno"));
         assert!(t.compilation);
+        assert_eq!(t.key_camelot_file.as_deref(), Some("5A"));
     }
 }

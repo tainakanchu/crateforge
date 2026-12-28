@@ -6,6 +6,15 @@ use super::Database;
 use crate::library_match::LibraryRow;
 use crate::metadata::tech::TechMeta;
 
+/// 付け替えた先のファイルのキー ([`Database::apply_track_replacement`])。
+#[derive(Debug, Clone)]
+pub struct ReplacedKey {
+    /// 新しいファイルにもとからあったキー (Camelot)。DB にファイルのキーが既にあれば使わない。
+    pub file_key: Option<String>,
+    /// 新しいファイルにあるキーがアプリの書いた値なら、その文字 ([`Database::key_tag_written`])。
+    pub written: Option<String>,
+}
+
 impl Database {
     /// 照合用に全曲の必要列だけを 1 回で読む (数万曲でも 1 クエリ)。
     pub fn library_match_rows(&self) -> Result<Vec<LibraryRow>> {
@@ -40,7 +49,7 @@ impl Database {
     }
 
     /// 既存曲を新しいファイルへ付け替える (置き換え)。1 トランザクションで
-    /// 場所・file_exists・長さ・技術メタデータ (COALESCE せず上書き) を更新し、
+    /// 場所・file_exists・長さ・技術メタデータ (COALESCE せず上書き)・ファイルのキーを更新し、
     /// 解析結果を消す。track_id / persistent_id / プレイリスト / レート / 再生回数 /
     /// 日付 / ユーザー編集のタグ列には触れない。曲が無ければエラー。
     pub fn apply_track_replacement(
@@ -50,6 +59,7 @@ impl Database {
         url: &str,
         total_time_ms: Option<i64>,
         tech: &TechMeta,
+        key: &ReplacedKey,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let n = tx.execute(
@@ -57,7 +67,8 @@ impl Database {
                  location_path = ?1, location_raw = ?2, file_exists = 1,
                  total_time_ms = COALESCE(?3, total_time_ms),
                  bitrate_kbps = ?4, sample_rate_hz = ?5, bit_depth = ?6,
-                 channels = ?7, file_size_bytes = ?8, codec = ?9
+                 channels = ?7, file_size_bytes = ?8, codec = ?9,
+                 key_camelot_file = COALESCE(key_camelot_file, ?11), key_tag_written = ?12
              WHERE track_id = ?10",
             params![
                 path,
@@ -70,6 +81,8 @@ impl Database {
                 tech.file_size_bytes,
                 tech.codec,
                 track_id,
+                key.file_key,
+                key.written,
             ],
         )?;
         if n == 0 {

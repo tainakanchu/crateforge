@@ -10,8 +10,8 @@
 //!
 //! - `analysis`: 解析ベクトルの母集合 (`get_all_analysis` の結果) に効く変更。
 //!   track_analysis の INSERT / DELETE と、結果に出る列の値が変わる UPDATE + tracks の
-//!   INSERT / DELETE + tracks の track_id / key_camelot_user の値の変更 (実効キーと track_id の
-//!   結合に効く)。同じ値を書き直すだけの UPDATE や、再生回数・レーティングなど
+//!   INSERT / DELETE + tracks の track_id / key_camelot_user / key_camelot_file の値の変更
+//!   (実効キーと track_id の結合に効く)。同じ値を書き直すだけの UPDATE や、再生回数・レーティングなど
 //!   それ以外の tracks の更新では進めない ([`install`] の WHEN 句)。
 //! - `uid`: DB ファイルごとの乱数 ID (作成時に 1 回だけ決める)。同じパスのファイルが
 //!   別の DB に差し替わった場合の保険。
@@ -83,7 +83,7 @@ const BUMP_ANALYSIS: &str =
 ///
 /// - track_analysis: `SELECT_COLS` (db/analysis.rs) の `a.` 側の列すべてと、行順を決める
 ///   rowid (`get_all_analysis` は ORDER BY なしの走査順)。peaks / persistent_id は結果に出ないので対象外。
-/// - tracks: 結合キーの track_id と、結果に出る key_camelot_user。
+/// - tracks: 結合キーの track_id と、結果に出る key_camelot_user / key_camelot_file。
 ///
 /// トリガ定義を変えたら名前の版を上げ、旧名を DROP する (`CREATE TRIGGER IF NOT EXISTS` では
 /// 既に張られた DB に古い定義が残るため)。
@@ -96,9 +96,10 @@ pub fn install(conn: &Connection) -> Result<()> {
          INSERT OR IGNORE INTO cache_generation (name, value) VALUES
              ('uid', random()), ('analysis', 0);
 
-         -- 旧定義 (WHEN 句なし、開発中の版) を差し替える。
+         -- 旧定義を差し替える (無印は WHEN 句なしの開発中の版、tracks の v2 は key_camelot_file を見ない版)。
          DROP TRIGGER IF EXISTS cg_analysis_update;
          DROP TRIGGER IF EXISTS cg_tracks_update_analysis;
+         DROP TRIGGER IF EXISTS cg_tracks_update_analysis_v2;
 
          CREATE TRIGGER IF NOT EXISTS cg_analysis_insert AFTER INSERT ON track_analysis
          BEGIN {BUMP_ANALYSIS} END;
@@ -122,10 +123,11 @@ pub fn install(conn: &Connection) -> Result<()> {
          BEGIN {BUMP_ANALYSIS} END;
          CREATE TRIGGER IF NOT EXISTS cg_tracks_delete AFTER DELETE ON tracks
          BEGIN {BUMP_ANALYSIS} END;
-         CREATE TRIGGER IF NOT EXISTS cg_tracks_update_analysis_v2
-         AFTER UPDATE OF track_id, key_camelot_user ON tracks
+         CREATE TRIGGER IF NOT EXISTS cg_tracks_update_analysis_v3
+         AFTER UPDATE OF track_id, key_camelot_user, key_camelot_file ON tracks
          WHEN OLD.track_id IS NOT NEW.track_id
            OR OLD.key_camelot_user IS NOT NEW.key_camelot_user
+           OR OLD.key_camelot_file IS NOT NEW.key_camelot_file
          BEGIN {BUMP_ANALYSIS} END;"
     ))
 }
@@ -349,6 +351,8 @@ mod tests {
         let same = [
             "UPDATE tracks SET key_camelot_user = key_camelot_user, track_id = track_id",
             "UPDATE tracks SET key_camelot_user = NULL WHERE track_id = 1",
+            "UPDATE tracks SET key_camelot_file = key_camelot_file",
+            "UPDATE tracks SET key_camelot_file = NULL WHERE track_id = 1",
             "UPDATE tracks SET track_id = 1 WHERE track_id = 1",
             // 同値 upsert 相当 (track_analysis の全列を同じ値で)。
             "UPDATE track_analysis SET track_id = track_id, version = version,
@@ -375,6 +379,9 @@ mod tests {
             "UPDATE tracks SET key_camelot_user = '8A' WHERE track_id = 1", // NULL → 値
             "UPDATE tracks SET key_camelot_user = '9B' WHERE track_id = 1", // 値 → 別の値
             "UPDATE tracks SET key_camelot_user = NULL WHERE track_id = 1", // 値 → NULL
+            "UPDATE tracks SET key_camelot_file = '5A' WHERE track_id = 1",
+            "UPDATE tracks SET key_camelot_file = '6A' WHERE track_id = 1",
+            "UPDATE tracks SET key_camelot_file = NULL WHERE track_id = 1",
             "UPDATE tracks SET track_id = 2 WHERE track_id = 1",
             "UPDATE track_analysis SET track_id = 2",
             "UPDATE track_analysis SET version = 3",
@@ -398,18 +405,24 @@ mod tests {
         }
     }
 
-    /// 旧定義 (WHEN 句なしのトリガ) が張られた DB でも、install で新定義に差し替わる。
+    /// 旧定義 (WHEN 句なしのトリガと、key_camelot_file を見ない v2) が張られた DB でも、install で新定義に
+    /// 差し替わる。
     #[test]
     fn install_replaces_old_trigger_definitions() {
         let db = Database::open_memory().unwrap();
         db.conn
             .execute_batch(&format!(
                 "DROP TRIGGER cg_analysis_update_v2;
-                 DROP TRIGGER cg_tracks_update_analysis_v2;
+                 DROP TRIGGER cg_tracks_update_analysis_v3;
                  CREATE TRIGGER cg_analysis_update AFTER UPDATE ON track_analysis
                  BEGIN {BUMP_ANALYSIS} END;
                  CREATE TRIGGER cg_tracks_update_analysis
                  AFTER UPDATE OF track_id, key_camelot_user ON tracks
+                 BEGIN {BUMP_ANALYSIS} END;
+                 CREATE TRIGGER cg_tracks_update_analysis_v2
+                 AFTER UPDATE OF track_id, key_camelot_user ON tracks
+                 WHEN OLD.track_id IS NOT NEW.track_id
+                   OR OLD.key_camelot_user IS NOT NEW.key_camelot_user
                  BEGIN {BUMP_ANALYSIS} END;
                  INSERT INTO tracks (track_id, persistent_id, name) VALUES (1, 'P1', 'x');"
             ))
@@ -440,7 +453,7 @@ mod tests {
                 "cg_analysis_update_v2",
                 "cg_tracks_delete",
                 "cg_tracks_insert",
-                "cg_tracks_update_analysis_v2",
+                "cg_tracks_update_analysis_v3",
             ]
         );
         let before = gen(&db);
@@ -452,6 +465,10 @@ mod tests {
             .execute("UPDATE tracks SET key_camelot_user = '1A'", [])
             .unwrap();
         assert_eq!(gen(&db), before + 1);
+        db.conn
+            .execute("UPDATE tracks SET key_camelot_file = '5A'", [])
+            .unwrap();
+        assert_eq!(gen(&db), before + 2);
     }
 
     /// install は冪等で、既存の世代値と uid を壊さない。トリガも重複しない。

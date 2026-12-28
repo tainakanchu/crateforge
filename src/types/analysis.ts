@@ -16,6 +16,11 @@ export interface AnalysisFields {
    * 未設定ならフィールド自体が無い。表示・判定は lib/keyNotation の effectiveKeyCamelot を使う。
    */
   keyCamelotUser?: string | null;
+  /**
+   * ファイルのタグから読んだ Key (Camelot)。tracks 側の値を読み出し時に合成したもの。
+   * 値が無ければフィールド自体が無い。
+   */
+  keyCamelotFile?: string | null;
   energy: number | null;
   loudnessLufs: number | null;
   replaygainDb: number | null;

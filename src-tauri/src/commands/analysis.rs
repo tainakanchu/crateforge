@@ -23,6 +23,9 @@ pub struct AnalysisSummary {
     /// [`TrackAnalysis::key_camelot_user`] と同じく、未設定ならフィールドごと省く。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_camelot_user: Option<String>,
+    /// [`TrackAnalysis::key_camelot_file`] と同じ。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_camelot_file: Option<String>,
     pub energy: Option<f64>,
     pub loudness_lufs: Option<f64>,
     pub replaygain_db: Option<f64>,
@@ -42,6 +45,7 @@ impl From<&TrackAnalysis> for AnalysisSummary {
             key_camelot: a.key_camelot.clone(),
             key_name: a.key_name.clone(),
             key_camelot_user: a.key_camelot_user.clone(),
+            key_camelot_file: a.key_camelot_file.clone(),
             energy: a.energy,
             loudness_lufs: a.loudness_lufs,
             replaygain_db: a.replaygain_db,

@@ -314,8 +314,8 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 ctx.app_cache_dir.join(artwork::thumb::CACHE_DIR_NAME),
             );
 
-            // 以前の版が取り込みで読み落とした値 (アルバムアーティスト・2 つ目以降のジャンル・コンピレーション) を、
-            // ファイルのタグと照らし合わせて直す (曲ごとに 1 回だけ。読めなかった曲は次の起動か、編集の直前に
+            // 以前の版が取り込みで読み落とした値 (アルバムアーティスト・2 つ目以降のジャンル・コンピレーション・キー)
+            // を、ファイルのタグと照らし合わせて直す (曲ごとに 1 回だけ。読めなかった曲は次の起動か、編集の直前に
             // 確かめる)。
             library::tag_recheck::spawn_startup_recheck(ctx.clone());
 

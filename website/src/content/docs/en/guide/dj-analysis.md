@@ -25,20 +25,26 @@ Of the analysis results, **Key / Energy** can be shown as columns in the track t
 - **Notation** — In **Settings → "一般" (General) → "Key 表記" (Key notation)**, choose how keys are displayed:
   **Camelot** (`8A`) / **Open Key** (`1m`) / **Classic** (`Am` / `F#m`).
   Only the display changes; stored values, compatibility checks and search stay in Camelot. Search accepts any notation: `key:8A`, `key:1m` and `key:Am` all match the same keys.
-- **Manual override** — If the analyzed key is wrong, pick the correct one in the **Key** field of the track editor (right-click → "情報を見る / 編集" (Get Info / Edit) / `Ctrl + I`).
-  The override is stored separately from the analyzed value and **survives re-analysis**. Choose "解析値を使う" (use analyzed value) to clear it.
+- **Which key is used** — the first of: your manual override, the key in the file (read from its tags on [import](../import/)),
+  and the analysis result. A track that has not been analyzed still shows the key from its file.
+- **Manual override** — If the key is wrong, pick the correct one in the **Key** field of the track editor (right-click → "情報を見る / 編集" (Get Info / Edit) / `Ctrl + I`).
+  The override is stored separately from the analyzed value and **survives re-analysis**. To clear it, choose "ファイルのキーを使う（上書きなし）" (use the file's key) for a track with a key in its file,
+  or "解析値を使う（上書きなし）" (use the analyzed value) otherwise
+  (when editing several tracks: "上書きなし（ファイルのキー、無ければ解析値）" — no override).
+  When editing one track that has a key in its file, "ファイル: 5A" (file) and "解析値: 8B" (analyzed) are shown next to the field.
   Overridden keys are shown with a `*` in the track table.
 - When a track has an override, the **override** is used everywhere: display, search (`key:` / `key:compat:`), smart playlists,
-  Similar, Set Lint and the file-tag (InitialKey) write-back.
+  Similar, Set Lint, Assist, USB export and the file-tag (InitialKey) write-back.
 - **Server-to-server sync** ("サーバーから取り寄せ" (fetch from server)) carries the override as an **edited value**, like ratings and titles.
   Fetching and re-syncing bring the main server's overrides to this PC, and overrides you set or clear here are sent with "母艦へ書き戻す" (write back to the main server).
   If both sides set different values, the write-back confirmation lets you choose which one to keep as **Key（手動上書き）** (Key, manual override).
   The override is never sent as an analyzed value, so the other side's analysis stays as it is.
   Overrides are not synced with a main server older than v0.13.0 (overrides on this PC are left as they are).
+  The key read from the file is simply copied from the main server and does not appear in the write-back confirmation.
 
 ### Key colours
 
-- Keys are shown as **chips in Camelot colours** in the track table, the track editor (analyzed value) and the right rail (Crate / Similar / Now Playing).
+- Keys are shown as **chips in Camelot colours** in the track table, the track editor (file key and analyzed value) and the right rail (Crate / Similar / Now Playing).
   Each number has its own hue; A (minor) is darker and B (major) is brighter. Changing the key notation does not change the colour.
   The colours match the Camelot wheel on this site.
 - While a track is playing, the Key column of the track table faintly highlights the chips of **keys that mix well with it**
@@ -51,8 +57,9 @@ Analysis runs in the background only for "the tracks you use often." It is trigg
 - When you **play** a track
 - When you run **"解析" (Analyze)** via right-click
 
-Analyzed BPM / Key are also **written to the actual file tags** when you edit a track
-(BPM and InitialKey — see [Library import](../import/) for details).
+Analyzed BPM / Key are also **written to the actual file tags** when you edit a track (BPM and InitialKey).
+The analyzed key is written only to files without a key; a key already in the file is not overwritten
+(see [Library import](../import/) for details).
 
 Progress is shown in the toolbar. Rather than analyzing your entire library at once,
 it focuses on the tracks you actually use, so it works without waste.

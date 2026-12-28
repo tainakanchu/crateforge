@@ -1921,6 +1921,32 @@ mod tests {
         assert_eq!(body["keyCamelot"], "8A");
     }
 
+    /// keyCamelot / keyName は、手動の上書き > ファイルのキー > 解析値 の順で最初にあるキー。
+    /// 同期用の lookup は解析値のまま返す。
+    #[tokio::test]
+    async fn case09_track_analysis_returns_the_effective_key() {
+        let (dir, app) = setup();
+        for (column, value, name) in [
+            ("key_camelot_file", "5A", "C minor"),
+            ("key_camelot_user", "2A", "D# minor"),
+        ] {
+            crate::db::Database::open(dir.path())
+                .unwrap()
+                .conn
+                .execute(
+                    &format!("UPDATE tracks SET {column} = ?1 WHERE track_id = 1"),
+                    [value],
+                )
+                .unwrap();
+            let (_, body) = req(app.clone(), "GET", "/api/tracks/1/analysis", None).await;
+            assert_eq!(body["keyCamelot"], value);
+            assert_eq!(body["keyName"], name);
+            let ids = json!({ "persistentIds": ["0000000000000001"] });
+            let (_, body) = req(app.clone(), "POST", "/api/analysis/lookup", Some(ids)).await;
+            assert_eq!(body[0]["keyCamelot"], "8A");
+        }
+    }
+
     // ===== federation: analysis lookup の peaks 選択 =====
     #[tokio::test]
     async fn case_analysis_lookup_respects_include_peaks() {
@@ -4849,6 +4875,31 @@ mod tests {
             .get_tracks_by_persistent_ids(&[mismatch_pid.to_string()])
             .unwrap()
             .is_empty());
+    }
+
+    /// 送り元がファイルから読んだキーは、正規形にして新しい曲へ入れる。項目が無い旧版のクライアントと、Camelot と
+    /// して読めない値は、キー無しで受け付ける。
+    #[tokio::test]
+    async fn federation_upload_stores_the_file_key() {
+        let (_dir, app) = setup();
+        let audio = b"fLaC-slave-audio";
+        for (pid, sent, stored) in [
+            ("AAAABBBBCCCC0001", Some("5A"), json!("5A")),
+            ("AAAABBBBCCCC0002", Some("05a"), json!("5A")),
+            ("AAAABBBBCCCC0003", Some("8A/9A"), Value::Null),
+            ("AAAABBBBCCCC0004", None, Value::Null),
+        ] {
+            let mut metadata = upload_metadata(pid, audio.len() as u64);
+            if let Some(key) = sent {
+                metadata["keyCamelotFile"] = json!(key);
+            }
+            let (status, _) = req(app.clone(), "POST", "/api/tracks/upload", Some(metadata)).await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            let uri = format!("/api/tracks/upload/{pid}");
+            let (status, track) = raw_req(app.clone(), "PUT", &uri, audio).await;
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(track["keyCamelotFile"], stored, "{sent:?}");
+        }
     }
 
     /// persistent_id は送り出した端末の中でしか一意でないため、母艦の別の曲を

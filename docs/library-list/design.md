@@ -167,7 +167,7 @@ Get Info の Key 上書きでは編集した曲だけ `get_analyses_for_tracks` 
 - **無効化は DB 内の世代カウンタ**: `cache_generation` テーブルの `analysis` を SQLite のトリガで進める
   (`track_analysis` の INSERT / DELETE と、`get_all_analysis` の結果に出る列 (track_id, version,
   analyzed_at, bpm, key_camelot, key_name, energy, loudness_lufs, replaygain_db, vector) か rowid の
-  値が変わる UPDATE、`tracks` の INSERT / DELETE と `track_id` / `key_camelot_user` の値が変わる UPDATE)。
+  値が変わる UPDATE、`tracks` の INSERT / DELETE と `track_id` / `key_camelot_user` / `key_camelot_file` の値が変わる UPDATE)。
   UPDATE トリガは `WHEN OLD.x IS NOT NEW.x` で比べるので、同じ値の書き直し (再インポート後の
   `finish_import` による track_id の張り直し、同期の再取り寄せでの同値 upsert、同じ Key の保存) や
   peaks だけの変更、再生回数・レーティングなどの更新では進めない。トリガ定義を変えるときは名前の版

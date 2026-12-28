@@ -113,7 +113,10 @@
         トラック番号・数 / ディスク番号・数 / コンピレーション / **Key の手動上書き** (`keyCamelotUser`、#195)。
         片側だけの変更はもう片側へ反映し (取り寄せ・再同期は母艦 → 手元のみ。手元だけの変更は書き戻しで送る)、
         両側で違う値は書き戻しの確認画面で項目ごとに選ぶ (Key は「Key（手動上書き）」、値は設定の Key 表記で、
-        上書きなしは「なし（解析値）」)。Key の上書きの解除 (null) も変更として伝わる。
+        上書きなしは「なし（ファイルのキーか解析値）」)。Key の上書きの解除 (null) も変更として伝わる。
+      - ファイルから読んだキー (`keyCamelotFile`) は母艦の値を写すだけで、三者マージにも書き戻しの確認画面にも出さない。
+        母艦に値があるときだけ手元を置き換える (旧版の母艦は送ってこないので、欠落では消さない)。母艦へ送って新しく足す曲には
+        手元の値も渡す。アプリがファイルへ最後に書いたキーも一緒に渡し、母艦で上書きを解除したときに書き直せるようにする。
       - 解析値 (BPM / Key / Energy などの解析結果) は解析値として別に運び (`/api/analysis/lookup`・母艦へ送る)、
         Key の上書きを解析値に混ぜない。母艦が v0.13.0 (#172) より前で Track に `keyCamelotUser` が無いときは、
         欠落を「上書きなし」と読まず Key の上書きだけ三者マージから外す (手元の上書きは残す)。
@@ -339,7 +342,7 @@ viewMode により切替:
 - `playing` — 現在再生中 (緑系強調 + 行頭 `▶`)
 - `selected` — 選択中 (青背景)
 - `missing` — ファイル不在 (薄文字 + 行頭 `⚠`)
-- Key 列はキーの色のチップ。再生中の曲と相性の良いキーの行はチップをうっすら強調する (6.5)
+- Key 列はキーの色のチップ (手動の上書き → ファイルのキー → 解析結果。`*` は手動の上書きだけ)。再生中の曲と相性の良いキーの行はチップをうっすら強調する (6.5)
 
 **インタラクション** (読み込んでいない行をまたいでも結果は同じ。選択は track_id の集合、範囲選択の起点と
 カーソルは行番号で持ち、必要なときだけ一覧の全 track_id (`get_track_ids` / `get_playlist_track_ids`) を取る。
@@ -483,6 +486,9 @@ viewMode により切替:
   DB とファイルのタグ (ID3 TSOT/TSOP/TSOA/TSO2・MP4 sonm/soar/soal/soaa・Vorbis TITLESORT/ARTISTSORT/ALBUMSORT/ALBUMARTISTSORT)
   の両方に書く。タグからは、その保存で空にした読みだけを消す (DB に無くタグにだけある読み = 以前の版で取り込んだ曲は、
   ほかの項目の編集では消さない)。取り込み (ファイル・iTunes XML の `Sort Name` など) でも読む。操作履歴から戻せる。
+- Key (手動の上書き): 上書きしない選択肢は、ファイルのキーがある曲では「ファイルのキーを使う（上書きなし）」、無い曲では
+  「解析値を使う（上書きなし）」、複数曲では「上書きなし（ファイルのキー、無ければ解析値）」。1 曲でファイルのキーがあるときは、
+  横に「ファイル: 5A」「解析値: 8B」を並べる。
 - Location (read-only パス表示)
 - 保存中はボタン disabled。失敗時はエラーメッセージ。
 
@@ -680,20 +686,27 @@ UsbExportDialog の設定画面、書き出し先の下に **「対象のプレ�
 - アルバムアーティストはタグ (ID3 TPE2 / MP4 aART / Vorbis ALBUMARTIST・ALBUM ARTIST) から読む (`importer::read_file_tags`)。
   タグが無いか空白だけならアーティストで代用する。すべての取り込み経路 (ファイル / フォルダ / ドラッグ＆ドロップ / zip /
   M3U / HTTP API / アプリで開いたファイルの「ライブラリに追加」) で同じ。
+- キーはタグ (ID3 TKEY / MP4 initialkey / Vorbis INITIALKEY・KEY) から読む。Camelot (`8A`)・Open Key (`1m`)・音楽表記
+  (`Am` / `A minor` / `Amin` など) を解釈し、Camelot にして持つ (`keyCamelotFile`)。解釈できない値 (`8A/9A` など) は使わない。
+  アプリが使うキーは **手動の上書き → ファイルのキー → 解析結果** の順 (一覧・検索 `key:`・スマートプレイリスト・似た曲・
+  Set Lint・アシスト・USB 書き出し・スナップショット・API)。取り込み経路はアルバムアーティストと同じ。一時再生の表示にも出す。
+- iTunes XML にはキーが無い。XML から新しく足した曲 (場所があるもの) は、取り込んだ後にバックグラウンドでファイルのタグから読む。
 - コンピレーションのフラグ (ID3 TCMP / MP4 cpil / Vorbis COMPILATION) を読む。フラグのある曲はライブラリで
   コンピレーションとして扱い (Albums では 1 枚、Artists では Various Artists。2.5 / 3.2)、整理先が設定されていれば、
   アルバムアーティストがあっても `<整理先>/Compilations/<Album>/` へ置く (iTunes XML から取り込んだ曲を編集したときと
   同じ規則)。
 - ジャンルが複数あるファイルは全部読み、重複するタグを除いて半角空白でつなぐ (`House` と `Techno` → `House Techno`。
   `docs/genre/design.md` §2)。
-- **v0.27.0 以前に取り込んだ曲のアルバムアーティスト・コンピレーション・ジャンルは 1 回だけ読み直す** (`library::tag_recheck`):
-  - 更新後の最初の起動で、直る可能性のある曲を確認対象にする (テーブル `tag_recheck`)。コンピレーションの付いていない曲は
-    確かめる必要があるので、ほぼ全曲になり、初回の読み直しは長くかかる。
+- **v0.27.0 以前に取り込んだ曲のアルバムアーティスト・コンピレーション・ジャンル・キーは 1 回だけ読み直す** (`library::tag_recheck`):
+  - 更新後の最初の起動で、直る可能性のある曲を確認対象にする (テーブル `tag_recheck`)。キーは全曲が対象なので、
+    初回の読み直しは長くかかる。
     DB に取り込み元は残っていないので、iTunes XML から取り込んだ曲も入る。
   - 起動の約 15 秒後に、対象の曲のタグをバックグラウンドで読み、次の場合にライブラリ (DB) の値を直す。ファイルは
     書き換えも移動もせず、更新日時は変えず、操作履歴にも残さない。
     - アルバムアーティスト: ファイルのアーティストが DB の値と同じで (= DB の値は代用したもの)、アルバムアーティスト
       だけが違う。
+    - キー: ファイルから読んだキーがまだ無く、ファイルにキーがある。ただしファイルの値が、手動の上書きや解析結果をアプリが
+      書くときの表記 (`Am` など) と同じ文字なら、以前の版が書いた値とみなし、ファイルのキーにしない。
     - コンピレーション: DB では付いておらず、ファイルにはフラグがある。
     - ジャンル: ファイルに 2 つ以上あり、DB の値がその 1 つ目と同じ。全部をつないだ値にする。
   - ファイルのアーティストも DB の値と違う曲のアルバムアーティストは、代用した値ではないので直さない。文字コードの宣言が
@@ -765,7 +778,18 @@ UsbExportDialog の設定画面、書き出し先の下に **「対象のプレ�
    そうした項目を自分で変えたときは、ファイルには新しい値だけが残る。
    アプリが扱わない項目 (評価・URL・Serato や Traktor の情報など)、FLAC / Ogg の別名のタグ (`TOTALTRACKS` など)、
    主タグ以外の種類のタグ (MP3 の APE と ID3v1、WAV の INFO など) も変えない。
-   Key は、解析値か手動の値がある曲ではその値を音楽表記 (`Am`) で書く。
+   Key は次の規則で書く (表記は音楽表記。`Am` / `F#m` / `C`)。
+   - 手動の上書きは書く。
+   - 解析結果は、キーの無いファイルにだけ書く。もとからあるキーやほかのアプリが書いたキーは、読めない値でも残す。
+   - 同じキーで表記だけが違うとき (`8A` と `Am`) は、値もタグ名も変えない。
+   - アプリが最後に書いた値がそのまま残っているファイルは書き直す。上書きを解除・取り消すと、ファイルのキー → 解析結果の
+     順に戻り、どちらも無ければキーを消す。解析し直してキーが変わった曲は、次の編集で更新する。解析結果が消えただけの曲
+     (ファイルを置き換えた後など) では、前に書いたキーを残す。
+   - FLAC / Ogg に `KEY` があるファイルのキーを書き換えるときは、`INITIALKEY` と `KEY` を同じ値にする。
+   別のファイルへの置き換え (取り込みの「置き換え」・CD の取り込み直し) では、手動の上書きかファイルのキーを新しいファイルへ
+   書く。解析結果しか無いときは新しいファイルのキーを残す。ライブラリにファイルのキーが無ければ、新しいファイルにもとからある
+   キーを読む。変換して置き換えは、元のファイルのキーを写してから編集と同じ規則で書く (取り込んだ後にほかのアプリが書いた
+   キーも残る)。
 
 **CD リッピング**:
 - Drive 入力 → Detect → MB 候補選択 → トラック選択 → Format/Output 指定 → Start。
@@ -937,7 +961,7 @@ federation の操作 (母艦への書き戻し・送信・退避) は出所「�
 - `visibleColumns`, `sortField`, `sortOrder`, `volume`, `shuffle`, `repeat`
 
 ### 5.2 主要データ型 (UI 関連)
-- `Track`: id / trackId / persistentId / name / artist / albumArtist / composer / album / genre / year / rating (0〜100) / playCount / skipCount / totalTimeMs / dateAdded / dateModified / bpm / comments / locationRaw / locationPath / trackType / disabled / compilation / discNumber / discCount / trackNumber / trackCount / fileExists
+- `Track`: id / trackId / persistentId / name / artist / albumArtist / composer / album / genre / year / rating (0〜100) / playCount / skipCount / totalTimeMs / dateAdded / dateModified / bpm / comments / locationRaw / locationPath / trackType / disabled / compilation / discNumber / discCount / trackNumber / trackCount / fileExists / keyCamelotUser (手動の上書き) / keyCamelotFile (ファイルから読んだキー。読み取り専用)
 - `Playlist`: id / playlistId / persistentId / parentPersistentId / name / isFolder / isSmart / isUserCreated / trackCount
 - `PlaybackState`: isPlaying / currentTrackId / positionMs / durationMs / shuffle / repeat / volume
 - `QueueState`: trackIds / currentIndex / shuffle / repeat / volume
@@ -995,7 +1019,7 @@ federation の操作 (母艦への書き戻し・送信・退避) は出所「�
   LP の OG 画像 (`site/assets/og-card.svg` → `og.png`) も同じスクリプトが同じトークンから作る (`pnpm gen:og`)。
 
 ### 6.5 キーの色分け (Camelot、#321)
-- **キーを出す場所はキーの色のチップにする**: 一覧の Key 列、トラック編集の「解析値」、右レールの
+- **キーを出す場所はキーの色のチップにする**: 一覧の Key 列、トラック編集の「ファイル」「解析値」、右レールの
   Crate・似た曲 (基準の曲と候補)・再生中。
 - **色はキーだけで決まる**: Camelot 番号 → 色相、A (マイナー) は暗め・B (メジャー) は明るめ。Key 表記の
   設定 (Camelot / Open Key / Classic) を変えても色は変わらない。解釈できないキーは色なしのチップ。

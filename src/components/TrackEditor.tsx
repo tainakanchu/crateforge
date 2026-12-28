@@ -12,7 +12,12 @@ import { artGradient, leadingGlyph } from "../lib/art";
 import { useStore } from "../store/useStore";
 import type { Track, TrackEdit } from "../types";
 import { formatTagStr } from "../types";
-import { ALL_CAMELOT_KEYS, formatKey } from "../lib/keyNotation";
+import {
+  ALL_CAMELOT_KEYS,
+  formatKey,
+  fileKeyCamelot,
+  noKeyOverrideLabel,
+} from "../lib/keyNotation";
 import { KeyChip } from "./KeyChip";
 import { joinGenre, splitGenre } from "../lib/genre";
 import { genreFileWriteFailureMessage } from "../lib/trackActions";
@@ -333,7 +338,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
       if (dirty.has("discCount")) e.discCount = parseInt2(form.discCount);
       if (dirty.has("rating")) e.rating = form.rating;
       if (dirty.has("compilation")) e.compilation = form.compilation;
-      // 空 = 上書き解除 (解析値へ戻す)。
+      // 空 = 上書き解除 (ファイルのキー、無ければ解析値へ戻す)。
       if (dirty.has("keyUser")) e.keyCamelotUser = form.keyUser || null;
 
       // 1 回の保存で呼ぶコマンドは同じ group にして、操作履歴では 1 件にまとめる (#126)。
@@ -476,7 +481,10 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
   const [artFailedUrl, setArtFailedUrl] = useState<string | null>(null);
   const showArt = artUrl != null && artFailedUrl !== artUrl;
   const seed = single ? tracks[0].album : "multi";
-  // 単曲時に Key 欄の横へ出す解析値 (上書きとは別に常に見せる)。
+  // 単曲時に Key 欄の横へ出すファイルのキーと解析値 (上書きとは別に常に見せる)。
+  const fileKey = single
+    ? fileKeyCamelot(tracks[0], analysisByTrack.get(tracks[0].trackId))
+    : null;
   const analyzedKey = single
     ? (analysisByTrack.get(tracks[0].trackId)?.keyCamelot ?? null)
     : null;
@@ -663,7 +671,8 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
           </div>
 
           <Field label="キー">
-            <div className="track-editor-rating">
+            {/* ファイルのキーと解析値が並ぶと 1 行に収まらないことがあるので折り返す。 */}
+            <div className="track-editor-rating" style={{ flexWrap: "wrap" }}>
               <select
                 className="rip-input"
                 value={
@@ -676,7 +685,7 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
                     — 複数の値 —
                   </option>
                 )}
-                <option value="">解析値を使う（上書きなし）</option>
+                <option value="">{noKeyOverrideLabel(tracks.length, fileKey)}</option>
                 {ALL_CAMELOT_KEYS.map((k) => {
                   const label = formatKey(k, keyNotation) ?? k;
                   return (
@@ -686,6 +695,11 @@ export function TrackEditor({ tracks, onClose, onSaved }: TrackEditorProps) {
                   );
                 })}
               </select>
+              {fileKey && (
+                <span style={{ fontSize: 12, color: "var(--mut)", whiteSpace: "nowrap" }}>
+                  ファイル: <KeyChip camelot={fileKey} notation={keyNotation} />
+                </span>
+              )}
               {single && (
                 <span style={{ fontSize: 12, color: "var(--mut)", whiteSpace: "nowrap" }}>
                   解析値:{" "}

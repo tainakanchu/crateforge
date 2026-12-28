@@ -38,7 +38,7 @@ function nameArtistKey(t: Track): string | null {
 /**
  * Staging crate の構成を検査し、警告リストを返す。
  * 並べ替えや削除は行わない（UI 表示専用）。
- * Key は実効キー (手動上書き ?? 解析値) で判定し、メッセージは notation で表示する (#172)。
+ * Key は実効キー (手動上書き ?? ファイルのキー ?? 解析値) で判定し、メッセージは notation で表示する (#172)。
  */
 export function lintSet(
   crate: Track[],

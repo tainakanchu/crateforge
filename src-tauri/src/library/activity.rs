@@ -2512,8 +2512,8 @@ enum TagWriteBack {
     /// genre だけ ([`crate::library::genre::write_genre_tag`]。記録時のジャンルタグ操作と同じ)。
     Genre(i64),
     /// 全項目 ([`crate::library::edit::write_back_tags`]。記録時の曲の編集と同じ)。
-    /// 戻した読み (#156) が空ならタグからも消す。
-    All(i64, crate::library::edit::SortTouched),
+    /// 戻した読み (#156) やキーが空ならタグからも消す。
+    All(i64, crate::library::edit::Touched),
 }
 
 /// ファイルのタグに書く項目 (rating・disabled・再生回数はタグに書かない)。
@@ -2698,6 +2698,9 @@ fn revert(
     for (track_id, fields) in per_track {
         if fields.contains_key("keyCamelotUser") {
             analysis_track_ids.push(track_id);
+            // 取り消す上書きはファイルに書いてある。ファイルのキーをまだ読んでいない曲は、戻す前に確かめる
+            // (戻した後では、ファイルにもとからあったキーに見える)。
+            crate::library::tag_recheck::try_settle(db, track_id)?;
         }
         if fields.len() == 1 {
             if let Some(v) = fields.get("rating") {
@@ -2714,7 +2717,7 @@ fn revert(
             writes.push(TagWriteBack::Genre(track_id));
         } else if fields.keys().any(|f| TAG_FIELDS.contains(&f.as_str())) {
             let touched =
-                crate::library::edit::SortTouched::of_fields(fields.keys().map(String::as_str));
+                crate::library::edit::Touched::of_fields(fields.keys().map(String::as_str));
             writes.push(TagWriteBack::All(track_id, touched));
         }
     }
