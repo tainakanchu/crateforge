@@ -77,11 +77,12 @@ import { loadSetWorkspacePersist } from "./lib/setWorkspacePersist";
 import { createAutoExportScheduler, type AutoExportScheduler } from "./lib/autoExportScheduler";
 import type { ConvertMode, DiscToc, PlaybackState, Playlist, RepeatMode, Track } from "./types";
 import { isTauri } from "./lib/env";
-import { customTitlebar } from "./lib/windowChrome";
+import { customTitlebar, titlebarClass, titlebarKind } from "./lib/windowChrome";
 import { createCoalescer } from "./lib/coalesce";
 import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import { useActivityToasts } from "./hooks/useActivityToasts";
+import { useNativeFullscreen } from "./hooks/useNativeFullscreen";
 import { ActivityDialog } from "./components/ActivityDialog";
 
 // 窓の幅がこれ未満なら右ペインを自動で畳む (最小 1024px でも曲名列が潰れないように)。
@@ -1421,6 +1422,9 @@ export default function App() {
   // リサイズ中は RightRail が DOM を直接更新し、store は pointerup まで触らないため、
   // ここは rightRailWidth が変わったときだけ上書きする (他の store 更新では触らない)。
   const appRef = useRef<HTMLDivElement>(null);
+  // macOS のフルスクリーン中は信号機ボタンの余白を外し、帯でウィンドウを動かさない。
+  const fullscreen = useNativeFullscreen(titlebarKind === "macos");
+  const titlebarDrag = customTitlebar && !fullscreen;
   useLayoutEffect(() => {
     const el = appRef.current;
     if (!el) return;
@@ -1464,7 +1468,7 @@ export default function App() {
   return (
     <div
       ref={appRef}
-      className={"app" + (rightRailVisible ? "" : " no-rail") + (customTitlebar ? " win-chrome" : "")}
+      className={"app" + (rightRailVisible ? "" : " no-rail") + titlebarClass(titlebarKind, fullscreen)}
       onContextMenu={(e) => {
         const t = e.target as HTMLElement;
         // 入力欄ではコピー&ペースト用のメニューを残す
@@ -1481,9 +1485,10 @@ export default function App() {
         onOpenSettings={() => setSettingsSection("general")}
         onOpenHelp={() => setHelpOpen(true)}
         reloadKey={reloadCount}
+        titlebarDrag={titlebarDrag}
       />
       <div className="cb-main">
-        {/* Windows はツールバーがタイトルバーを兼ねるので、更新の帯はツールバーの下に出す。 */}
+        {/* Windows / macOS はツールバーがタイトルバーを兼ねるので、更新の帯はツールバーの下に出す。 */}
         {!customTitlebar && <UpdateBanner />}
         <Toolbar
           onLibraryChanged={triggerReload}
@@ -1497,6 +1502,7 @@ export default function App() {
           onOpenM3uExport={openM3uExport}
           onOpenSettings={(section) => setSettingsSection(section ?? "general")}
           onSaveSearch={() => void runCommand("saveSearchAsSmart", getCommandContextRef.current())}
+          titlebarDrag={titlebarDrag}
         />
         {customTitlebar && <UpdateBanner />}
         {viewMode === "inbox" && !triageMode && (
@@ -1557,9 +1563,9 @@ export default function App() {
           onOpenSettings={() => setSettingsSection("library")}
         />
       )}
-      {/* Windows の自前タイトルバー: 右ペインの上の帯 (ドラッグ領域) と右上のウィンドウボタン。 */}
-      {customTitlebar && rightRailVisible && <WindowCaptionStrip />}
-      {customTitlebar && <WindowControls />}
+      {/* 右ペインの上のドラッグ領域。右上のウィンドウボタンは Windows だけ (macOS は OS の信号機ボタン)。 */}
+      {titlebarDrag && rightRailVisible && <WindowCaptionStrip />}
+      {titlebarKind === "windows" && <WindowControls />}
       <PlayerBar />
       <RipStatusBar onOpenLog={() => setRipOpen(true)} />
       <UsbExportStatusBar

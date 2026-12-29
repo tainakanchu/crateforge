@@ -591,10 +591,22 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     // Windows は OS のタイトルバーを消し、ツールバーをタイトルバーとして使う
     // (フロントの `src/lib/windowChrome.ts`・`WindowControls.tsx`。docs/ui-spec.md §2.3.2)。
     // 枠なしでも影と端のリサイズが効くよう shadow は明示的にオン (既定もオン。Windows 11 では角も丸くなる)。
-    // macOS / Linux は OS の枠のまま。
+    // Linux は OS の枠のまま。
     #[cfg(target_os = "windows")]
     {
         builder = builder.decorations(false).shadow(true);
+    }
+    // macOS もツールバーをタイトルバーとして使うが、左上の信号機ボタンは OS のものを残す。
+    // 信号機ボタンの y は上端からの距離ではなく、中心が上端から `y + 2` に来る (wry はタイトルバーの
+    // 高さを「ボタンの高さ 16 + y」にし、ボタンは下端から 6 のまま)。y = 26 で 56px の帯
+    // (`src/styles.css` の `--cf-titlebar-h`) の中央。横は 14〜68px (`.mac-chrome .cb-brand` の余白)。
+    // macOS 26 の SDK でビルドするとボタンの寸法が変わる (14x14、下端から 9) ので、macOS 26 では y = 30 が要る。
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 26.0));
     }
     let window = builder.build().map_err(|e| e.to_string())?;
     // タスクバーのボタンはウィンドウに付くので、作り直すたびに付ける。

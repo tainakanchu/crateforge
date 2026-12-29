@@ -41,6 +41,8 @@ interface SidebarProps {
   onOpenHelp: () => void;
   /** ライブラリ変更のたびに増える値。スマートプレイリストの件数を数え直す (D9)。 */
   reloadKey?: number;
+  /** ロゴの行をウィンドウのドラッグ領域にするか (lib/windowChrome)。 */
+  titlebarDrag: boolean;
 }
 
 /** サイドバー右クリック用メニューの状態（位置＋対象プレイリスト） */
@@ -192,6 +194,7 @@ export function Sidebar({
   onOpenSettings,
   onOpenHelp,
   reloadKey,
+  titlebarDrag,
 }: SidebarProps) {
   const {
     viewMode,
@@ -640,8 +643,9 @@ export function Sidebar({
 
   return (
     <aside className="cb-side">
-      {/* Windows ではタイトルバーの帯の左端 (ロゴ・アプリ名のどこでもドラッグ)。 */}
-      <div className="cb-brand" {...dragRegion("deep")}>
+      {/* Windows / macOS ではタイトルバーの帯の左端 (ロゴ・アプリ名のどこでもドラッグ)。
+          macOS は左に信号機ボタンが重なるので、CSS (.mac-chrome) で場所を空ける。 */}
+      <div className="cb-brand" {...dragRegion("deep", titlebarDrag)}>
         {/* アプリの正規アイコン（src-tauri/icons と同じ素材）を表示する。 */}
         <img className="cb-logo-img" src={appIcon} width={24} height={24} alt="" />
         <Wordmark className="cb-wordmark" />

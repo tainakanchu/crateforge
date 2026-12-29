@@ -5,7 +5,7 @@ import { dragRegion } from "../lib/windowChrome";
 
 /**
  * Windows 版の自前タイトルバーの右端: 最小化 / 最大化・元に戻す / 閉じる (Windows 11 風)。
- * App が `customTitlebar` のときだけ描画する。ウィンドウ右上に固定し、後ろの帯
+ * App が Windows のときだけ描画する。ウィンドウ右上に固定し、後ろの帯
  * (`.cb-wincaption`) はドラッグ領域にする (右ペインの上の部分)。
  *
  * 閉じるは `getCurrentWindow().close()`。OS の × と同じく `CloseRequested` を通るので、
@@ -92,7 +92,10 @@ export function WindowControls() {
   );
 }
 
-/** 右ペインの上の帯 (ウィンドウボタンの後ろ)。ツールバーと同じ高さで、ドラッグ領域にする。 */
+/**
+ * 右ペインの上のドラッグ領域。Windows はツールバーと同じ高さの帯 (ウィンドウボタンの後ろ)、
+ * macOS は右ペインの上端の余白に重ねる透明な帯 (高さは CSS)。
+ */
 export function WindowCaptionStrip() {
   return <div className="cb-wincaption" {...dragRegion()} aria-hidden />;
 }
