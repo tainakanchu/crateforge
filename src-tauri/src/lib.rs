@@ -7,6 +7,8 @@
 mod analyzer;
 mod api;
 mod app_ctx;
+#[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
+mod app_menu;
 mod artwork;
 mod audio;
 #[cfg(feature = "desktop")]
@@ -33,6 +35,8 @@ mod logging;
 // M3U / M3U8 の取り込み・書き出し (#290)。パスの照合に `open_with` を使うのでデスクトップだけ。
 #[cfg(feature = "desktop")]
 mod m3u;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod mac_native;
 mod mdns;
 mod metadata;
 mod models;
@@ -247,6 +251,11 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         .manage(transient::TransientTracks::default());
     // OS 通知: トレイ常駐のペアリング要求と、閉じてトレイに残ったときの案内 (#324)。
     // (トレイ常駐の API サーバーの上書きは desktop_mode::server_args を見る。commands::api)
+    // macOS のメニューバー。ほかの OS にはメニューを付けない (`Builder::menu` を呼ぶとウィンドウに付く)。
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(app_menu::AppMenu::default())
+        .menu(app_menu::build);
     builder
         .plugin(tauri_plugin_notification::init())
         .manage(launch_state)
@@ -697,6 +706,9 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::fonts::set_ui_font,
             commands::fonts::cjk_font_status,
             commands::fonts::download_cjk_font,
+            // macOS のメニューバー
+            #[cfg(target_os = "macos")]
+            commands::app_menu::take_pending_menu_command,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

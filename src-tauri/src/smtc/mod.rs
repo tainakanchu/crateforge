@@ -361,12 +361,14 @@ fn sync_worker(app: AppHandle) {
     }
 }
 
-/// トレイのメニューとタスクバーのボタンを、最後に分かっている状態に合わせる。メインスレッドで呼ぶ。
+/// トレイ・macOS のメニューバーのメニューとタスクバーのボタンを、最後に分かっている状態に合わせる。メインスレッドで呼ぶ。
 fn refresh_buttons(app: &AppHandle) {
     let now_playing = now_playing(app);
     crate::desktop_mode::update_tray_now_playing(app, &now_playing);
     #[cfg(target_os = "windows")]
     crate::taskbar::update(&now_playing);
+    #[cfg(target_os = "macos")]
+    crate::app_menu::update(app, &now_playing);
 }
 
 /// ジャケットの失敗をログに残す。曲ごとに繰り返さないよう、起動してから 1 回だけ。

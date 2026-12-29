@@ -254,3 +254,9 @@ BPM, Key (Camelot), and Energy are shown for [analyzed](../dj-analysis/) tracks 
 The **Similar** tab presents "next moves" — Camelot-key compatible + close in tempo — for the playing track
 (or via right-click → "似た曲を探す" (Find similar)).
 See [similarity-based curation (Similar Digging)](../dj-analysis/) for how to dig further.
+
+## The macOS menu bar
+
+On macOS, the menu bar at the top of the screen gives you playback controls, view switching, importing, settings and more (the menus are in Japanese, like the rest of the app).
+再生 / 一時停止 (play / pause), 前の曲 (previous) and 次の曲 (next) also work while the window is closed and the app is [kept in the menu bar](../customize/#keep-running-in-the-tray-when-the-window-is-closed).
+Items that act on the window open it first if it is closed. Shuffle and repeat can only be chosen while the window exists.

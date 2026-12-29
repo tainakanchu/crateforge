@@ -612,6 +612,8 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     // タスクバーのボタンはウィンドウに付くので、作り直すたびに付ける。
     #[cfg(target_os = "windows")]
     crate::taskbar::attach(&window);
+    #[cfg(target_os = "macos")]
+    crate::app_menu::set_main_window_open(app, true);
     Ok(window)
 }
 
@@ -639,6 +641,8 @@ pub fn on_main_window_destroyed(app: &AppHandle) {
     if let Some(p) = app.try_state::<crate::open_with::PendingOpen>() {
         p.frontend_gone();
     }
+    #[cfg(target_os = "macos")]
+    crate::app_menu::set_main_window_open(app, false);
 }
 
 /// トレイの「終了」・`quit_app`: API サーバーを止めてから終了する。`ServerControl::stop` は最大 3 秒待つので、
@@ -711,8 +715,13 @@ fn tray_track_label(np: &NowPlaying) -> String {
 
 /// メニューの項目が選ばれたとき。`Builder::on_menu_event` で起動時に 1 回だけ登録する
 /// (`TrayIconBuilder::on_menu_event` はトレイを消しても登録が残り、設定でトレイを出し直すたびに
-/// 増えるので、1 回のクリックで何度も実行されてしまう)。
+/// 増えるので、1 回のクリックで何度も実行されてしまう)。macOS のメニューバーの項目もここに届く
+/// (id は `menubar:` で始まる)。
 pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    #[cfg(target_os = "macos")]
+    if crate::app_menu::on_menu_event(app, event.id().as_ref()) {
+        return;
+    }
     match event.id().as_ref() {
         "toggle" => crate::smtc::dispatch(app, MediaAction::Toggle),
         "previous" => crate::smtc::dispatch(app, MediaAction::Previous),

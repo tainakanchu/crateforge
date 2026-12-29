@@ -38,6 +38,7 @@ import { DeleteTracksDialog } from "./components/DeleteTracksDialog";
 import { AddGenreTagDialog } from "./components/AddGenreTagDialog";
 import { GigReadinessDialog } from "./components/GigReadinessDialog";
 import { runCommand } from "./commands/actions";
+import { isAppMenuKey, planMenuCommand } from "./lib/appMenu";
 import * as activityApi from "./api/activity";
 import { undoLatestActivity } from "./lib/activity";
 import type { CommandApi, CommandContext } from "./commands/actions";
@@ -81,6 +82,7 @@ import { customTitlebar, titlebarClass, titlebarKind } from "./lib/windowChrome"
 import { createCoalescer } from "./lib/coalesce";
 import { startGuardedPoller } from "./lib/guardedPoller";
 import { useTauriEvent } from "./hooks/useTauriEvent";
+import { useAppMenu } from "./hooks/useAppMenu";
 import { useActivityToasts } from "./hooks/useActivityToasts";
 import { useNativeFullscreen } from "./hooks/useNativeFullscreen";
 import { ActivityDialog } from "./components/ActivityDialog";
@@ -1196,6 +1198,18 @@ export default function App() {
     }, 0);
   }, []);
 
+  // macOS のメニューバー: パレット・ショートカットと同じコマンドを実行する。
+  useAppMenu((raw) => {
+    const context = getCommandContextRef.current();
+    const plan = planMenuCommand(raw, {
+      dialogOpen: document.querySelector(".modal-overlay:not(.cmdk-overlay)") !== null,
+      context,
+    });
+    if (plan.kind === "notify") context.notify("info", plan.message);
+    // パレットが開いていれば閉じてから実行する (runFromPalette)。
+    if (plan.kind === "run") runFromPalette((ctx) => runCommand(plan.id, ctx));
+  });
+
   // Keyboard shortcuts (issue #1)。処理は commands/actions.ts のコマンド (パレットと同じ定義) を呼ぶ。
   useEffect(() => {
     const run = (id: CommandId) => void runCommand(id, getCommandContextRef.current());
@@ -1223,7 +1237,11 @@ export default function App() {
         return;
       }
       // パレットを開いている間は、ほかのショートカットを効かせない (キー操作はパレットが受ける)。
-      if (isPaletteOpen()) return;
+      // macOS では、止めないキーがメニューバーの項目として動くので、同じキーは止めておく。
+      if (isPaletteOpen()) {
+        if (isAppMenuKey(e)) e.preventDefault();
+        return;
+      }
 
       // Ctrl/Cmd shortcuts work even inside inputs.
       if (cmd && e.key.toLowerCase() === "f") {

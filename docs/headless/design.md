@@ -179,6 +179,27 @@
   CLI `crateforge autostart enable|disable|status`。
 - 表示の無い Linux サーバーでは XDG autostart は効かない（ガイドで systemd を案内）。
 
+## 4d. macOS のメニューバー（`app_menu/`）
+
+**仕様変更**（v0.27.0 までは Tauri の既定のメニュー）。項目と操作の決まりは `docs/ui-spec.md` §2.8。
+
+- `Builder::menu` で起動時に 1 回だけ作る（macOS だけ。ほかの OS で呼ぶとウィンドウにメニューが付く）。ウィンドウの有無に関係なく
+  アプリに付くので、トレイ常駐・閉じてトレイに残っているあいだも使える。作れなければ Tauri の既定のメニューにする。
+- **項目の id** はすべて `menubar:` で始める。アプリ全体のメニューの通知は、トレイのメニューと同じ
+  `desktop_mode::on_menu_event` に届くため（トレイの id は `toggle` / `open` / `quit` など）。
+- 再生の操作は `smtc::dispatch`。「再生」/「一時停止」の表示は、トレイと同じ同期（`smtc::refresh_buttons`）で書き換える。
+- **画面の操作はフロントのコマンド**（`src/commands/`）を実行する。メインウィンドウを出してから、イベント `menu-command` で id を送る。
+  開いた直後はフロントがまだ聞いていないので `CommandGate` に溜め、フロントは購読を始めたあと `take_pending_menu_command` で
+  取り出す（「このアプリで開く」の `PendingOpen` と同じ形）。メインウィンドウが破棄されたら準備済みの印を戻す。
+- **終了は OS の標準の項目**（`PredefinedMenuItem::quit` = `terminate:`）のまま。`ExitRequested` を通らず `RunEvent::Exit` になるので、
+  §4b の「Cmd+Q は止められない＝必ず終わる」は変わらない。自前の項目にして `app.exit` を呼ぶ形にはしない。
+- 「ウィンドウを閉じる」（Cmd+W）は標準の項目ではなく自前。標準の `performClose:` は枠の無い DJ アシストを閉じられず、警告音が鳴るだけ
+  なので、DJ アシストが手前なら Tauri から閉じ、それ以外は `performClose:` を送る（赤いボタンと同じ `CloseRequested`）。
+- **キーが二重に動かない理由**: WKWebView は Cmd 付きのキーを先にページへ渡し、`preventDefault` されなかったときだけメニューへ回す。
+  メニューに出すキーは、フロントが必ず `preventDefault` する（`tests/desktop/appShortcuts.test.tsx`）。
+- `server.lock` が取れずに起動を止めたとき（`SetupDone` が無い）は、項目を選んでも何もしない。
+- 実機では未確認。
+
 ## 5. 管理 API と admin-token の脅威モデル（`api/admin.rs`）
 
 ### 問題

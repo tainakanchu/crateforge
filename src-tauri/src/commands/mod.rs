@@ -7,6 +7,8 @@ pub mod activity;
 #[cfg(feature = "desktop")]
 pub mod analysis;
 pub mod api;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+pub mod app_menu;
 #[cfg(feature = "desktop")]
 pub mod artwork;
 #[cfg(feature = "desktop")]
