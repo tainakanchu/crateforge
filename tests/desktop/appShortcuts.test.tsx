@@ -82,9 +82,11 @@ async function mountApp() {
 }
 
 async function key(target: EventTarget, k: string, init: KeyboardEventInit = {}) {
+  const ev = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
   await act(async () => {
-    target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init }));
+    target.dispatchEvent(ev);
   });
+  return ev;
 }
 
 /** Tauri のときだけ効くキーを送る間だけ isTauri を true にする (マウント時の処理は非 Tauri のまま)。 */
@@ -197,6 +199,23 @@ describe("App のキーボードショートカット → コマンド", () => {
     expect(document.querySelector(".cmdk")).toBeNull();
     await key(document.body, "l", { ctrlKey: true });
     expect(calls.ids).toEqual(["goLibrary"]);
+  }, 30_000);
+
+  // WebView が止めなかったキーは、macOS がメニューバーの項目として動かす (同じコマンドが 2 回動く)。
+  test("メニューバーと同じキー (Cmd) は、どこで押しても必ず止める", async () => {
+    await mountApp();
+    const keys = [",", "f", "l", "1", "2", "3", "4"];
+    const search = document.getElementById("search-input")!;
+    for (const target of [document.body, search]) {
+      for (const k of keys) expect((await key(target, k, { metaKey: true })).defaultPrevented, k).toBe(true);
+    }
+    calls.ids.length = 0;
+    await key(document.body, "k", { metaKey: true });
+    const input = document.querySelector<HTMLInputElement>(".cmdk-input")!;
+    for (const k of keys) {
+      expect((await key(input, k, { metaKey: true })).defaultPrevented, `palette ${k}`).toBe(true);
+    }
+    expect(calls.ids).toEqual([]);
   }, 30_000);
 
   test("本物のコマンドを通すと: Ctrl+L でライブラリへ、/ で検索欄にフォーカス", async () => {

@@ -19,10 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use crate::cli::{DesktopLaunch, ServerArgs};
 use crate::server_mode::AppDirs;
+use crate::smtc::{MediaAction, NowPlaying};
 
 /// メインウィンドウの label。capabilities (`default.json`) の `windows` と一致させる。
 pub const MAIN_WINDOW: &str = "main";
@@ -73,9 +75,19 @@ pub struct SetupDone;
 /// 起動中ずっと持っておく `server.lock` (managed state)。プロセスが終われば OS が離す。
 pub struct DataDirLock(#[allow(dead_code)] pub std::fs::File);
 
-/// トレイアイコン (managed state)。出していなければ `None`。設定で消すと `None` に戻る。
+/// トレイアイコン (managed state)。作っていなければ `None`。設定で消すと `None` に戻る
+/// (Linux では作ったまま隠す。[`hide_tray`])。
 #[derive(Default)]
-pub struct Tray(Mutex<Option<tauri::tray::TrayIcon>>);
+pub struct Tray(Mutex<Option<TrayParts>>);
+
+/// 作ったトレイアイコンと、再生状態に合わせて文言を変えるメニュー項目。
+struct TrayParts {
+    icon: tauri::tray::TrayIcon,
+    /// 出しているか ([`hide_tray`] で隠すと false)。
+    visible: bool,
+    track: MenuItem<tauri::Wry>,
+    toggle: MenuItem<tauri::Wry>,
+}
 
 /// single-instance で転送されてきた起動 (2 回目のプロセスの argv と作業ディレクトリ)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,9 +290,12 @@ pub fn server_args(app: &AppHandle) -> Option<ServerArgs> {
         .and_then(|l| l.switched.lock().ok().and_then(|g| g.clone()))
 }
 
+/// トレイアイコンを出しているか (隠しているあいだは false)。
 fn tray_active(app: &AppHandle) -> bool {
-    app.try_state::<Tray>()
-        .is_some_and(|t| t.0.lock().map(|g| g.is_some()).unwrap_or(false))
+    app.try_state::<Tray>().is_some_and(|t| {
+        t.0.lock()
+            .is_ok_and(|g| g.as_ref().is_some_and(|p| p.visible))
+    })
 }
 
 /// 最後のウィンドウを閉じてもプロセスを残すか ([`keeps_running_on_close`])。
@@ -336,6 +351,8 @@ pub fn apply_close_to_tray(app: &AppHandle, enabled: bool) {
     }
     if enabled {
         install_tray(app);
+    } else if cfg!(target_os = "linux") {
+        hide_tray(app);
     } else {
         remove_tray(app);
     }
@@ -563,7 +580,8 @@ fn become_server(app: &AppHandle, args: ServerArgs, cwd: &str) {
 
 /// メインウィンドウを作る (`tauri.conf.json` の label `main` の設定で)。
 pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    let cfg = app
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut cfg = app
         .config()
         .app
         .windows
@@ -571,6 +589,21 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .find(|w| w.label == MAIN_WINDOW)
         .cloned()
         .ok_or_else(|| "tauri.conf.json has no \"main\" window".to_string())?;
+    // macOS はツールバーをタイトルバーとして使い、左上の信号機ボタンは OS のものを残す
+    // (フロントの `src/lib/windowChrome.ts`。docs/ui-spec.md §2.3.2)。
+    // 信号機ボタンの y は上端からの距離ではなく、中心が上端から `y + 2` に来る (wry と tao はタイトルバーの
+    // 高さを「ボタンの高さ 16 + y」にし、ボタンは下端から 6 のまま)。y = 26 で 56px の帯
+    // (`src/styles.css` の `--cf-titlebar-h`) の中央。横は 14〜68px (`.mac-chrome .cb-brand` の余白)。
+    // macOS 26 の SDK でビルドするとボタンの寸法が変わる (14x14、下端から 9) ので、macOS 26 では y = 30 が要る。
+    // ビルダーの `traffic_light_position` は wry にしか伝わらない。設定で渡すと tao にも伝わり、
+    // フルスクリーンを出たときに OS が戻した位置を tao が直す (tauri#15451)。
+    #[cfg(target_os = "macos")]
+    {
+        cfg.title_bar_style = tauri::TitleBarStyle::Overlay;
+        cfg.hidden_title = true;
+        cfg.traffic_light_position =
+            Some(tauri::utils::config::LogicalPosition { x: 14.0, y: 26.0 });
+    }
     let mut builder = WebviewWindowBuilder::from_config(app, &cfg).map_err(|e| e.to_string())?;
     // `--data-dir` で起動したときは、WebView のデータ (localStorage など) もその下に置く。
     if let Some(dirs) = app
@@ -582,12 +615,18 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     // Windows は OS のタイトルバーを消し、ツールバーをタイトルバーとして使う
     // (フロントの `src/lib/windowChrome.ts`・`WindowControls.tsx`。docs/ui-spec.md §2.3.2)。
     // 枠なしでも影と端のリサイズが効くよう shadow は明示的にオン (既定もオン。Windows 11 では角も丸くなる)。
-    // macOS / Linux は OS の枠のまま。
+    // Linux は OS の枠のまま。
     #[cfg(target_os = "windows")]
     {
         builder = builder.decorations(false).shadow(true);
     }
-    builder.build().map_err(|e| e.to_string())
+    let window = builder.build().map_err(|e| e.to_string())?;
+    // タスクバーのボタンはウィンドウに付くので、作り直すたびに付ける。
+    #[cfg(target_os = "windows")]
+    crate::taskbar::attach(&window);
+    #[cfg(target_os = "macos")]
+    crate::app_menu::set_main_window_open(app, true);
+    Ok(window)
 }
 
 /// メインウィンドウを前面に出す。無ければ作る (トレイに残して閉じたあと・ウィンドウ無しで起動したとき)。
@@ -614,6 +653,8 @@ pub fn on_main_window_destroyed(app: &AppHandle) {
     if let Some(p) = app.try_state::<crate::open_with::PendingOpen>() {
         p.frontend_gone();
     }
+    #[cfg(target_os = "macos")]
+    crate::app_menu::set_main_window_open(app, false);
 }
 
 /// トレイの「終了」・`quit_app`: API サーバーを止めてから終了する。`ServerControl::stop` は最大 3 秒待つので、
@@ -645,32 +686,111 @@ fn set_tray_tooltip(app: &AppHandle) {
     if let Some(t) = app.try_state::<Tray>() {
         if let Ok(g) = t.0.lock() {
             if let Some(tray) = g.as_ref() {
-                let _ = tray.set_tooltip(Some(tray_tooltip(is_server_role(app))));
+                let _ = tray
+                    .icon
+                    .set_tooltip(Some(tray_tooltip(is_server_role(app))));
             }
         }
     }
 }
 
-/// トレイアイコンを作る。メニューは「ウィンドウを開く」「終了」。左クリックでもウィンドウを開く
+/// トレイと macOS の Dock のメニューに出す曲名の最大文字数 (超えた分は `…`)。
+const TRAY_TRACK_MAX_CHARS: usize = 50;
+
+/// メニューの先頭に出す今の曲 (`曲名 — アーティスト`)。改行・制御文字と続いた空白は 1 つの空白にする。
+pub fn track_label(np: &NowPlaying) -> String {
+    if np.track_id.is_none() {
+        return "再生していません".to_string();
+    }
+    let one_line = |s: &str| {
+        s.split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut label = one_line(&np.title);
+    if label.is_empty() {
+        label.push_str("曲名なし");
+    }
+    let artist = one_line(&np.artist);
+    if !artist.is_empty() {
+        label = format!("{label} — {artist}");
+    }
+    if label.chars().count() > TRAY_TRACK_MAX_CHARS {
+        let head: String = label.chars().take(TRAY_TRACK_MAX_CHARS - 1).collect();
+        label = format!("{}…", head.trim_end());
+    }
+    label
+}
+
+/// トレイのメニューに出す今の曲 ([`track_label`])。`&` はメニューのアクセスキーの印なので `&&` にする
+/// (muda が Windows / macOS / GTK のどれでも `&` 1 文字に戻す)。
+fn tray_track_label(np: &NowPlaying) -> String {
+    track_label(np).replace('&', "&&")
+}
+
+/// メニューの項目が選ばれたとき。`Builder::on_menu_event` で起動時に 1 回だけ登録する
+/// (`TrayIconBuilder::on_menu_event` はトレイを消しても登録が残り、設定でトレイを出し直すたびに
+/// 増えるので、1 回のクリックで何度も実行されてしまう)。macOS のメニューバーの項目もここに届く
+/// (id は `menubar:` で始まる)。
+pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    #[cfg(target_os = "macos")]
+    if crate::app_menu::on_menu_event(app, event.id().as_ref()) {
+        return;
+    }
+    match event.id().as_ref() {
+        "toggle" => crate::smtc::dispatch(app, MediaAction::Toggle),
+        "previous" => crate::smtc::dispatch(app, MediaAction::Previous),
+        "next" => crate::smtc::dispatch(app, MediaAction::Next),
+        "open" => show_main_window(app),
+        "quit" => quit(app),
+        _ => {}
+    }
+}
+
+/// トレイのメニューの曲名と「再生」/「一時停止」を合わせる (トレイを作っていなければ何もしない。隠しているあいだも
+/// 合わせておき、出し直したときに今の状態にする)。メインスレッドで呼ぶ。
+pub fn update_tray_now_playing(app: &AppHandle, np: &NowPlaying) {
+    // 項目を取り出してロックを離してから書き換える (OS を呼ぶあいだロックを握らない)。
+    let items = app.try_state::<Tray>().and_then(|t| {
+        let slot = t.0.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().map(|p| (p.track.clone(), p.toggle.clone()))
+    });
+    if let Some((track, toggle)) = items {
+        let _ = track.set_text(tray_track_label(np));
+        let _ = toggle.set_text(np.toggle_label());
+    }
+}
+
+/// トレイアイコンを作る。メニューは、今の曲 (選べない) / 再生・一時停止、前の曲、次の曲 /
+/// ウィンドウを開く、終了。左クリックでもウィンドウを開く
 /// (Linux の AppIndicator はクリックを通知しないのでメニューから)。
-fn build_tray(app: &AppHandle) -> Result<tauri::tray::TrayIcon, String> {
-    use tauri::menu::{Menu, MenuItem};
+fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let open = MenuItem::with_id(app, "open", "ウィンドウを開く", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
-    let quit_item =
-        MenuItem::with_id(app, "quit", "終了", true, None::<&str>).map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(app, &[&open, &quit_item]).map_err(|e| e.to_string())?;
+    let np = crate::smtc::now_playing(app);
+    let item = |id: &str, text: &str, enabled: bool| {
+        MenuItem::with_id(app, id, text, enabled, None::<&str>)
+    };
+    let track = item("track", &tray_track_label(&np), false)?;
+    let toggle = item("toggle", np.toggle_label(), true)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &track,
+            &PredefinedMenuItem::separator(app)?,
+            &toggle,
+            &item("previous", crate::smtc::LABEL_PREVIOUS, true)?,
+            &item("next", crate::smtc::LABEL_NEXT, true)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("open", "ウィンドウを開く", true)?,
+            &item("quit", "終了", true)?,
+        ],
+    )?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .tooltip(tray_tooltip(is_server_role(app)))
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => show_main_window(app),
-            "quit" => quit(app),
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -684,10 +804,15 @@ fn build_tray(app: &AppHandle) -> Result<tauri::tray::TrayIcon, String> {
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
-    builder.build(app).map_err(|e| e.to_string())
+    Ok(TrayParts {
+        icon: builder.build(app)?,
+        visible: true,
+        track,
+        toggle,
+    })
 }
 
-/// トレイアイコンを出す (既に出ていれば何もしない)。メインスレッドで呼ぶ。失敗しても続ける
+/// トレイアイコンを出す (既に出ていれば何もしない。隠していれば出し直す)。メインスレッドで呼ぶ。失敗しても続ける
 /// (ログに残す)。Linux では AppIndicator のライブラリが無いと tray-icon が panic するので、
 /// それも失敗として扱う。通常起動でトレイを作れなければ、閉じたら終了する ([`keeps_running`])。
 pub fn install_tray(app: &AppHandle) {
@@ -695,10 +820,14 @@ pub fn install_tray(app: &AppHandle) {
         return;
     };
     let mut slot = holder.0.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_some() {
+    if let Some(tray) = slot.as_mut() {
+        if !tray.visible {
+            set_tray_visible(tray, true);
+        }
         return;
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_tray(app)))
+        .map(|r| r.map_err(|e| e.to_string()))
         .unwrap_or_else(|_| Err("tray icon creation panicked".into()));
     match result {
         Ok(tray) => {
@@ -719,8 +848,34 @@ pub fn install_tray(app: &AppHandle) {
     }
 }
 
-/// トレイアイコンを消す (設定「閉じたときにトレイに残す」をオフにしたとき)。
-fn remove_tray(app: &AppHandle) {
+/// トレイアイコンを隠す (Linux で設定「閉じたときにトレイに残す」をオフにしたとき)。作り直すと出てこないので、
+/// 消さずに残す: libappindicator クレートは `AppIndicator` を drop しても C のオブジェクトを解放せず、D-Bus の
+/// 登録が残る。同じ ID で作り直したアイコンは登録できず、メニューが空の古いアイコンが見えないまま残る。
+fn hide_tray(app: &AppHandle) {
+    if let Some(t) = app.try_state::<Tray>() {
+        let mut slot = t.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tray) = slot.as_mut().filter(|p| p.visible) {
+            set_tray_visible(tray, false);
+        }
+    }
+}
+
+fn set_tray_visible(tray: &mut TrayParts, visible: bool) {
+    let action = if visible { "show" } else { "hide" };
+    match tray.icon.set_visible(visible) {
+        Ok(()) => {
+            tray.visible = visible;
+            crate::logging::write_line("info", &format!("tray icon: {action}"));
+        }
+        Err(e) => {
+            crate::logging::write_line("warn", &format!("cannot {action} the tray icon: {e}"));
+        }
+    }
+}
+
+/// トレイアイコンを消す (Linux 以外で設定「閉じたときにトレイに残す」をオフにしたときと、終了するとき)。
+/// 終了時も自分で消さないと、[`Tray`] が持ったままなので、アイコンの後片付け (Linux の一時フォルダなど) がされない。
+pub fn remove_tray(app: &AppHandle) {
     let removed = app
         .try_state::<Tray>()
         .and_then(|t| t.0.lock().ok().and_then(|mut g| g.take()));
@@ -807,6 +962,52 @@ mod tests {
         assert!(parse_close_to_tray(None));
         assert!(parse_close_to_tray(Some("true")));
         assert!(!parse_close_to_tray(Some("false")));
+    }
+
+    fn playing(title: &str, artist: &str) -> NowPlaying {
+        NowPlaying {
+            track_id: Some(1),
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            is_playing: true,
+        }
+    }
+
+    #[test]
+    fn tray_track_label_formats_title_and_artist() {
+        assert_eq!(tray_track_label(&NowPlaying::default()), "再生していません");
+        assert_eq!(tray_track_label(&playing("曲", "人")), "曲 — 人");
+        assert_eq!(tray_track_label(&playing("曲", " ")), "曲");
+        assert_eq!(tray_track_label(&playing("", "人")), "曲名なし — 人");
+        // 改行・タブ・制御文字はメニューの表示を崩すので空白にまとめる。
+        assert_eq!(
+            tray_track_label(&playing("a\r\nb\tc\u{0}d", "x  y\n")),
+            "a b c d — x y"
+        );
+    }
+
+    #[test]
+    fn tray_track_label_escapes_ampersand() {
+        assert_eq!(
+            tray_track_label(&playing("Sun & Moon", "Above & Beyond")),
+            "Sun && Moon — Above && Beyond"
+        );
+        assert_eq!(tray_track_label(&playing("A&&B", "")), "A&&&&B");
+        // Dock のメニューは AppKit で直接作るので、エスケープしない。
+        assert_eq!(track_label(&playing("A & B", "C&D")), "A & B — C&D");
+    }
+
+    #[test]
+    fn tray_track_label_is_truncated_by_chars() {
+        let max = "あ".repeat(TRAY_TRACK_MAX_CHARS);
+        assert_eq!(tray_track_label(&playing(&max, "")), max);
+        let cut = tray_track_label(&playing(&format!("{max}い"), "人"));
+        assert_eq!(cut.chars().count(), TRAY_TRACK_MAX_CHARS);
+        assert!(cut.ends_with("あ…"));
+        // 切り詰めは `&` を `&&` にする前 (途中で切って `&` が 1 つ余らないように)。
+        let amps = tray_track_label(&playing(&"&".repeat(TRAY_TRACK_MAX_CHARS + 1), ""));
+        assert_eq!(amps, format!("{}…", "&&".repeat(TRAY_TRACK_MAX_CHARS - 1)));
     }
 
     #[test]

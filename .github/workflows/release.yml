@@ -613,7 +613,7 @@ jobs:
             pnpm tauri build --config "$cfg"
 
       # 起動時クラッシュの再発防止: バイナリが Homebrew 配下の dylib を参照していないこと、
-      # libdiscid が同梱されていることを検証し、満たさなければリリースさせない。
+      # libdiscid と AppleScript の用語説明が同梱されていることを検証し、満たさなければリリースさせない。
       # codesign は見張り付きで動かす (wd は「Prepare code signing」の説明を参照)。自己署名は CI でも
       # 信頼されていないので、信頼が無いことによる失敗 (CSSMERR_TP_* / not trusted) だけは警告に留める。
       - name: Verify bundled dylibs
@@ -638,6 +638,10 @@ jobs:
           fi
           otool -L "$bin" | grep -q "@rpath/libdiscid.0.dylib"
           test -f "$app/Contents/Frameworks/libdiscid.0.dylib"
+          # AppleScript: src-tauri/Info.plist のキーと tauri.macos.conf.json の files が、上の --config
+          # (infoPlist など) と合わさって入っていること。
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSAppleScriptEnabled' "$app/Contents/Info.plist")" = true
+          test -f "$app/Contents/Resources/$(/usr/libexec/PlistBuddy -c 'Print :OSAScriptingDefinition' "$app/Contents/Info.plist")"
           set +e
           out="$(wd 60 codesign --verify --verbose "$app/Contents/Frameworks/libdiscid.0.dylib" 2>&1)"
           code=$?

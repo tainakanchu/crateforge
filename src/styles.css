@@ -7592,16 +7592,21 @@ div.activity-detail--note {
 }
 
 /* ============================================================
-   Windows: 自前のタイトルバー (OS の枠なし。lib/windowChrome.ts)
-   ツールバーの行をウィンドウの上端の帯にし、右上に最小化 / 最大化 / 閉じる を置く。
-   帯の高さはサイドバーのロゴ・ツールバー・右ペインの上の帯でそろえる。
+   Windows / macOS: ツールバーがタイトルバーを兼ねる (lib/windowChrome.ts)
+   ツールバーの行をウィンドウの上端の帯にする (.titlebar-band)。帯の高さはサイドバーのロゴと
+   ツールバー (Windows は右ペインの上の帯も) でそろえる。
+   Windows (.win-chrome) は右上に最小化 / 最大化 / 閉じる を置く。macOS (.mac-chrome) は OS の
+   信号機ボタンが左上に重なる。
    ============================================================ */
-.app.win-chrome {
+.app.titlebar-band {
+  /* macOS の信号機ボタンの縦位置 (desktop_mode.rs の create_main_window) はこの高さに合わせてある。 */
   --cf-titlebar-h: 56px;
+}
+.app.win-chrome {
   --cf-winbtn-w: 46px;
   --cf-winctl-w: calc(var(--cf-winbtn-w) * 3);
 }
-.app.win-chrome .cb-tb {
+.app.titlebar-band .cb-tb {
   height: var(--cf-titlebar-h);
   flex-shrink: 0;
   padding-top: 0;
@@ -7615,7 +7620,7 @@ div.activity-detail--note {
 .app.win-chrome.no-rail .cb-tb {
   padding-right: calc(var(--cf-winctl-w) + 8px);
 }
-.app.win-chrome .cb-brand {
+.app.titlebar-band .cb-brand {
   height: var(--cf-titlebar-h);
   padding-top: 0;
   padding-bottom: 0;
@@ -7634,6 +7639,16 @@ div.activity-detail--note {
   border-left: 1px solid var(--bd);
   border-bottom: 1px solid var(--bd);
   z-index: 6;
+}
+/* macOS: 信号機ボタン (左端から 68px まで) の分を空ける。フルスクリーンでは隠れるので空けない。 */
+.app.mac-chrome:not(.mac-fullscreen) .cb-brand {
+  padding-left: 78px;
+}
+/* macOS: 右上に OS のボタンは無いので帯は作らず、右ペインの上端の余白 (.cb-now の 16px) だけをドラッグ領域にする。 */
+.app.mac-chrome .cb-wincaption {
+  height: 16px;
+  background: none;
+  border: 0;
 }
 /* ダイアログの背景より上に置く (OS のタイトルバーと同じく、いつでも最小化・閉じるができる)。 */
 .cb-winctl {

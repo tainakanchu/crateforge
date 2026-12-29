@@ -48,6 +48,8 @@ interface ToolbarProps {
   onOpenSettings: (section?: SettingsSection) => void;
   /** 「検索をスマートプレイリストとして保存…」(#127。コマンド saveSearchAsSmart を実行する)。 */
   onSaveSearch: () => void;
+  /** 余白をウィンドウのドラッグ領域にするか (lib/windowChrome)。 */
+  titlebarDrag: boolean;
 }
 
 function formatDuration(ms: number): string {
@@ -135,6 +137,7 @@ export function Toolbar({
   onOpenM3uExport,
   onOpenSettings,
   onSaveSearch,
+  titlebarDrag,
 }: ToolbarProps) {
   const {
     viewMode,
@@ -869,14 +872,14 @@ export function Toolbar({
 
   return (
     <>
-      {/* Windows ではツールバーがタイトルバーを兼ねる (lib/windowChrome)。ボタン・入力欄の間の余白
+      {/* Windows / macOS ではツールバーがタイトルバーを兼ねる (lib/windowChrome)。ボタン・入力欄の間の余白
           (.cb-tb / 行 / 左右のグループの地) をドラッグ領域にする。値なしの属性は付けた要素そのものだけが
           対象なので、行と左右のグループにも付ける。ダブルクリックで最大化 / 元に戻す。 */}
-      <div className="cb-tb" {...dragRegion()}>
+      <div className="cb-tb" {...dragRegion("self", titlebarDrag)}>
         {/* 横スクロールはさせず、幅に応じて段階的に畳む。アクション群は右端に固定し、
             はみ出す場合は左側 (検索・表示切替) の側を詰める。 */}
-        <div className="cb-tb-row" ref={rowRef} {...dragRegion()}>
-          <div className="cb-tb-main" ref={mainRef} {...dragRegion()}>
+        <div className="cb-tb-row" ref={rowRef} {...dragRegion("self", titlebarDrag)}>
+          <div className="cb-tb-main" ref={mainRef} {...dragRegion("self", titlebarDrag)}>
           <div className="cb-sbox" style={{ position: "relative" }}>
             <Icon name="search" size={15} />
             <input
@@ -1083,7 +1086,7 @@ export function Toolbar({
 
           </div>
 
-          <div className="cb-tb-actions" {...dragRegion()}>
+          <div className="cb-tb-actions" {...dragRegion("self", titlebarDrag)}>
             {/* 取り込み ▾ / ⋯ (USB 書き出し・iTunes XML ほか) | 右ペイン (#254)。狭いときは段階的に畳む。 */}
             {!actionsInMenu && (
               <MenuButton

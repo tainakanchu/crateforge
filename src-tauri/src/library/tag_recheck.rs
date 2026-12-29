@@ -261,7 +261,7 @@ fn read_tags(path: &Path) -> Option<RecheckTags> {
 /// クラウドにだけあるファイル (OneDrive の「オンラインのみ」・iCloud Drive の未ダウンロード) か。
 /// 読むとダウンロードが始まるので、全曲の読み直しでは開かずに待ちに残す (編集の直前には読む。
 /// どのみちタグを書くために開く)。
-fn is_cloud_only(path: &Path) -> bool {
+pub(crate) fn is_cloud_only(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

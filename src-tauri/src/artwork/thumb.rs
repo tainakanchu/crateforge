@@ -155,7 +155,7 @@ pub fn make_thumb(original: &[u8], bucket: u32) -> Option<(Vec<u8>, &'static str
 }
 
 /// 一時ファイルに書いてから rename でアトミックに置き換える。
-fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| std::io::Error::other("cache path has no parent"))?;
