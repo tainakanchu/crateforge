@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!--
+  Crateforge の AppleScript の用語説明 (Contents/Resources に入れる)。
+  用語とコードは Apple の「ミュージック」に合わせる。実装は src-tauri/src/apple_script/。
+-->
+<dictionary title="Crateforge Terminology">
+  <suite name="Crateforge Suite" code="Crfg" description="Control playback in Crateforge.">
+    <enumeration name="player states" code="ePlS">
+      <enumerator name="stopped" code="kPSS" description="No track is loaded."/>
+      <enumerator name="playing" code="kPSP" description="A track is playing."/>
+      <enumerator name="paused" code="kPSp" description="A track is loaded but not playing."/>
+    </enumeration>
+
+    <command name="playpause" code="hookPlPs" description="Toggle between playing and paused.">
+      <cocoa class="CrateforgePlayerCommand"/>
+    </command>
+    <command name="play" code="hookPlay" description="Resume the current track, or start the queue when nothing is loaded.">
+      <cocoa class="CrateforgePlayerCommand"/>
+    </command>
+    <command name="pause" code="hookPaus" description="Pause playback.">
+      <cocoa class="CrateforgePlayerCommand"/>
+    </command>
+    <command name="next track" code="hookNext" description="Play the next track in the queue.">
+      <cocoa class="CrateforgePlayerCommand"/>
+    </command>
+    <command name="previous track" code="hookPrev" description="Return to the start of the current track, or play the previous track when it has just started.">
+      <cocoa class="CrateforgePlayerCommand"/>
+    </command>
+
+    <class name="application" code="capp" description="The Crateforge application.">
+      <cocoa class="NSApplication"/>
+      <property name="name" code="pnam" type="text" access="r" description="The name of the application."/>
+      <property name="frontmost" code="pisf" type="boolean" access="r" description="Is this the active application?">
+        <cocoa key="isActive"/>
+      </property>
+      <property name="version" code="vers" type="text" access="r" description="The version of the application."/>
+      <property name="player state" code="pPlS" type="player states" access="r" description="Whether Crateforge is playing, paused or stopped.">
+        <cocoa key="crateforgePlayerState"/>
+      </property>
+      <property name="current track" code="pTrk" type="track" access="r" description="The track that is playing or paused. Does not exist when the player is stopped.">
+        <cocoa key="crateforgeCurrentTrack"/>
+      </property>
+    </class>
+
+    <class name="track" code="cTrk" plural="tracks" description="A track.">
+      <cocoa class="CrateforgeScriptTrack"/>
+      <property name="name" code="pnam" type="text" access="r" description="The title of the track."/>
+      <property name="artist" code="pArt" type="text" access="r" description="The artist of the track."/>
+      <property name="album" code="pAlb" type="text" access="r" description="The album of the track."/>
+    </class>
+  </suite>
+</dictionary>

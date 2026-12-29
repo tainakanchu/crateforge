@@ -77,7 +77,8 @@
   Tauri の自動生成と同じ `WebviewWindowBuilder::from_config` で作る。通常起動は setup の先頭で作る（以前の自動生成は
   setup の直前だったので、順序もほぼ同じ）。window-state プラグインはウィンドウの生成時に復元するので、そのまま効く。
   capabilities の `windows: ["main"]` も同じ label なのでそのまま。
-- トレイ常駐では、ウィンドウを作らずトレイアイコン（`tray-icon` feature）を出す。メニューは「ウィンドウを開く」「終了」、
+- トレイ常駐では、ウィンドウを作らずトレイアイコン（`tray-icon` feature）を出す。メニューは、今の曲（選べない）/
+  「再生」か「一時停止」・「前の曲」・「次の曲」/「ウィンドウを開く」・「終了」（**仕様変更**: v0.27.0 までは最後の 2 つだけ）。
   左クリックでも開く（Linux の AppIndicator はクリックを通知しないのでメニューから）。トレイを作れない
   （Linux で AppIndicator のライブラリが無い → tray-icon が panic する）ときは、ログと stderr に残してサーバーは続ける。
 - API サーバーは設定の「有効」に関係なく起動し、ポート・LAN 公開は起動引数が優先（`LaunchState::server` を `commands::api::server_args` で読む。
@@ -105,8 +106,9 @@
   - **前のプロセスの終了を待つ**（`relaunch.rs`）: 次のプロセスを起動するとき（上の起動し直し・ポータブル版の更新の再起動）は、
     環境変数 `CRATEFORGE_WAIT_LOCK` にこのプロセスが持つ `server.lock` のパスを渡す。次のプロセスは `main` の先頭
     （single-instance のプラグインより前）でそのロックが離される（= 前のプロセスが終わる）まで最大 10 秒待ち、環境変数を消す。
-    single-instance のプラグインは `RunEvent::Exit` の最初（アプリのコールバックより前）に登録を外すので、待たずに起動すると
-    終了中の前のプロセスへ転送されて消えるか、`server.lock` が取れず「サーバーが動いています」で終わっていた。
+    single-instance の登録は `RunEvent::Exit` の最初に自分で外す（`tauri_plugin_single_instance::destroy`。プラグインに任せると
+    終了処理のあとになり、Windows ではそのあいだの転送が消える）ので、待たずに起動すると終了中の前のプロセスへ転送されて
+    消えるか、`server.lock` が取れず「サーバーが動いています」で終わっていた。
     PID ではなくロックで待つのは、OS ごとの API（と依存）を増やさずに同じ方法で待てるため。プロセスが終われば OS が
     ロックを離すので、強制終了でも待ち続けない。
   - **ロックの取り直し**: デスクトップの setup は `server.lock` が取れないとき 3 秒まで取り直す（`acquire_data_dir_lock`。
@@ -129,6 +131,15 @@
   再生状態（`PlaybackCoordinator`）を 500ms ごとに読み、変わったときだけ OS へ送る。ボタンは `smtc::run_action` が
   バックエンドの再生操作（GUI・Remote API と同じ。キューもバックエンド）で処理する。Windows の SMTC は HWND に結び付くので、
   メインウィンドウではなくメインスレッドに作った非表示のウィンドウ（プロセスが終わるまで残す）に結び付ける（実機未確認）。
+  ジャケット（`smtc::artwork`）は `artwork://` と同じサムネイルのキャッシュから裏で取り出し、今の曲の分だけを
+  `<app_cache_dir>/now-playing-artwork/` に JPEG / PNG で置いて URL を渡す（キャッシュのファイルは掃除で消えうるので直接渡さない）。
+  曲情報は変わったときだけ送り、位置合わせでは再生状態だけを送る（Windows / macOS は実機未確認）。
+- **トレイのメニューと Windows のタスクバーのボタン**（`taskbar/`）も `smtc` の同じキュー（`smtc::dispatch`）と同期を使う。
+  キューと同期は OS のメディアコントロールを作れなくても始める。曲・再生中かが変わったときだけメインスレッドで描き直し
+  （位置の変化では描き直さない）、あとから作ったトレイ・ウィンドウは最後の状態（`LatestNowPlaying`）から始める。
+  メニューの処理は `Builder::on_menu_event` で 1 回だけ登録する（トレイごとに登録すると、設定で出し直すたびに増えて
+  1 回のクリックが重なる）。タスクバーのボタンはメインウィンドウに付くので、`create_main_window` のたびに付ける
+  （ウィンドウが無いあいだは出ない。実機未確認）。
 - 2 回目の `--server` の起動自体は、転送したら（プラグインが）すぐ終了コード 0 で終わる。切り替えの成否はログ
   （`crateforge.log`）と、動いているプロセスの標準出力の起動行で確かめる。
 - **`server.lock` はデスクトップも取る**（通常起動・トレイ常駐とも。setup の先頭、single-instance の転送より後）。
@@ -141,8 +152,10 @@
 **仕様変更**（v0.25.0 までは、通常起動はトレイアイコンを出さず、閉じたら終了していた）。
 
 - 設定「閉じたときにトレイに残す」（設定の「一般」。`app_state` の `close_to_tray`、既定オン）。setup で読み、
-  オンならトレイ常駐と同じトレイアイコン（メニュー「ウィンドウを開く」「終了」、ツールチップ「Crateforge」）を起動時から出す。
+  オンならトレイ常駐と同じトレイアイコン（メニューは §4b と同じ。ツールチップ「Crateforge」）を起動時から出す。
   設定画面で変えるとすぐ出す / 消す（`set_close_to_tray`。同期コマンドなのでメインスレッドで作る）。
+  Linux では、オフにしたら消さずに隠し（`TrayIcon::set_visible`）、オンで同じアイコンを出し直す。libappindicator クレートが
+  C のオブジェクトを解放せず D-Bus の登録が残るため、同じ ID で作り直すと登録に失敗して見えない。終了時に消す。
 - 閉じたら: トレイアイコンが出ていればプロセスを残す（WebView は破棄、`on_main_window_destroyed` はトレイ常駐と同じ）。
   再生・API サーバー（設定の「有効」に従う）・Cast はそのまま。`AppCtx` の mode は `Desktop` のまま。
 - **トレイアイコンを作れない**（Linux で AppIndicator が無い・`install_tray` の失敗）ときは、閉じたら終了する
@@ -168,6 +181,55 @@
 - 状態は OS の登録をそのまま読む（DB には持たない）。Tauri コマンド `get_autostart` / `set_autostart`、
   CLI `crateforge autostart enable|disable|status`。
 - 表示の無い Linux サーバーでは XDG autostart は効かない（ガイドで systemd を案内）。
+
+## 4d. macOS のメニューバー（`app_menu/`）
+
+**仕様変更**（v0.27.0 までは Tauri の既定のメニュー）。項目と操作の決まりは `docs/ui-spec.md` §2.8。
+
+- `Builder::menu` で起動時に 1 回だけ作る（macOS だけ。ほかの OS で呼ぶとウィンドウにメニューが付く）。ウィンドウの有無に関係なく
+  アプリに付くので、トレイ常駐・閉じてトレイに残っているあいだも使える。作れなければ Tauri の既定のメニューにする。
+- **項目の id** はすべて `menubar:` で始める。アプリ全体のメニューの通知は、トレイのメニューと同じ
+  `desktop_mode::on_menu_event` に届くため（トレイの id は `toggle` / `open` / `quit` など）。
+- 再生の操作は `smtc::dispatch`。「再生」/「一時停止」の表示は、トレイと同じ同期（`smtc::refresh_buttons`）で書き換える。
+- **画面の操作はフロントのコマンド**（`src/commands/`）を実行する。メインウィンドウを出してから、イベント `menu-command` で id を送る。
+  開いた直後はフロントがまだ聞いていないので `CommandGate` に溜め、フロントは購読を始めたあと `take_pending_menu_command` で
+  取り出す（「このアプリで開く」の `PendingOpen` と同じ形）。メインウィンドウが破棄されたら準備済みの印を戻す。
+- **終了は OS の標準の項目**（`PredefinedMenuItem::quit` = `terminate:`）のまま。`ExitRequested` を通らず `RunEvent::Exit` になるので、
+  §4b の「Cmd+Q は止められない＝必ず終わる」は変わらない。自前の項目にして `app.exit` を呼ぶ形にはしない。
+- 「ウィンドウを閉じる」（Cmd+W）は標準の項目ではなく自前。標準の `performClose:` は枠の無い DJ アシストを閉じられず、警告音が鳴るだけ
+  なので、DJ アシストが手前なら Tauri から閉じ、それ以外は `performClose:` を送る（赤いボタンと同じ `CloseRequested`）。
+- **キーが二重に動かない理由**: WKWebView は Cmd 付きのキーを先にページへ渡し、`preventDefault` されなかったときだけメニューへ回す。
+  メニューに出すキーは、フロントが必ず `preventDefault` する（`tests/desktop/appShortcuts.test.tsx`）。
+- `server.lock` が取れずに起動を止めたとき（`SetupDone` が無い）は、項目を選んでも何もしない。
+- 実機では未確認。
+
+## 4e. macOS の Dock のメニュー（`dock_menu/`）
+
+- Tauri / tao に API が無いので、tao の app delegate のクラスに `applicationDockMenu:` を実行時に足す（`class_addMethod`。
+  既にあれば触らない。tao を上げたら確かめる）。足すのは `Builder::build` のあと・イベントループを動かす前（`before_run`）。
+- メニューは Dock が開くたびに AppKit が聞きに来るので、そのつど `LatestNowPlaying` から作る（書き換えて合わせる必要が無い）。
+  Tauri の `Menu` は中の `NSMenu` を公開していないので AppKit で直接作る。トレイと違って `&` のエスケープは要らない。
+- **失敗してもアプリは落とさない**: Objective-C から呼ばれる関数と、そこから呼ぶ処理は `mac_native::guard` で包み、Rust の panic も
+  Objective-C の例外も外へ出さない。付けた結果は、試しに 1 回作った項目の数と一緒に
+  `Dock menu installed (5 items)` とログに残す（CI が確かめる）。
+- 実機では未確認。
+
+## 4f. macOS の AppleScript（`apple_script/`）
+
+- 用語説明 `src-tauri/macos/Crateforge.sdef` を `Contents/Resources` に入れ、`Info.plist` の `NSAppleScriptEnabled` と
+  `OSAScriptingDefinition` で指す。macOS だけの設定なので `src-tauri/Info.plist` と `src-tauri/tauri.macos.conf.json`
+  （`bundle.macOS.files`）に置く。どちらも release.yml が渡す `--config`（`bundle.macOS.infoPlist` など）と**合わさる**:
+  `--config` は JSON Merge Patch なので `bundle.macOS` のほかのキーは残り、tauri-cli は `src-tauri/Info.plist` に `infoPlist` を
+  キーごとに重ねる（tauri-cli 2.13.1 / tauri-bundler 2.11.1 のソースで確認）。release.yml でもバンドルの中身を確かめる。
+- 実装は Cocoa Scripting: コマンドは `NSScriptCommand` のサブクラス 1 つ（Apple イベントの ID で振り分ける）、`player state` と
+  `current track` は NSApplication に足したキー（カテゴリと同じ）。クラスとキーは、最初の Apple イベントで探される前に要るので
+  `run_desktop` の先頭で登録する。このとき `NSApplication` のインスタンスは作らない（tao より先に作ると tao のサブクラスにならない）。
+- 処理はメインスレッドで走るので、再生エンジンのロック（数秒握られることがある）は取らない。操作は `smtc::dispatch` で積むだけ、
+  状態は `LatestNowPlaying` を返す（最大 500ms の遅れ）。
+- **App Intents（ショートカット App の専用アクション）は使わない**: Apple が発行した証明書（Team ID）で署名したアプリでないと
+  使えず、このアプリは Apple Developer Program に入っていないため。ショートカットからは「AppleScript を実行」で呼べる。
+- WebView を通さないので、トレイ常駐（`--server`）でも答える。ヘッドレス（`--headless`）は対象外（GUI ツールキットを初期化しない）。
+- 実機では未確認。CI の `check-macos` が、バンドルを起動して `osascript` で確かめる（`scripts/macos-smoke.sh`）。
 
 ## 5. 管理 API と admin-token の脅威モデル（`api/admin.rs`）
 

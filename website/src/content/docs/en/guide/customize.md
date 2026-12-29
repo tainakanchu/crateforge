@@ -127,13 +127,14 @@ to the library view, and the syntax above works exactly the same inside a playli
   If a restored playlist can no longer be found, it falls back to the library view.
 - Triage / Preview / Audition are session-only modes and are not carried over to the next launch.
 
-## Title bar on Windows
+## Title bar on Windows and macOS
 
-On Windows, **the toolbar doubles as the title bar** in place of the OS title bar (macOS / Linux keep the OS title bar).
+On Windows and macOS, **the toolbar doubles as the title bar** in place of the OS title bar (Linux keeps the OS title bar).
 
 - Drag any empty space (the toolbar, the logo at the top left, the strip above the right rail) to move the window. Double-click it to maximize / restore.
-- The Minimize, Maximize / Restore and Close buttons at the top right work like the OS buttons. Close follows the "Keep running in the tray when closed" setting.
-- You can resize the window from its edges, and snapping (`Win` + arrow keys) still works.
+- Windows: the Minimize, Maximize / Restore and Close buttons at the top right work like the OS buttons. Close follows the "Keep running in the tray when closed" setting.
+- macOS: the red, yellow and green buttons at the top left work as before. While the window is full screen (green button) they are hidden and the logo moves to the left edge.
+- You can resize the window from its edges, and snapping on Windows (`Win` + arrow keys) still works.
 
 ## Keep running in the tray when the window is closed
 
@@ -143,6 +144,7 @@ Playback and the API server keep running (the window's memory is released).
 
 - An icon appears in the tray at startup. Its menu has "ウィンドウを開く" (Open window) and "終了" (Quit); on Windows / macOS clicking the icon also opens the window.
   **Starting the app again** (on macOS, clicking its Dock icon) also brings the closed window back.
+- The icon's menu also shows the current track and has "再生" / "一時停止" (Play / Pause), "前の曲" (Previous track) and "次の曲" (Next track), so you can control playback without opening the window.
 - The first time you close the window, an OS notification says "トレイで動いています。終了はトレイのメニューから。" (running in the tray; quit from the tray menu).
 - To quit, choose **"終了" (Quit)** in the tray menu (on macOS, Quit in the app menu / `⌘Q` also quits).
 - Turn it off to quit when the window is closed, as before.

@@ -2,7 +2,8 @@ name: CI
 
 # PR と main への push 用の軽量チェック。
 # フル多 OS ビルド + インストーラ生成 + GitHub Release は tag のとき release.yml が行う。
-# ここでは「コンパイルが通るか + テストが緑か + 型が通るか」だけを速く確認する。
+# ここでは「コンパイルが通るか + テストが緑か + 型が通るか」だけを速く確認する
+# (check-macos だけは .app を作って起動するところまで行う)。
 #
 # check-linux / check-windows は main のルールセットで必須チェックのため、PR では
 # ワークフロー自体は常に起動する (paths フィルタだと起動せず必須チェックが待機のままになる)。
@@ -217,3 +218,94 @@ jobs:
       - name: Cargo check
         working-directory: src-tauri
         run: cargo check
+
+  # macOS: PR のうちに macOS 固有のコードをビルドし、.app を起動して確かめる (macOS のビルドは、ほかには
+  # タグのときの release.yml しか無い)。必須チェックではない。
+  # .app は debug で ad-hoc 署名。手元の Mac で試せるよう artifact に置く (ダウンロードすると隔離属性が
+  # 付くので、`xattr -dr com.apple.quarantine Crateforge.app` で外してから開く)。
+  check-macos:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-15   # Apple Silicon (arm64)。release.yml の build-macos と揃える。
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # 配布版と同じ、@rpath 付きの固定版 (理由は release.yml の build-macos)。
+      - name: Build libdiscid (pinned source)
+        run: |
+          prefix="$RUNNER_TEMP/libdiscid"
+          bash scripts/build-libdiscid.sh build "$prefix"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBDISCID_DYLIB=$prefix/lib/libdiscid.0.dylib" >> "$GITHUB_ENV"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust
+        # master ブランチの SHA に固定し、toolchain は入力で指定する (README 推奨形)。
+        # @stable ブランチの commit は master の履歴外で GC され得るため SHA 固定に使わない。
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          shared-key: ci
+
+      - name: Install JS deps
+        run: pnpm install --frozen-lockfile
+
+      # --config は release.yml の build-macos と同じ (証明書だけ ad-hoc)。hardenedRuntime を切る理由も同じ
+      # (Team ID の無い署名では、同梱の libdiscid を読めずに起動時に落ちる)。
+      # フロントのビルドは beforeBuildCommand が行う。
+      - name: Tauri build (debug .app, ad-hoc signed)
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          set -euo pipefail
+          cfg="$(jq -nc --arg fw "$LIBDISCID_DYLIB" \
+            '{bundle: {macOS: {frameworks: [$fw], signingIdentity: "-", hardenedRuntime: false}}}')"
+          pnpm tauri build --debug --bundles app --config "$cfg"
+
+      - name: Smoke test (AppleScript, Dock menu)
+        timeout-minutes: 20
+        run: bash scripts/macos-smoke.sh src-tauri/target/debug/bundle/macos/Crateforge.app "$RUNNER_TEMP/smoke"
+
+      - name: Zip the .app
+        if: ${{ !cancelled() }}
+        run: |
+          app=src-tauri/target/debug/bundle/macos/Crateforge.app
+          if [ -d "$app" ]; then ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Crateforge-debug.app.zip"; fi
+
+      - name: Upload the .app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crateforge-macos-debug-app
+          path: ${{ runner.temp }}/Crateforge-debug.app.zip
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload smoke test logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-smoke-logs
+          path: |
+            ${{ runner.temp }}/smoke/*.out
+            ${{ runner.temp }}/smoke/*.txt
+            ${{ runner.temp }}/smoke/*.png
+            ${{ runner.temp }}/smoke/sdef.*
+            ${{ runner.temp }}/smoke/data-*/crateforge.log
+          retention-days: 7
+          if-no-files-found: ignore

@@ -15,6 +15,7 @@ You build up playback and curation in the right rail (the curation workbench): *
 - `J` / `K` for previous / next track, `Shift + ←` / `Shift + →` to seek 5 seconds.
   "Previous" restarts the current track from the beginning when it has played for more than 3 seconds, instead of going back (press it again to go to the previous track).
 - `S` for shuffle, `R` for repeat (off / all / one). `Ctrl + ↑` / `Ctrl + ↓` for volume.
+- On Windows, hovering the app's taskbar icon shows previous / play / pause / next buttons under the preview (only while the window exists; when it is closed, use the [tray menu](../customize/#keep-running-in-the-tray-when-the-window-is-closed)).
 
 In the player bar, drag the seek bar to scrub, click the time display to toggle "elapsed ⇄ remaining,"
 and the volume bar has a knob and a % display. The waveform is rendered as a real waveform from analysis peaks.
@@ -253,3 +254,44 @@ BPM, Key (Camelot), and Energy are shown for [analyzed](../dj-analysis/) tracks 
 The **Similar** tab presents "next moves" — Camelot-key compatible + close in tempo — for the playing track
 (or via right-click → "似た曲を探す" (Find similar)).
 See [similarity-based curation (Similar Digging)](../dj-analysis/) for how to dig further.
+
+## The macOS menu bar and Dock
+
+On macOS, the menu bar at the top of the screen gives you playback controls, view switching, importing, settings and more (the menus are in Japanese, like the rest of the app).
+再生 / 一時停止 (play / pause), 前の曲 (previous) and 次の曲 (next) also work while the window is closed and the app is [kept in the menu bar](../customize/#keep-running-in-the-tray-when-the-window-is-closed).
+Items that act on the window open it first if it is closed. Shuffle and repeat can only be chosen while the window exists.
+
+Right-clicking the Dock icon also shows the current track with play / pause, previous and next.
+
+## AppleScript and Shortcuts on macOS
+
+On macOS you can control playback and read the current track from AppleScript. The terms are the same as in Apple's Music app.
+
+| Term | What it does |
+| --- | --- |
+| `playpause` / `play` / `pause` | Toggle playback, play, pause |
+| `next track` / `previous track` | Next track; previous track (or back to the start of the track after 3 seconds) |
+| `player state` | `playing` / `paused` / `stopped` (no track is loaded) |
+| `name` / `artist` / `album of current track` | Title, artist and album of the current track (an error when there is none) |
+
+```applescript
+tell application "Crateforge"
+    if player state is playing then
+        return (name of current track) & " — " & (artist of current track)
+    end if
+end tell
+```
+
+To use it from the **Shortcuts** app, add the **"Run AppleScript"** action to a new shortcut and replace its contents with the script below.
+You can then give the shortcut a keyboard shortcut, or run it from the menu bar or with Siri.
+
+```applescript
+on run {input, parameters}
+    tell application "Crateforge" to playpause
+    return input
+end run
+```
+
+- The first time, macOS asks whether to allow control of Crateforge. If you declined, you can allow it later in **System Settings → Privacy & Security → Automation**.
+- If Shortcuts refuses to run the script, turn on **Settings → Advanced → Allow Running Scripts** in the Shortcuts app.
+- It can take about half a second before `player state` and `current track` reflect a command.

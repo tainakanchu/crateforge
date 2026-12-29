@@ -15,6 +15,7 @@ Crateforge 支援本機播放（rodio + symphonia），可直接解碼各種格�
 - `J` / `K` 為上一首 / 下一首，`Shift + ←` / `Shift + →` 為 5 秒搜尋。
   目前曲目已播放超過 3 秒時，「上一首」不會回到上一首，而是從頭重新播放該曲目（再按一次才回到上一首）。
 - `S` 為隨機播放，`R` 為重複播放（關閉 / 全部 / 單曲）。`Ctrl + ↑` / `Ctrl + ↓` 為音量。
+- 在 Windows 上，將滑鼠移到工作列圖示時，預覽下方的按鈕也能操作上一首・播放 / 暫停・下一首（僅在視窗存在時；視窗關閉時請使用[系統匣選單](../customize/#關閉視窗時留在系統匣)）。
 
 在播放器列中，可拖曳搜尋列進行 scrub，點選時間顯示可切換「已經過 ⇄ 剩餘」，
 音量列有滑塊與 % 顯示。波形以解析峰值的實際波形繪製。
@@ -253,3 +254,44 @@ BPM、Key (Camelot)、Energy 會在已[解析](../dj-analysis/)的曲目上顯�
 在 **Similar** 分頁中，會針對正在播放（或右鍵 →「似た曲を探す」）的曲目，
 提示 Camelot 鍵相容 + 節奏相近的「下一手」。
 關於如何繼續深掘，請參閱[相似度選曲（Similar Digging）](../dj-analysis/)。
+
+## macOS 的選單列與 Dock
+
+在 macOS 上，可以從畫面頂端的選單列操作播放、切換畫面、匯入與開啟設定等（選單與應用程式的其他部分一樣以日文顯示）。
+再生 / 一時停止（播放 / 暫停）、前の曲（上一首）、次の曲（下一首）在關閉視窗並[留在選單列](../customize/#關閉視窗時留在系統匣)時也能使用。
+選擇與畫面有關的項目時，若視窗已關閉，會先開啟視窗再執行（隨機播放與循環播放的切換只能在視窗存在時選擇）。
+
+在 Dock 圖示上按右鍵，也會顯示目前的曲目，以及播放 / 暫停、上一首、下一首。
+
+## macOS 的 AppleScript 與捷徑
+
+在 macOS 上，可以用 AppleScript 操作播放並讀取目前的曲目。用語與 Apple 的「音樂」相同。
+
+| 寫法 | 內容 |
+| --- | --- |
+| `playpause` / `play` / `pause` | 切換播放 / 暫停、播放、暫停 |
+| `next track` / `previous track` | 下一首、上一首（播放超過 3 秒時回到曲目開頭） |
+| `player state` | `playing` / `paused` / `stopped`（未載入曲目） |
+| `name` / `artist` / `album of current track` | 目前曲目的曲名、演出者、專輯（沒有曲目時為錯誤） |
+
+```applescript
+tell application "Crateforge"
+    if player state is playing then
+        return (name of current track) & " — " & (artist of current track)
+    end if
+end tell
+```
+
+要在 **捷徑** App 中使用，請在新的捷徑加入 **「執行 AppleScript」**，並將內容改寫如下。
+之後可以為捷徑指定快速鍵，或從選單列、Siri 執行。
+
+```applescript
+on run {input, parameters}
+    tell application "Crateforge" to playpause
+    return input
+end run
+```
+
+- 第一次執行時，macOS 會詢問是否允許控制 Crateforge。若曾拒絕，可在 **系統設定 → 隱私權與安全性 → 自動化** 中允許。
+- 若捷徑 App 無法執行指令碼，請在捷徑 App 的 **設定 → 進階** 中開啟 **「允許執行指令碼」**。
+- 操作結果反映到 `player state` 與 `current track` 可能需要約 0.5 秒。

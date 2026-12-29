@@ -7,6 +7,10 @@
 mod analyzer;
 mod api;
 mod app_ctx;
+#[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
+mod app_menu;
+#[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
+mod apple_script;
 mod artwork;
 mod audio;
 #[cfg(feature = "desktop")]
@@ -21,6 +25,8 @@ mod db;
 #[cfg(feature = "desktop")]
 mod desktop_mode;
 mod devices;
+#[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
+mod dock_menu;
 mod ffmpeg;
 #[cfg(feature = "desktop")]
 mod fonts;
@@ -33,6 +39,8 @@ mod logging;
 // M3U / M3U8 の取り込み・書き出し (#290)。パスの照合に `open_with` を使うのでデスクトップだけ。
 #[cfg(feature = "desktop")]
 mod m3u;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod mac_native;
 mod mdns;
 mod metadata;
 mod models;
@@ -59,6 +67,8 @@ mod smart;
 #[cfg(feature = "desktop")]
 mod smtc;
 mod sync;
+#[cfg(feature = "desktop")]
+mod taskbar;
 mod text_fold;
 #[cfg(feature = "desktop")]
 mod traktor_nml;
@@ -114,6 +124,9 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             std::process::exit(1);
         }
     };
+    #[cfg(target_os = "macos")]
+    apple_script::register();
+
     let tray = launch_state.is_tray();
     // ウィンドウを閉じたときに残るか・転送されてきた起動の受け付け (#324)。
     let lifecycle = desktop_mode::Lifecycle::new(tray);
@@ -226,6 +239,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         })
         .manage(audio_player)
         .manage(smtc_state)
+        .manage(smtc::LatestNowPlaying::default())
         .manage(api_server)
         .manage(pairing_registry)
         .manage(valid_tokens)
@@ -244,11 +258,17 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         .manage(transient::TransientTracks::default());
     // OS 通知: トレイ常駐のペアリング要求と、閉じてトレイに残ったときの案内 (#324)。
     // (トレイ常駐の API サーバーの上書きは desktop_mode::server_args を見る。commands::api)
+    // macOS のメニューバー。ほかの OS にはメニューを付けない (`Builder::menu` を呼ぶとウィンドウに付く)。
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .manage(app_menu::AppMenu::default())
+        .menu(app_menu::build);
     builder
         .plugin(tauri_plugin_notification::init())
         .manage(launch_state)
         .manage(lifecycle)
         .manage(desktop_mode::Tray::default())
+        .on_menu_event(desktop_mode::on_menu_event)
         // トレイ常駐でメインウィンドウを閉じたら、次に開くウィンドウのために受け取りの状態を戻す。
         .on_window_event(|window, event| {
             if window.label() == desktop_mode::MAIN_WINDOW
@@ -368,11 +388,15 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             });
 
             // SMTC is best-effort: failure here shouldn't block app launch.
+            // (トレイとタスクバーの再生ボタンは、失敗しても動く)
             let handle = app.handle().clone();
             if let Err(e) = smtc::init(&handle) {
                 crate::elog!("SMTC init failed (non-fatal): {}", e);
                 logging::write_line("warn", &format!("SMTC init failed (non-fatal): {}", e));
             }
+
+            #[cfg(target_os = "macos")]
+            dock_menu::log_status();
 
             // 有効トークン集合を DB から初期化する (legacy 共有トークン + 全デバイス
             // トークン)。サーバー自動起動より前に済ませておくことで、起動直後から
@@ -692,8 +716,12 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::fonts::set_ui_font,
             commands::fonts::cjk_font_status,
             commands::fonts::download_cjk_font,
+            // macOS のメニューバー
+            #[cfg(target_os = "macos")]
+            commands::app_menu::take_pending_menu_command,
         ])
         .build(tauri::generate_context!())
+        .inspect(before_run)
         .expect("error while building tauri application")
         .run(move |app, event| {
             // macOS: Finder の「このアプリで開く」/ 既定のプレーヤーで開いたファイルは
@@ -735,6 +763,10 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             if let tauri::RunEvent::Exit = event {
                 // macOS の「終了」(Cmd+Q) は ExitRequested を通らずにここへ来る。
                 desktop_mode::begin_exit(app);
+                // 終了処理のあいだに起動されたものは、ここへ転送させずに次のプロセスとして動かす
+                // (`server.lock` が離されるのを待つ)。プラグインに任せると登録が外れるのはこの処理の
+                // あとで、メッセージを処理していない Windows では、転送された起動が消える。
+                tauri_plugin_single_instance::destroy(app);
                 if app.try_state::<desktop_mode::SetupDone>().is_none() {
                     return;
                 }
@@ -764,15 +796,26 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 }
                 // 終了の途中に届いた起動を、新しいプロセスとして起動し直す (#324 の 1 / 3)。
                 desktop_mode::respawn_forwarded(app);
+                desktop_mode::remove_tray(app);
             }
         });
+}
+
+/// アプリを作ったあと、イベントループを動かす前に 1 回 (macOS では tao の app delegate ができている)。
+#[cfg(feature = "desktop")]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn before_run(app: &tauri::App) {
+    #[cfg(target_os = "macos")]
+    {
+        mac_native::set_app(app.handle());
+        dock_menu::install();
+    }
 }
 
 /// 同じデータフォルダでヘッドレスのサーバーが動いているので、デスクトップは起動しない (#88)。
 /// ダイアログで知らせて (標準エラーとログにも出す)、閉じたら終了コード 1 で終わる。
 /// setup の中ではブロックするダイアログを出せないので、コールバックで終了する。
-/// `AppHandle::exit(1)` は `App::run` の終了コードに反映されない (常に 0) ので、
-/// 何も初期化していないこの状態では `std::process::exit(1)` で直接終える。
+/// 何も初期化していないので、終了処理を通さず `std::process::exit(1)` で直接終える。
 #[cfg(feature = "desktop")]
 fn refuse_to_start_while_server_runs(app: &tauri::AppHandle, app_data_dir: &std::path::Path) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
