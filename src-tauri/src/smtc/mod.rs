@@ -16,12 +16,15 @@
 //!   終わるまで残る非表示のウィンドウを作って使う ([`hidden_window`])。メインウィンドウを閉じても
 //!   作り直しても、連携は作り直さない。
 //!
+//! ジャケットは曲情報を送ったあとで裏で取り出し、できたら送り直す ([`artwork`])。
+//!
 //! トレイのメニュー (`desktop_mode`) と Windows のタスクバーのボタン (`taskbar`) も同じ仕組みを使う。
 //! ボタンは [`dispatch`] で同じキューへ積み、曲と再生状態は [`sync_worker`] が変わったときだけ送る。
 //!
 //! OS のメディアコントロールの初期化失敗はノンブロッキング (best-effort)。失敗しても、キューと
 //! 同期は動く (トレイとタスクバーのボタンが使うため)。
 
+mod artwork;
 mod logic;
 
 use std::sync::Mutex;
@@ -33,18 +36,23 @@ use souvlaki::{
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::app_ctx::AppCtx;
 use crate::playback_target::PlaybackCoordinator;
+use artwork::{ArtworkFiles, ArtworkTracker};
 pub use logic::{MediaAction, NowPlaying, LABEL_NEXT, LABEL_PREVIOUS};
-use logic::{MediaSnapshot, PlaybackStatus, SyncTracker};
+use logic::{MediaSnapshot, Metadata, PlaybackStatus, SyncTracker};
 
 /// バックエンドの再生状態を読みに行く間隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// 同じ曲のままでも、曲名などを読み直す間隔 (再生中にタグを編集したときのため)。
+/// ジャケットも、この間隔でファイルが変わったかを確かめる。
 const METADATA_REFRESH: Duration = Duration::from_secs(10);
 
 pub struct SmtcState {
     controls: Option<MediaControls>,
+    /// 最後に送れた曲情報。
+    sent: Option<Metadata>,
 }
 
 // souvlaki::MediaControls は内部に COM ポインタ (Windows) / D-Bus 接続 (Linux) /
@@ -55,7 +63,10 @@ unsafe impl Sync for SmtcState {}
 
 impl SmtcState {
     pub fn new() -> Self {
-        SmtcState { controls: None }
+        SmtcState {
+            controls: None,
+            sent: None,
+        }
     }
 }
 
@@ -210,12 +221,13 @@ async fn play_or_resume(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-/// 曲名・アーティスト・アルバム。
+/// 曲名・アーティスト・アルバムと、ジャケットを取り出すファイル。
 #[derive(Debug, Clone, Default)]
 struct TrackMeta {
     title: String,
     artist: String,
     album: String,
+    path: Option<String>,
 }
 
 /// 曲 ID から表示用の曲情報を引く (ライブラリ外の一時再生曲はレジストリから)。
@@ -234,6 +246,7 @@ fn lookup_meta(app: &AppHandle, track_id: i64) -> Option<TrackMeta> {
         title: track.name.unwrap_or_default(),
         artist: track.artist.unwrap_or_default(),
         album: track.album.unwrap_or_default(),
+        path: track.location_path.filter(|p| !p.is_empty()),
     })
 }
 
@@ -244,9 +257,22 @@ fn sync_worker(app: AppHandle) {
     let mut sent_now_playing: Option<NowPlaying> = None;
     // (曲 ID, 引いた曲情報, 引いた時刻)
     let mut meta_cache: Option<(i64, TrackMeta, Instant)> = None;
+    let cache_dir = app.state::<AppCtx>().app_cache_dir.clone();
+    let mut artwork = ArtworkTracker::default();
+    let mut artwork_files = ArtworkFiles::new(&cache_dir);
+    let (artwork_tx, artwork_rx) = std::sync::mpsc::channel();
 
     loop {
-        std::thread::sleep(POLL_INTERVAL);
+        // 次に読みに行くまで待つ。ジャケットの取り出しが終わったら、待たずにすぐ出す。
+        if let Ok((id, answer)) = artwork_rx.recv_timeout(POLL_INTERVAL) {
+            artwork.accept(id, answer, |image| match artwork_files.publish(image) {
+                Ok(file) => Some(artwork::cover_url(&file, cfg!(target_os = "windows"))),
+                Err(e) => {
+                    warn_artwork("cannot write the image", e);
+                    None
+                }
+            });
+        }
         let st = coordinator(&app).get_state();
         let now = Instant::now();
 
@@ -273,11 +299,26 @@ fn sync_worker(app: AppHandle) {
             None => TrackMeta::default(),
         };
 
+        let request = artwork.poll(
+            st.current_track_id.map(|id| (id, meta.path.as_deref())),
+            now,
+            METADATA_REFRESH,
+        );
+        if let Some(req) = request {
+            let tx = artwork_tx.clone();
+            let thumb_dir = cache_dir.join(crate::artwork::thumb::CACHE_DIR_NAME);
+            crate::rt::spawn(async move {
+                let answer = artwork::resolve(req.path, req.known, thumb_dir).await;
+                let _ = tx.send((req.id, answer));
+            });
+        }
+
         let snap = MediaSnapshot {
             track_id: st.current_track_id,
             title: meta.title,
             artist: meta.artist,
             album: meta.album,
+            artwork: artwork.url().map(str::to_string),
             is_playing: st.is_playing,
             position_ms: st.position_ms,
             duration_ms: st.duration_ms,
@@ -328,21 +369,79 @@ fn refresh_buttons(app: &AppHandle) {
     crate::taskbar::update(&now_playing);
 }
 
-/// OS へ曲情報と再生状態を送る。
+/// ジャケットの失敗をログに残す。曲ごとに繰り返さないよう、起動してから 1 回だけ。
+fn warn_artwork(what: &str, e: impl std::fmt::Display) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        crate::logging::write_line("warn", &format!("media control artwork: {what}: {e}"));
+    });
+}
+
+/// OS へ曲情報を送る。ジャケットを渡せなければ、ジャケット無しで送る。
+fn send_metadata(controls: &mut MediaControls, meta: &Metadata) -> Result<(), String> {
+    let mut send = |cover_url: Option<&str>| {
+        // souvlaki の Windows 版は `cover_url` が無いと前のジャケットを残すので、先に外す。
+        #[cfg(target_os = "windows")]
+        if cover_url.is_none() {
+            if let Err(e) = clear_thumbnail() {
+                warn_artwork("cannot clear the thumbnail", e);
+            }
+        }
+        controls
+            .set_metadata(MediaMetadata {
+                title: Some(&meta.title),
+                artist: Some(&meta.artist),
+                album: Some(&meta.album),
+                cover_url,
+                duration: (meta.duration_ms > 0).then(|| Duration::from_millis(meta.duration_ms)),
+            })
+            .map_err(|e| format!("{:?}", e))
+    };
+    if let Some(url) = meta.artwork.as_deref() {
+        match send(Some(url)) {
+            Ok(()) => return Ok(()),
+            Err(e) => warn_artwork("cannot set the image", e),
+        }
+    }
+    send(None)
+}
+
+/// SMTC のジャケットを外す (反映は次の `Update`。souvlaki の `set_metadata` が呼ぶ)。
+/// 同じウィンドウの SMTC は 1 つなので、souvlaki が使っているものと同じものを触る。
+#[cfg(target_os = "windows")]
+fn clear_thumbnail() -> Result<(), String> {
+    use windows::Media::SystemMediaTransportControls;
+    use windows::Storage::Streams::RandomAccessStreamReference;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
+
+    let hwnd = HWND(hidden_window::get_or_create()?);
+    let clear = || -> windows::core::Result<()> {
+        let interop = windows::core::factory::<
+            SystemMediaTransportControls,
+            ISystemMediaTransportControlsInterop,
+        >()?;
+        // SAFETY: `hwnd` はこのプロセスのメインスレッドが作り、終わるまで残すウィンドウ。
+        let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(hwnd) }?;
+        controls
+            .DisplayUpdater()?
+            .SetThumbnail(None::<&RandomAccessStreamReference>)
+    };
+    clear().map_err(|e| e.to_string())
+}
+
+/// OS へ曲情報 (変わったときだけ) と再生状態を送る。
 fn apply(state: &mut SmtcState, snap: &MediaSnapshot) -> Result<(), String> {
     let Some(controls) = state.controls.as_mut() else {
         return Ok(());
     };
 
-    controls
-        .set_metadata(MediaMetadata {
-            title: Some(&snap.title),
-            artist: Some(&snap.artist),
-            album: Some(&snap.album),
-            duration: (snap.duration_ms > 0).then(|| Duration::from_millis(snap.duration_ms)),
-            ..Default::default()
-        })
-        .map_err(|e| format!("{:?}", e))?;
+    let meta = snap.metadata();
+    if state.sent.as_ref() != Some(&meta) {
+        state.sent = None;
+        send_metadata(controls, &meta)?;
+        state.sent = Some(meta);
+    }
 
     let progress =
         (snap.duration_ms > 0).then(|| MediaPosition(Duration::from_millis(snap.position_ms)));

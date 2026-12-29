@@ -106,12 +106,35 @@ pub struct MediaSnapshot {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// ジャケットの URL ([`super::artwork::cover_url`])。無ければ (取り出し中も) `None`。
+    pub artwork: Option<String>,
     pub is_playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
 }
 
+/// OS に曲情報として送る分 (再生状態と位置を除いたもの)。前に送ったものと同じなら送り直さない。
+/// 送るたびに画像が読み直され、OS の表示がちらつくため (macOS は一度外してから付け直す)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork: Option<String>,
+    pub duration_ms: u64,
+}
+
 impl MediaSnapshot {
+    pub fn metadata(&self) -> Metadata {
+        Metadata {
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            album: self.album.clone(),
+            artwork: self.artwork.clone(),
+            duration_ms: self.duration_ms,
+        }
+    }
+
     pub fn status(&self) -> PlaybackStatus {
         playback_status(self.is_playing, self.track_id)
     }
@@ -134,6 +157,7 @@ impl MediaSnapshot {
             && self.title == other.title
             && self.artist == other.artist
             && self.album == other.album
+            && self.artwork == other.artwork
     }
 }
 
@@ -271,6 +295,7 @@ mod tests {
             title: "t".into(),
             artist: "a".into(),
             album: "b".into(),
+            artwork: None,
             is_playing: playing,
             position_ms: pos,
             duration_ms: 300_000,
@@ -318,6 +343,29 @@ mod tests {
         let mut renamed = snap(2, false, 0);
         renamed.title = "new".into();
         assert!(tr.should_send(&renamed, t1));
+    }
+
+    #[test]
+    fn artwork_is_sent_when_ready_and_metadata_is_not_repeated() {
+        let t0 = Instant::now();
+        let mut tr = SyncTracker::default();
+        let plain = snap(1, true, 0);
+        assert!(tr.should_send(&plain, t0));
+        // ジャケットが取り出せたら送る。外れたときも送る。
+        let mut with_art = plain.clone();
+        with_art.artwork = Some("file:///a.jpg".into());
+        assert!(tr.should_send(&with_art, t0));
+        assert_ne!(plain.metadata(), with_art.metadata());
+        assert!(!tr.should_send(&with_art, t0));
+        // 位置合わせ・一時停止では、曲情報は同じ (送り直さない)。
+        let mut later = with_art.clone();
+        later.position_ms = 5_000;
+        assert!(tr.should_send(&later, t0 + RESYNC_INTERVAL));
+        assert_eq!(later.metadata(), with_art.metadata());
+        later.is_playing = false;
+        assert!(tr.should_send(&later, t0 + RESYNC_INTERVAL));
+        assert_eq!(later.metadata(), with_art.metadata());
+        assert!(tr.should_send(&plain, t0 + RESYNC_INTERVAL));
     }
 
     #[test]
