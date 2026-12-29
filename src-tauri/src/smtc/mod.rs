@@ -16,7 +16,11 @@
 //!   終わるまで残る非表示のウィンドウを作って使う ([`hidden_window`])。メインウィンドウを閉じても
 //!   作り直しても、連携は作り直さない。
 //!
-//! 初期化失敗はノンブロッキング (best-effort)。
+//! トレイのメニュー (`desktop_mode`) と Windows のタスクバーのボタン (`taskbar`) も同じ仕組みを使う。
+//! ボタンは [`dispatch`] で同じキューへ積み、曲と再生状態は [`sync_worker`] が変わったときだけ送る。
+//!
+//! OS のメディアコントロールの初期化失敗はノンブロッキング (best-effort)。失敗しても、キューと
+//! 同期は動く (トレイとタスクバーのボタンが使うため)。
 
 mod logic;
 
@@ -27,9 +31,11 @@ use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
 use tauri::{AppHandle, Manager};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::playback_target::PlaybackCoordinator;
-use logic::{MediaAction, MediaSnapshot, PlaybackStatus, SyncTracker};
+pub use logic::{MediaAction, NowPlaying, LABEL_NEXT, LABEL_PREVIOUS};
+use logic::{MediaSnapshot, PlaybackStatus, SyncTracker};
 
 /// バックエンドの再生状態を読みに行く間隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -53,9 +59,56 @@ impl SmtcState {
     }
 }
 
-/// OS のメディアコントロールを作り、曲情報の同期とボタンの処理を始める。
+/// ボタンの操作を積むキュー (managed state)。[`init`] で載せるので、それより前には無い。
+struct ActionQueue(UnboundedSender<MediaAction>);
+
+/// 最後に分かっている曲と再生状態 (managed state)。あとから作ったトレイ・ウィンドウはここから始める。
+#[derive(Default)]
+pub struct LatestNowPlaying(Mutex<NowPlaying>);
+
+/// トレイ・タスクバーのボタンの操作を積む。OS のメディアコントロールのボタンと同じ順番待ちに入る。
+pub fn dispatch(app: &AppHandle, action: MediaAction) {
+    if let Some(queue) = app.try_state::<ActionQueue>() {
+        let _ = queue.0.send(action);
+    }
+}
+
+/// 最後に分かっている曲と再生状態。
+pub fn now_playing(app: &AppHandle) -> NowPlaying {
+    app.try_state::<LatestNowPlaying>()
+        .map(|s| s.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .unwrap_or_default()
+}
+
+/// ボタンの処理と曲情報の同期を始め、OS のメディアコントロールを作る。
 /// メインスレッド (setup) から 1 回だけ呼ぶ。ウィンドウの有無に関係なく動く。
+/// `Err` は OS のメディアコントロールを作れなかったとき (ボタンの処理と同期は始まっている)。
 pub fn init(app: &AppHandle) -> Result<(), String> {
+    // ボタンは OS 側のスレッドからも届くので、キューに積んで 1 本のタスクで順に処理する
+    // (連打で操作の順番が入れ替わらないように)。
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<MediaAction>();
+    app.manage(ActionQueue(tx.clone()));
+    let action_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(action) = rx.recv().await {
+            if let Err(e) = run_action(&action_app, action).await {
+                crate::logging::write_line(
+                    "warn",
+                    &format!("media control {action:?} failed: {e}"),
+                );
+            }
+        }
+    });
+
+    let controls = init_media_controls(app, tx);
+
+    let sync_app = app.clone();
+    std::thread::spawn(move || sync_worker(sync_app));
+    controls
+}
+
+/// OS のメディアコントロールを作り、ボタンをキューへつなぐ。
+fn init_media_controls(app: &AppHandle, tx: UnboundedSender<MediaAction>) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let hwnd = Some(hidden_window::get_or_create()?);
     #[cfg(not(target_os = "windows"))]
@@ -69,9 +122,6 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
 
     let mut controls = MediaControls::new(config).map_err(|e| format!("{:?}", e))?;
 
-    // ボタンは OS 側のスレッドから届くので、キューに積んで 1 本のタスクで順に処理する
-    // (連打で操作の順番が入れ替わらないように)。
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<MediaAction>();
     controls
         .attach(move |event: MediaControlEvent| {
             if let Some(action) = logic::action_for_event(&event) {
@@ -84,21 +134,6 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .lock()
         .map_err(|e| e.to_string())?
         .controls = Some(controls);
-
-    let action_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        while let Some(action) = rx.recv().await {
-            if let Err(e) = run_action(&action_app, action).await {
-                crate::logging::write_line(
-                    "warn",
-                    &format!("media control {action:?} failed: {e}"),
-                );
-            }
-        }
-    });
-
-    let sync_app = app.clone();
-    std::thread::spawn(move || sync_worker(sync_app));
     Ok(())
 }
 
@@ -205,6 +240,8 @@ fn lookup_meta(app: &AppHandle, track_id: i64) -> Option<TrackMeta> {
 /// バックエンドの再生状態を読み、変わったときだけ OS へ送り続ける (プロセスが終わるまで)。
 fn sync_worker(app: AppHandle) {
     let mut tracker = SyncTracker::default();
+    // トレイとタスクバーへ最後に送った内容。
+    let mut sent_now_playing: Option<NowPlaying> = None;
     // (曲 ID, 引いた曲情報, 引いた時刻)
     let mut meta_cache: Option<(i64, TrackMeta, Instant)> = None;
 
@@ -245,6 +282,20 @@ fn sync_worker(app: AppHandle) {
             position_ms: st.position_ms,
             duration_ms: st.duration_ms,
         };
+
+        let now_playing = snap.now_playing();
+        if sent_now_playing.as_ref() != Some(&now_playing) {
+            if let Some(latest) = app.try_state::<LatestNowPlaying>() {
+                *latest.0.lock().unwrap_or_else(|e| e.into_inner()) = now_playing.clone();
+            }
+            let handle = app.clone();
+            // 送れなければ `None` に戻し、次の回で送り直す。
+            sent_now_playing = app
+                .run_on_main_thread(move || refresh_buttons(&handle))
+                .is_ok()
+                .then_some(now_playing);
+        }
+
         if !tracker.should_send(&snap, now) {
             continue;
         }
@@ -267,6 +318,14 @@ fn sync_worker(app: AppHandle) {
             tracker.reset();
         }
     }
+}
+
+/// トレイのメニューとタスクバーのボタンを、最後に分かっている状態に合わせる。メインスレッドで呼ぶ。
+fn refresh_buttons(app: &AppHandle) {
+    let now_playing = now_playing(app);
+    crate::desktop_mode::update_tray_now_playing(app, &now_playing);
+    #[cfg(target_os = "windows")]
+    crate::taskbar::update(&now_playing);
 }
 
 /// OS へ曲情報と再生状態を送る。

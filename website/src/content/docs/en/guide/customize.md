@@ -143,6 +143,7 @@ Playback and the API server keep running (the window's memory is released).
 
 - An icon appears in the tray at startup. Its menu has "ウィンドウを開く" (Open window) and "終了" (Quit); on Windows / macOS clicking the icon also opens the window.
   **Starting the app again** (on macOS, clicking its Dock icon) also brings the closed window back.
+- The icon's menu also shows the current track and has "再生" / "一時停止" (Play / Pause), "前の曲" (Previous track) and "次の曲" (Next track), so you can control playback without opening the window.
 - The first time you close the window, an OS notification says "トレイで動いています。終了はトレイのメニューから。" (running in the tray; quit from the tray menu).
 - To quit, choose **"終了" (Quit)** in the tray menu (on macOS, Quit in the app menu / `⌘Q` also quits).
 - Turn it off to quit when the window is closed, as before.

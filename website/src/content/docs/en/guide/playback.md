@@ -15,6 +15,7 @@ You build up playback and curation in the right rail (the curation workbench): *
 - `J` / `K` for previous / next track, `Shift + ←` / `Shift + →` to seek 5 seconds.
   "Previous" restarts the current track from the beginning when it has played for more than 3 seconds, instead of going back (press it again to go to the previous track).
 - `S` for shuffle, `R` for repeat (off / all / one). `Ctrl + ↑` / `Ctrl + ↓` for volume.
+- On Windows, hovering the app's taskbar icon shows previous / play / pause / next buttons under the preview (only while the window exists; when it is closed, use the [tray menu](../customize/#keep-running-in-the-tray-when-the-window-is-closed)).
 
 In the player bar, drag the seek bar to scrub, click the time display to toggle "elapsed ⇄ remaining,"
 and the volume bar has a knob and a % display. The waveform is rendered as a real waveform from analysis peaks.

@@ -140,6 +140,9 @@ zip = "9"
 # OS メディアコントロール (SMTC) を結び付ける非表示のウィンドウを作る (smtc::hidden_window)。
 # トレイ常駐でメインウィンドウが無くても SMTC を使えるようにするため (#324)。
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+# タスクバーのボタン (taskbar)。Tauri の `hwnd()` と同じ型を使うので、tauri が使う 0.61 系に合わせる
+# (依存ツリーに既にある)。
+windows = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # === Windows 以外: rbx-cli (USB 書き出しエンジン) の Release アセット (tar.gz) の展開用 ===
 # Windows のアセットは zip なので上の `zip` を使う。
@@ -183,6 +186,7 @@ desktop = [
     "dep:qrcode",
     "dep:discid",
     "dep:tar",
+    "dep:windows",
 ]
 # サーバー専用ビルドの目印 (中身は空)。`--no-default-features --features server` と書けるようにしておく。
 server = []

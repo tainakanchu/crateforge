@@ -3,6 +3,7 @@
 //! - OS から届いたボタン (souvlaki の `MediaControlEvent`) → 再生操作 ([`MediaAction`])
 //! - バックエンドの再生状態 → OS に出す再生状態 ([`PlaybackStatus`])
 //! - いつ OS へ送り直すか ([`SyncTracker`])
+//! - トレイのメニューと Windows のタスクバーのボタンに出す内容 ([`NowPlaying`])
 
 use std::time::{Duration, Instant};
 
@@ -115,6 +116,16 @@ impl MediaSnapshot {
         playback_status(self.is_playing, self.track_id)
     }
 
+    /// トレイのメニューとタスクバーのボタンに出す分だけを取り出す。
+    pub fn now_playing(&self) -> NowPlaying {
+        NowPlaying {
+            track_id: self.track_id,
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            is_playing: self.status() == PlaybackStatus::Playing,
+        }
+    }
+
     /// 位置以外 (曲・メタデータ・再生中か・長さ)。これが変わったら必ず送る。
     fn same_identity(&self, other: &MediaSnapshot) -> bool {
         self.track_id == other.track_id
@@ -125,6 +136,31 @@ impl MediaSnapshot {
             && self.album == other.album
     }
 }
+
+/// トレイのメニューとタスクバーのボタンに出す内容。再生位置は持たない (位置が進むだけでは
+/// 変わらないので、`==` で比べて変わったときだけ描き直せる)。既定値は「曲なし」。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NowPlaying {
+    pub track_id: Option<i64>,
+    pub title: String,
+    pub artist: String,
+    pub is_playing: bool,
+}
+
+impl NowPlaying {
+    /// 再生 / 一時停止ボタンの表示 (押すとどうなるか)。
+    pub fn toggle_label(&self) -> &'static str {
+        if self.is_playing {
+            "一時停止"
+        } else {
+            "再生"
+        }
+    }
+}
+
+/// 「前の曲」「次の曲」ボタンの表示。
+pub const LABEL_PREVIOUS: &str = "前の曲";
+pub const LABEL_NEXT: &str = "次の曲";
 
 /// OS へ最後に送った内容を覚えておき、送り直しが要るかを決める。
 ///
@@ -239,6 +275,31 @@ mod tests {
             position_ms: pos,
             duration_ms: 300_000,
         }
+    }
+
+    #[test]
+    fn now_playing_ignores_position_but_follows_track_and_state() {
+        let base = snap(1, true, 0).now_playing();
+        assert_eq!(base, snap(1, true, 90_000).now_playing());
+        assert_ne!(base, snap(2, true, 0).now_playing());
+        assert_ne!(base, snap(1, false, 0).now_playing());
+        let mut renamed = snap(1, true, 0);
+        renamed.artist = "new".into();
+        assert_ne!(base, renamed.now_playing());
+        assert_eq!(
+            MediaSnapshot::default().now_playing(),
+            NowPlaying::default()
+        );
+    }
+
+    #[test]
+    fn toggle_label_follows_playing_state() {
+        assert_eq!(snap(1, true, 0).now_playing().toggle_label(), "一時停止");
+        assert_eq!(snap(1, false, 0).now_playing().toggle_label(), "再生");
+        // 曲が無いのに再生中という食い違いは「再生」として出す。
+        let mut odd = snap(1, true, 0);
+        odd.track_id = None;
+        assert_eq!(odd.now_playing().toggle_label(), "再生");
     }
 
     #[test]

@@ -59,6 +59,8 @@ mod smart;
 #[cfg(feature = "desktop")]
 mod smtc;
 mod sync;
+#[cfg(feature = "desktop")]
+mod taskbar;
 mod text_fold;
 #[cfg(feature = "desktop")]
 mod traktor_nml;
@@ -226,6 +228,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         })
         .manage(audio_player)
         .manage(smtc_state)
+        .manage(smtc::LatestNowPlaying::default())
         .manage(api_server)
         .manage(pairing_registry)
         .manage(valid_tokens)
@@ -249,6 +252,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
         .manage(launch_state)
         .manage(lifecycle)
         .manage(desktop_mode::Tray::default())
+        .on_menu_event(desktop_mode::on_menu_event)
         // トレイ常駐でメインウィンドウを閉じたら、次に開くウィンドウのために受け取りの状態を戻す。
         .on_window_event(|window, event| {
             if window.label() == desktop_mode::MAIN_WINDOW
@@ -368,6 +372,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             });
 
             // SMTC is best-effort: failure here shouldn't block app launch.
+            // (トレイとタスクバーの再生ボタンは、失敗しても動く)
             let handle = app.handle().clone();
             if let Err(e) = smtc::init(&handle) {
                 crate::elog!("SMTC init failed (non-fatal): {}", e);
