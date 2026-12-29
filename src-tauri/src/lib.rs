@@ -763,6 +763,10 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             if let tauri::RunEvent::Exit = event {
                 // macOS の「終了」(Cmd+Q) は ExitRequested を通らずにここへ来る。
                 desktop_mode::begin_exit(app);
+                // 終了処理のあいだに起動されたものは、ここへ転送させずに次のプロセスとして動かす
+                // (`server.lock` が離されるのを待つ)。プラグインに任せると登録が外れるのはこの処理の
+                // あとで、メッセージを処理していない Windows では、転送された起動が消える。
+                tauri_plugin_single_instance::destroy(app);
                 if app.try_state::<desktop_mode::SetupDone>().is_none() {
                     return;
                 }
@@ -792,6 +796,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 }
                 // 終了の途中に届いた起動を、新しいプロセスとして起動し直す (#324 の 1 / 3)。
                 desktop_mode::respawn_forwarded(app);
+                desktop_mode::remove_tray(app);
             }
         });
 }
@@ -810,8 +815,7 @@ fn before_run(app: &tauri::App) {
 /// 同じデータフォルダでヘッドレスのサーバーが動いているので、デスクトップは起動しない (#88)。
 /// ダイアログで知らせて (標準エラーとログにも出す)、閉じたら終了コード 1 で終わる。
 /// setup の中ではブロックするダイアログを出せないので、コールバックで終了する。
-/// `AppHandle::exit(1)` は `App::run` の終了コードに反映されない (常に 0) ので、
-/// 何も初期化していないこの状態では `std::process::exit(1)` で直接終える。
+/// 何も初期化していないので、終了処理を通さず `std::process::exit(1)` で直接終える。
 #[cfg(feature = "desktop")]
 fn refuse_to_start_while_server_runs(app: &tauri::AppHandle, app_data_dir: &std::path::Path) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};

@@ -106,8 +106,9 @@
   - **前のプロセスの終了を待つ**（`relaunch.rs`）: 次のプロセスを起動するとき（上の起動し直し・ポータブル版の更新の再起動）は、
     環境変数 `CRATEFORGE_WAIT_LOCK` にこのプロセスが持つ `server.lock` のパスを渡す。次のプロセスは `main` の先頭
     （single-instance のプラグインより前）でそのロックが離される（= 前のプロセスが終わる）まで最大 10 秒待ち、環境変数を消す。
-    single-instance のプラグインは `RunEvent::Exit` の最初（アプリのコールバックより前）に登録を外すので、待たずに起動すると
-    終了中の前のプロセスへ転送されて消えるか、`server.lock` が取れず「サーバーが動いています」で終わっていた。
+    single-instance の登録は `RunEvent::Exit` の最初に自分で外す（`tauri_plugin_single_instance::destroy`。プラグインに任せると
+    終了処理のあとになり、Windows ではそのあいだの転送が消える）ので、待たずに起動すると終了中の前のプロセスへ転送されて
+    消えるか、`server.lock` が取れず「サーバーが動いています」で終わっていた。
     PID ではなくロックで待つのは、OS ごとの API（と依存）を増やさずに同じ方法で待てるため。プロセスが終われば OS が
     ロックを離すので、強制終了でも待ち続けない。
   - **ロックの取り直し**: デスクトップの setup は `server.lock` が取れないとき 3 秒まで取り直す（`acquire_data_dir_lock`。
@@ -217,7 +218,7 @@
   `OSAScriptingDefinition` で指す。macOS だけの設定なので `src-tauri/Info.plist` と `src-tauri/tauri.macos.conf.json`
   （`bundle.macOS.files`）に置く。どちらも release.yml が渡す `--config`（`bundle.macOS.infoPlist` など）と**合わさる**:
   `--config` は JSON Merge Patch なので `bundle.macOS` のほかのキーは残り、tauri-cli は `src-tauri/Info.plist` に `infoPlist` を
-  キーごとに重ねる（tauri-cli 2.11.2 / tauri-bundler 2.9.2 のソースで確認）。release.yml でもバンドルの中身を確かめる。
+  キーごとに重ねる（tauri-cli 2.13.1 / tauri-bundler 2.11.1 のソースで確認）。release.yml でもバンドルの中身を確かめる。
 - 実装は Cocoa Scripting: コマンドは `NSScriptCommand` のサブクラス 1 つ（Apple イベントの ID で振り分ける）、`player state` と
   `current track` は NSApplication に足したキー（カテゴリと同じ）。クラスとキーは、最初の Apple イベントで探される前に要るので
   `run_desktop` の先頭で登録する。このとき `NSApplication` のインスタンスは作らない（tao より先に作ると tao のサブクラスにならない）。

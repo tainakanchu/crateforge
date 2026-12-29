@@ -1,7 +1,7 @@
 //! `applicationDockMenu:` を tao の app delegate に足す。
 //!
 //! Tauri / tao には Dock のメニューの API が無く、app delegate は tao が作るので、そのクラスに実行時に
-//! メソッドを足す (tao 0.35 の `TaoAppDelegateParent` には無い。あれば触らない)。メニューは Dock が
+//! メソッドを足す (tao 0.38 の `TaoAppDelegateParent` には無い。あれば触らない)。メニューは Dock が
 //! 開くたびに AppKit が聞きに来るので、そのつど最後に分かっている状態から作る (持っておいて書き換えない)。
 //! Tauri の `Menu` は中の `NSMenu` を公開していないので、ここでは AppKit で直接作る。
 

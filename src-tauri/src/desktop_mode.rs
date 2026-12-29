@@ -572,7 +572,8 @@ fn become_server(app: &AppHandle, args: ServerArgs, cwd: &str) {
 
 /// メインウィンドウを作る (`tauri.conf.json` の label `main` の設定で)。
 pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    let cfg = app
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut cfg = app
         .config()
         .app
         .windows
@@ -580,6 +581,21 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         .find(|w| w.label == MAIN_WINDOW)
         .cloned()
         .ok_or_else(|| "tauri.conf.json has no \"main\" window".to_string())?;
+    // macOS はツールバーをタイトルバーとして使い、左上の信号機ボタンは OS のものを残す
+    // (フロントの `src/lib/windowChrome.ts`。docs/ui-spec.md §2.3.2)。
+    // 信号機ボタンの y は上端からの距離ではなく、中心が上端から `y + 2` に来る (wry と tao はタイトルバーの
+    // 高さを「ボタンの高さ 16 + y」にし、ボタンは下端から 6 のまま)。y = 26 で 56px の帯
+    // (`src/styles.css` の `--cf-titlebar-h`) の中央。横は 14〜68px (`.mac-chrome .cb-brand` の余白)。
+    // macOS 26 の SDK でビルドするとボタンの寸法が変わる (14x14、下端から 9) ので、macOS 26 では y = 30 が要る。
+    // ビルダーの `traffic_light_position` は wry にしか伝わらない。設定で渡すと tao にも伝わり、
+    // フルスクリーンを出たときに OS が戻した位置を tao が直す (tauri#15451)。
+    #[cfg(target_os = "macos")]
+    {
+        cfg.title_bar_style = tauri::TitleBarStyle::Overlay;
+        cfg.hidden_title = true;
+        cfg.traffic_light_position =
+            Some(tauri::utils::config::LogicalPosition { x: 14.0, y: 26.0 });
+    }
     let mut builder = WebviewWindowBuilder::from_config(app, &cfg).map_err(|e| e.to_string())?;
     // `--data-dir` で起動したときは、WebView のデータ (localStorage など) もその下に置く。
     if let Some(dirs) = app
@@ -595,18 +611,6 @@ pub fn create_main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     #[cfg(target_os = "windows")]
     {
         builder = builder.decorations(false).shadow(true);
-    }
-    // macOS もツールバーをタイトルバーとして使うが、左上の信号機ボタンは OS のものを残す。
-    // 信号機ボタンの y は上端からの距離ではなく、中心が上端から `y + 2` に来る (wry はタイトルバーの
-    // 高さを「ボタンの高さ 16 + y」にし、ボタンは下端から 6 のまま)。y = 26 で 56px の帯
-    // (`src/styles.css` の `--cf-titlebar-h`) の中央。横は 14〜68px (`.mac-chrome .cb-brand` の余白)。
-    // macOS 26 の SDK でビルドするとボタンの寸法が変わる (14x14、下端から 9) ので、macOS 26 では y = 30 が要る。
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(14.0, 26.0));
     }
     let window = builder.build().map_err(|e| e.to_string())?;
     // タスクバーのボタンはウィンドウに付くので、作り直すたびに付ける。
@@ -832,8 +836,9 @@ pub fn install_tray(app: &AppHandle) {
     }
 }
 
-/// トレイアイコンを消す (設定「閉じたときにトレイに残す」をオフにしたとき)。
-fn remove_tray(app: &AppHandle) {
+/// トレイアイコンを消す (設定「閉じたときにトレイに残す」をオフにしたときと、終了するとき)。
+/// 終了時も自分で消さないと、[`Tray`] が持ったままなので、アイコンの後片付け (Linux の一時フォルダなど) がされない。
+pub fn remove_tray(app: &AppHandle) {
     let removed = app
         .try_state::<Tray>()
         .and_then(|t| t.0.lock().ok().and_then(|mut g| g.take()));

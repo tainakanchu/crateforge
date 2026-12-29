@@ -29,7 +29,7 @@ use super::glyph::{self, Glyph};
 use super::logic;
 use crate::smtc::NowPlaying;
 
-/// サブクラスの ID (同じウィンドウを tao・wry なども別の関数でサブクラス化している)。
+/// サブクラスの ID (同じウィンドウを wry なども別の関数でサブクラス化している)。
 const SUBCLASS_ID: usize = 1;
 
 /// ボタンを付けているウィンドウ 1 つ分の状態。

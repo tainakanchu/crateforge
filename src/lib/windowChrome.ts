@@ -83,7 +83,7 @@ export function titlebarClass(kind: TitlebarKind | null, fullscreen: boolean): s
  * ドラッグ領域にする要素へ付ける属性。ツールバーがタイトルバーを兼ねるときだけ付ける
  * (Linux では OS のタイトルバーがあるので、ツールバーでウィンドウを動かさない)。
  *
- * Tauri v2 (2.11) の `data-tauri-drag-region`:
+ * Tauri v2 (2.13) の `data-tauri-drag-region`:
  * - 値なし (`self`): その要素自体を押したときだけドラッグ (子要素は対象外)。
  * - `deep`: 子孫のどこを押してもドラッグ (ボタン・入力欄・role=button などは除く)。
  * ボタンなどの操作できる要素は、どちらでも押してもドラッグにならない。
