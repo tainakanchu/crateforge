@@ -36,6 +36,7 @@ Each release is documented in both Japanese and English.
 - **macOS の Dock のメニューから再生を操作できるようにした**: アイコンの右クリックで、今の曲と「再生」/「一時停止」「前の曲」「次の曲」が出る。
 - **macOS の AppleScript に対応した**: `tell application "Crateforge"` で `playpause` / `play` / `pause` / `next track` / `previous track`、`player state`、`current track` の `name` / `artist` / `album` を使える。ショートカット App からは「AppleScript を実行」で呼べる。
 - **Tauri を 2.13 に更新した**: Linux の AppImage は、Wayland の環境では X11 を経由せずに動くようになる。
+- **Linux で「閉じたときにトレイに残す」をオフにしてからオンに戻すと、トレイアイコンが出てこない問題を修正**: 戻したあとにウィンドウを閉じると、アイコンの無いままアプリが残っていた。
 
 ### English
 
@@ -63,6 +64,7 @@ Each release is documented in both Japanese and English.
 - **Playback controls in the macOS Dock menu**: right-click the icon to see the current track with play / pause, previous and next.
 - **AppleScript support on macOS**: `tell application "Crateforge"` supports `playpause`, `play`, `pause`, `next track`, `previous track`, `player state`, and `name` / `artist` / `album` of `current track`. Use the "Run AppleScript" action to call it from Shortcuts.
 - **Updated Tauri to 2.13**: on Linux, the AppImage now runs natively on Wayland instead of through X11.
+- **Fixed the tray icon not coming back on Linux after turning "閉じたときにトレイに残す" (keep running in the tray when closed) off and on again**: closing the window after that left the app running with no icon.
 
 ## [v0.27.0] - 2026-12-19
 

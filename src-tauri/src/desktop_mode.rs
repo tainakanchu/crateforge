@@ -75,13 +75,16 @@ pub struct SetupDone;
 /// 起動中ずっと持っておく `server.lock` (managed state)。プロセスが終われば OS が離す。
 pub struct DataDirLock(#[allow(dead_code)] pub std::fs::File);
 
-/// トレイアイコン (managed state)。出していなければ `None`。設定で消すと `None` に戻る。
+/// トレイアイコン (managed state)。作っていなければ `None`。設定で消すと `None` に戻る
+/// (Linux では作ったまま隠す。[`hide_tray`])。
 #[derive(Default)]
 pub struct Tray(Mutex<Option<TrayParts>>);
 
-/// 出しているトレイアイコンと、再生状態に合わせて文言を変えるメニュー項目。
+/// 作ったトレイアイコンと、再生状態に合わせて文言を変えるメニュー項目。
 struct TrayParts {
     icon: tauri::tray::TrayIcon,
+    /// 出しているか ([`hide_tray`] で隠すと false)。
+    visible: bool,
     track: MenuItem<tauri::Wry>,
     toggle: MenuItem<tauri::Wry>,
 }
@@ -287,9 +290,12 @@ pub fn server_args(app: &AppHandle) -> Option<ServerArgs> {
         .and_then(|l| l.switched.lock().ok().and_then(|g| g.clone()))
 }
 
+/// トレイアイコンを出しているか (隠しているあいだは false)。
 fn tray_active(app: &AppHandle) -> bool {
-    app.try_state::<Tray>()
-        .is_some_and(|t| t.0.lock().map(|g| g.is_some()).unwrap_or(false))
+    app.try_state::<Tray>().is_some_and(|t| {
+        t.0.lock()
+            .is_ok_and(|g| g.as_ref().is_some_and(|p| p.visible))
+    })
 }
 
 /// 最後のウィンドウを閉じてもプロセスを残すか ([`keeps_running_on_close`])。
@@ -345,6 +351,8 @@ pub fn apply_close_to_tray(app: &AppHandle, enabled: bool) {
     }
     if enabled {
         install_tray(app);
+    } else if cfg!(target_os = "linux") {
+        hide_tray(app);
     } else {
         remove_tray(app);
     }
@@ -740,8 +748,8 @@ pub fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     }
 }
 
-/// トレイのメニューの曲名と「再生」/「一時停止」を合わせる (トレイを出していなければ何もしない)。
-/// メインスレッドで呼ぶ。
+/// トレイのメニューの曲名と「再生」/「一時停止」を合わせる (トレイを作っていなければ何もしない。隠しているあいだも
+/// 合わせておき、出し直したときに今の状態にする)。メインスレッドで呼ぶ。
 pub fn update_tray_now_playing(app: &AppHandle, np: &NowPlaying) {
     // 項目を取り出してロックを離してから書き換える (OS を呼ぶあいだロックを握らない)。
     let items = app.try_state::<Tray>().and_then(|t| {
@@ -798,12 +806,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayParts> {
     }
     Ok(TrayParts {
         icon: builder.build(app)?,
+        visible: true,
         track,
         toggle,
     })
 }
 
-/// トレイアイコンを出す (既に出ていれば何もしない)。メインスレッドで呼ぶ。失敗しても続ける
+/// トレイアイコンを出す (既に出ていれば何もしない。隠していれば出し直す)。メインスレッドで呼ぶ。失敗しても続ける
 /// (ログに残す)。Linux では AppIndicator のライブラリが無いと tray-icon が panic するので、
 /// それも失敗として扱う。通常起動でトレイを作れなければ、閉じたら終了する ([`keeps_running`])。
 pub fn install_tray(app: &AppHandle) {
@@ -811,7 +820,10 @@ pub fn install_tray(app: &AppHandle) {
         return;
     };
     let mut slot = holder.0.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_some() {
+    if let Some(tray) = slot.as_mut() {
+        if !tray.visible {
+            set_tray_visible(tray, true);
+        }
         return;
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_tray(app)))
@@ -836,7 +848,32 @@ pub fn install_tray(app: &AppHandle) {
     }
 }
 
-/// トレイアイコンを消す (設定「閉じたときにトレイに残す」をオフにしたときと、終了するとき)。
+/// トレイアイコンを隠す (Linux で設定「閉じたときにトレイに残す」をオフにしたとき)。作り直すと出てこないので、
+/// 消さずに残す: libappindicator クレートは `AppIndicator` を drop しても C のオブジェクトを解放せず、D-Bus の
+/// 登録が残る。同じ ID で作り直したアイコンは登録できず、メニューが空の古いアイコンが見えないまま残る。
+fn hide_tray(app: &AppHandle) {
+    if let Some(t) = app.try_state::<Tray>() {
+        let mut slot = t.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tray) = slot.as_mut().filter(|p| p.visible) {
+            set_tray_visible(tray, false);
+        }
+    }
+}
+
+fn set_tray_visible(tray: &mut TrayParts, visible: bool) {
+    let action = if visible { "show" } else { "hide" };
+    match tray.icon.set_visible(visible) {
+        Ok(()) => {
+            tray.visible = visible;
+            crate::logging::write_line("info", &format!("tray icon: {action}"));
+        }
+        Err(e) => {
+            crate::logging::write_line("warn", &format!("cannot {action} the tray icon: {e}"));
+        }
+    }
+}
+
+/// トレイアイコンを消す (Linux 以外で設定「閉じたときにトレイに残す」をオフにしたときと、終了するとき)。
 /// 終了時も自分で消さないと、[`Tray`] が持ったままなので、アイコンの後片付け (Linux の一時フォルダなど) がされない。
 pub fn remove_tray(app: &AppHandle) {
     let removed = app

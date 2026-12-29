@@ -154,6 +154,8 @@
 - 設定「閉じたときにトレイに残す」（設定の「一般」。`app_state` の `close_to_tray`、既定オン）。setup で読み、
   オンならトレイ常駐と同じトレイアイコン（メニューは §4b と同じ。ツールチップ「Crateforge」）を起動時から出す。
   設定画面で変えるとすぐ出す / 消す（`set_close_to_tray`。同期コマンドなのでメインスレッドで作る）。
+  Linux では、オフにしたら消さずに隠し（`TrayIcon::set_visible`）、オンで同じアイコンを出し直す。libappindicator クレートが
+  C のオブジェクトを解放せず D-Bus の登録が残るため、同じ ID で作り直すと登録に失敗して見えない。終了時に消す。
 - 閉じたら: トレイアイコンが出ていればプロセスを残す（WebView は破棄、`on_main_window_destroyed` はトレイ常駐と同じ）。
   再生・API サーバー（設定の「有効」に従う）・Cast はそのまま。`AppCtx` の mode は `Desktop` のまま。
 - **トレイアイコンを作れない**（Linux で AppIndicator が無い・`install_tray` の失敗）ときは、閉じたら終了する
