@@ -18,6 +18,7 @@ Each release is documented in both Japanese and English.
 - **トレイのメニューに今の曲と再生の操作を追加した**: トレイ（通知領域・macOS はメニューバー）のアイコンのメニューの上に、今の曲（`曲名 — アーティスト`。再生していなければ「再生していません」）と「再生」/「一時停止」・「前の曲」・「次の曲」が並ぶ。ウィンドウを閉じていても操作できる。これまでは「ウィンドウを開く」「終了」だけだった。左クリックでウィンドウが開くのは同じ。
 - **macOS 版のメインウィンドウで、ツールバーをタイトルバーとして使うようにした**: 左上の赤・黄・緑のボタンは OS のものをそのまま使う。ツールバーやロゴの余白をドラッグするとウィンドウが動き、ダブルクリックで拡大 / 縮小する。更新のお知らせはツールバーの下に出る。Windows / Linux は変わらない。
 - **OS のメディアコントロールにジャケットを出すようにした**: Windows のメディアオーバーレイ・macOS の「再生中」・Linux の MPRIS に、再生中の曲のジャケット（ファイルに埋め込まれた画像。画面と同じもの）が出る。これまでは曲名・アーティスト・アルバム・長さだけだった。ジャケットの無い曲では何も出さない。再生中に差し替えたジャケットは 10 秒ほどで反映される。クラウドにだけあるファイルは、ジャケットのためにはダウンロードしない。
+- **macOS のメニューバーを日本語にし、再生と画面を操作できるようにした**: これまでは英語の標準のメニューだけだった。「ファイル」「編集」「再生」「表示」「ウィンドウ」「ヘルプ」から、取り込み・検索・再生 / 一時停止・画面の切り替え・設定などを選べる。再生 / 一時停止・前の曲・次の曲はウィンドウを閉じていても動き、画面の操作は閉じているウィンドウを開いてから実行する。`⌘W` で DJ アシストも閉じる。
 
 #### API
 - **CD 取り込みの API を追加**: `GET /api/disc/drives`（ドライブの一覧）・`GET /api/disc`（ディスクの有無と TOC）・`GET /api/disc/lookup`（MusicBrainz の候補。disc id で見つからなければ TOC で照会）・`POST /api/rip`（取り込みの開始、`202` + `jobId`）・`GET /api/rip`（状態・トラックごとの進捗・取り込んだ曲の ID）・`POST /api/rip/cancel`（中止）。画面の無いサーバー（`--server --headless`）やスマホからも CD を取り込める。取り込みはデスクトップの画面からのものと合わせて同時に 1 つだけ（取り込み中は `409`）。進捗は `GET /api/events` の `rip-progress` でも届く。LAN から開始・中止できるのは sync ロールのトークンだけ。サーバー専用ビルドでは `501`。あわせて、MusicBrainz の TOC 照会で最初のトラック番号が抜けていて照会が外れていたのを直した。 (#88)
@@ -32,6 +33,8 @@ Each release is documented in both Japanese and English.
 - **取り込みがすべてのジャンルを読むようにした**: ジャンルが複数あるファイル（`House` と `Techno`）は、ライブラリで `House Techno` になる。これまでは 1 つ目だけを読み、アプリでジャンルタグを足すと残りがファイルから消えていた。ファイル内の別々の値は、ジャンルを変えるまでそのまま残る。
 - **タグを読み書きするライブラリ（lofty）を 0.26 に更新した**: 曲を編集したときに、アプリが扱わないタグ（MusicBrainz の録音 ID・歌詞の言語など）が失われる問題が直った。foobar2000 などが書く空白入りの `ALBUM ARTIST` も、アルバムアーティストとして読む。「変換して置き換え」では、作曲者などの複数値と、種類の違うコメントを保つ。`RATING` タグのある FLAC を MP3 へ変換できなかったのも直った（尺度が違うので、評価のタグは MP3 へは写さない）。INFO タグの文字が UTF-8 でない WAV（Shift_JIS など）も取り込めるようになった（INFO しか無い曲は、読めない文字の曲名をファイル名で補う）。
 - **Windows のタスクバーに再生ボタンを追加した**: アイコンにマウスを乗せると出るプレビューの下に、前の曲・再生 / 一時停止・次の曲のボタンが出る。ウィンドウがあるあいだだけで、閉じてトレイに残っているあいだはトレイのメニューから操作する。
+- **macOS の Dock のメニューから再生を操作できるようにした**: アイコンの右クリックで、今の曲と「再生」/「一時停止」「前の曲」「次の曲」が出る。
+- **macOS の AppleScript に対応した**: `tell application "Crateforge"` で `playpause` / `play` / `pause` / `next track` / `previous track`、`player state`、`current track` の `name` / `artist` / `album` を使える。ショートカット App からは「AppleScript を実行」で呼べる。
 
 ### English
 
@@ -41,6 +44,7 @@ Each release is documented in both Japanese and English.
 - **The tray menu now shows the current track and playback controls**: at the top of the menu of the tray icon (notification area; menu bar on macOS) are the current track (`title — artist`, or "再生していません" when nothing is loaded) and "再生" / "一時停止" (Play / Pause), "前の曲" (Previous track) and "次の曲" (Next track). They work with the window closed too. Before, the menu only had "ウィンドウを開く" (Open window) and "終了" (Quit). Left-clicking the icon still opens the window.
 - **On macOS, the toolbar of the main window now serves as the title bar**: the red, yellow and green buttons at the top left are still the system ones. Drag any empty space in the toolbar or around the logo to move the window, and double-click it to zoom. The update notice now appears below the toolbar. Windows and Linux are unchanged.
 - **The OS media controls now show the album artwork**: the Windows media overlay, "Now Playing" on macOS and MPRIS on Linux show the playing track's artwork (the picture embedded in the file, the same one the app shows). Previously they showed only the title, artist, album and duration. Tracks without artwork show none. Artwork replaced during playback appears within about 10 seconds. Files that exist only in the cloud are not downloaded just for the artwork.
+- **The macOS menu bar is now in Japanese and controls playback and the window**: it used to be the standard English menu only. Importing, search, play / pause, view switching, settings and more are available from it. Play / pause, previous and next also work while the window is closed; items that act on the window open it first. `⌘W` now closes the DJ assist window too.
 
 #### API
 - **Added a CD ripping API**: `GET /api/disc/drives` (drive list), `GET /api/disc` (disc presence and TOC), `GET /api/disc/lookup` (MusicBrainz candidates; falls back to a TOC lookup when the disc ID has no match), `POST /api/rip` (start a rip, `202` + `jobId`), `GET /api/rip` (status, per-track progress, ripped track IDs) and `POST /api/rip/cancel`. CDs can now be ripped from a headless server (`--server --headless`) or from a phone. Only one rip runs at a time, shared with the desktop UI (`409` while busy). Progress is also delivered as `rip-progress` on `GET /api/events`. Only sync-role tokens can start or cancel over the LAN. Server-only builds return `501`. Also fixed the MusicBrainz TOC lookup, which omitted the first track number and so never matched. (#88)
@@ -55,6 +59,8 @@ Each release is documented in both Japanese and English.
 - **Import now reads all genres**: a file with several genre values (`House` and `Techno`) becomes `House Techno` in the library. Before, only the first was read, so adding a genre tag in the app removed the others from the file. The separate values stay in the file until you change the genre.
 - **Updated the tag library (lofty) to 0.26**: editing a track no longer drops tags the app does not manage (such as the MusicBrainz recording ID and the language of lyrics). `ALBUM ARTIST` with a space, as written by foobar2000 and others, is now read as the album artist too. "Convert and replace" keeps multiple values (such as composers) and separate kinds of comments. FLAC files with a `RATING` tag, which could not be converted to MP3, now can be (the rating tag is not copied to MP3, which uses a different scale). WAV files whose INFO tag is not UTF-8 (such as Shift_JIS) can now be imported (if the INFO tag is all there is, the file name stands in for an unreadable title).
 - **Added playback buttons to the Windows taskbar**: hovering the app's icon shows previous, play / pause and next buttons under the preview. They exist only while the window does; when it is closed to the tray, use the tray menu.
+- **Playback controls in the macOS Dock menu**: right-click the icon to see the current track with play / pause, previous and next.
+- **AppleScript support on macOS**: `tell application "Crateforge"` supports `playpause`, `play`, `pause`, `next track`, `previous track`, `player state`, and `name` / `artist` / `album` of `current track`. Use the "Run AppleScript" action to call it from Shortcuts.
 
 ## [v0.27.0] - 2026-12-19
 
