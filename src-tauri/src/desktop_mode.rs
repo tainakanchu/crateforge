@@ -682,13 +682,11 @@ fn set_tray_tooltip(app: &AppHandle) {
     }
 }
 
-/// トレイのメニューに出す曲名の最大文字数 (超えた分は `…`)。
+/// トレイと macOS の Dock のメニューに出す曲名の最大文字数 (超えた分は `…`)。
 const TRAY_TRACK_MAX_CHARS: usize = 50;
 
-/// トレイのメニューの先頭に出す今の曲 (`曲名 — アーティスト`)。改行・制御文字と続いた空白は
-/// 1 つの空白にする。`&` はメニューのアクセスキーの印なので `&&` にする (muda が Windows / macOS /
-/// GTK のどれでも `&` 1 文字に戻す)。
-fn tray_track_label(np: &NowPlaying) -> String {
+/// メニューの先頭に出す今の曲 (`曲名 — アーティスト`)。改行・制御文字と続いた空白は 1 つの空白にする。
+pub fn track_label(np: &NowPlaying) -> String {
     if np.track_id.is_none() {
         return "再生していません".to_string();
     }
@@ -710,7 +708,13 @@ fn tray_track_label(np: &NowPlaying) -> String {
         let head: String = label.chars().take(TRAY_TRACK_MAX_CHARS - 1).collect();
         label = format!("{}…", head.trim_end());
     }
-    label.replace('&', "&&")
+    label
+}
+
+/// トレイのメニューに出す今の曲 ([`track_label`])。`&` はメニューのアクセスキーの印なので `&&` にする
+/// (muda が Windows / macOS / GTK のどれでも `&` 1 文字に戻す)。
+fn tray_track_label(np: &NowPlaying) -> String {
+    track_label(np).replace('&', "&&")
 }
 
 /// メニューの項目が選ばれたとき。`Builder::on_menu_event` で起動時に 1 回だけ登録する
@@ -947,6 +951,8 @@ mod tests {
             "Sun && Moon — Above && Beyond"
         );
         assert_eq!(tray_track_label(&playing("A&&B", "")), "A&&&&B");
+        // Dock のメニューは AppKit で直接作るので、エスケープしない。
+        assert_eq!(track_label(&playing("A & B", "C&D")), "A & B — C&D");
     }
 
     #[test]

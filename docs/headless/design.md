@@ -200,6 +200,17 @@
 - `server.lock` が取れずに起動を止めたとき（`SetupDone` が無い）は、項目を選んでも何もしない。
 - 実機では未確認。
 
+## 4e. macOS の Dock のメニュー（`dock_menu/`）
+
+- Tauri / tao に API が無いので、tao の app delegate のクラスに `applicationDockMenu:` を実行時に足す（`class_addMethod`。
+  既にあれば触らない。tao を上げたら確かめる）。足すのは `Builder::build` のあと・イベントループを動かす前（`before_run`）。
+- メニューは Dock が開くたびに AppKit が聞きに来るので、そのつど `LatestNowPlaying` から作る（書き換えて合わせる必要が無い）。
+  Tauri の `Menu` は中の `NSMenu` を公開していないので AppKit で直接作る。トレイと違って `&` のエスケープは要らない。
+- **失敗してもアプリは落とさない**: Objective-C から呼ばれる関数と、そこから呼ぶ処理は `mac_native::guard` で包み、Rust の panic も
+  Objective-C の例外も外へ出さない。付けた結果は、試しに 1 回作った項目の数と一緒に
+  `Dock menu installed (5 items)` とログに残す（CI が確かめる）。
+- 実機では未確認。
+
 ## 5. 管理 API と admin-token の脅威モデル（`api/admin.rs`）
 
 ### 問題

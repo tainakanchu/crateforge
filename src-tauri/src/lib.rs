@@ -23,6 +23,8 @@ mod db;
 #[cfg(feature = "desktop")]
 mod desktop_mode;
 mod devices;
+#[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
+mod dock_menu;
 mod ffmpeg;
 #[cfg(feature = "desktop")]
 mod fonts;
@@ -388,6 +390,9 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 logging::write_line("warn", &format!("SMTC init failed (non-fatal): {}", e));
             }
 
+            #[cfg(target_os = "macos")]
+            dock_menu::log_status();
+
             // 有効トークン集合を DB から初期化する (legacy 共有トークン + 全デバイス
             // トークン)。サーバー自動起動より前に済ませておくことで、起動直後から
             // 既存デバイスが認証できる。DB を開けない場合は空集合のまま続行する。
@@ -711,6 +716,7 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             commands::app_menu::take_pending_menu_command,
         ])
         .build(tauri::generate_context!())
+        .inspect(before_run)
         .expect("error while building tauri application")
         .run(move |app, event| {
             // macOS: Finder の「このアプリで開く」/ 既定のプレーヤーで開いたファイルは
@@ -783,6 +789,17 @@ fn run_desktop(launch: cli::DesktopLaunch) {
                 desktop_mode::respawn_forwarded(app);
             }
         });
+}
+
+/// アプリを作ったあと、イベントループを動かす前に 1 回 (macOS では tao の app delegate ができている)。
+#[cfg(feature = "desktop")]
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn before_run(app: &tauri::App) {
+    #[cfg(target_os = "macos")]
+    {
+        mac_native::set_app(app.handle());
+        dock_menu::install();
+    }
 }
 
 /// 同じデータフォルダでヘッドレスのサーバーが動いているので、デスクトップは起動しない (#88)。
