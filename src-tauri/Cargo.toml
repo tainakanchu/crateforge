@@ -144,13 +144,13 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 # (依存ツリーに既にある)。Media・Storage_Streams・Win32_System_WinRT は SMTC のジャケットを外すため (smtc)。
 windows = { version = "0.61", optional = true, features = ["Media", "Storage_Streams", "Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_WinRT", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
-# === macOS-only: メニューバーの「ウィンドウを閉じる」(app_menu)・Dock のメニュー (dock_menu) ===
+# === macOS-only: メニューバーの「ウィンドウを閉じる」(app_menu)・Dock のメニュー (dock_menu)・AppleScript (apple_script) ===
 # tauri / wry / muda が使う系列に合わせる (どれも依存ツリーに既にある。2 つ目を入れない)。
 # exception: Objective-C の例外を捕まえる (mac_native::guard)。
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true, features = ["exception"] }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSString", "NSThread"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSClassDescription", "NSScriptClassDescription", "NSScriptCommand", "NSScriptCommandDescription", "NSScriptObjectSpecifiers", "NSString", "NSThread", "NSValue"] }
 
 # === Windows 以外: rbx-cli (USB 書き出しエンジン) の Release アセット (tar.gz) の展開用 ===
 # Windows のアセットは zip なので上の `zip` を使う。

@@ -262,3 +262,36 @@ macOS では、画面の上端のメニューバーから再生の操作・画�
 画面の操作を選ぶと、閉じているウィンドウを開いてから実行します（シャッフル・リピートの切り替えは、ウィンドウがあるあいだだけ選べます）。
 
 Dock のアイコンを右クリックしたメニューにも、今の曲と、再生 / 一時停止・前の曲・次の曲が出ます。
+
+## macOS の AppleScript とショートカット
+
+macOS では、AppleScript から再生を操作したり、今の曲を読んだりできます。用語は Apple の「ミュージック」と同じです。
+
+| 書き方 | 内容 |
+| --- | --- |
+| `playpause` / `play` / `pause` | 再生 / 一時停止の切り替え・再生・一時停止 |
+| `next track` / `previous track` | 次の曲・前の曲（3 秒を超えて再生しているときは曲の頭へ） |
+| `player state` | `playing` / `paused` / `stopped`（曲が読み込まれていない） |
+| `name` / `artist` / `album of current track` | 今の曲の曲名・アーティスト・アルバム（曲が無いときはエラー） |
+
+```applescript
+tell application "Crateforge"
+    if player state is playing then
+        return (name of current track) & " — " & (artist of current track)
+    end if
+end tell
+```
+
+**ショートカット** App で使うには、新しいショートカットに **「AppleScript を実行」** を追加し、中身を次のように書き換えます。
+ショートカットにキーを割り当てたり、メニューバーや Siri から呼んだりできます。
+
+```applescript
+on run {input, parameters}
+    tell application "Crateforge" to playpause
+    return input
+end run
+```
+
+- はじめて実行すると、macOS が Crateforge の操作を許可するか聞きます。断ったあとで許可するには、**システム設定 → プライバシーとセキュリティ → オートメーション** を開きます。
+- ショートカット App で実行できないときは、ショートカット App の **設定 → 詳細 → 「スクリプトの実行を許可」** をオンにします。
+- 操作の結果が `player state` や `current track` に出るまで、0.5 秒ほどかかることがあります。

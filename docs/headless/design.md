@@ -211,6 +211,23 @@
   `Dock menu installed (5 items)` とログに残す（CI が確かめる）。
 - 実機では未確認。
 
+## 4f. macOS の AppleScript（`apple_script/`）
+
+- 用語説明 `src-tauri/macos/Crateforge.sdef` を `Contents/Resources` に入れ、`Info.plist` の `NSAppleScriptEnabled` と
+  `OSAScriptingDefinition` で指す。macOS だけの設定なので `src-tauri/Info.plist` と `src-tauri/tauri.macos.conf.json`
+  （`bundle.macOS.files`）に置く。どちらも release.yml が渡す `--config`（`bundle.macOS.infoPlist` など）と**合わさる**:
+  `--config` は JSON Merge Patch なので `bundle.macOS` のほかのキーは残り、tauri-cli は `src-tauri/Info.plist` に `infoPlist` を
+  キーごとに重ねる（tauri-cli 2.11.2 / tauri-bundler 2.9.2 のソースで確認）。release.yml でもバンドルの中身を確かめる。
+- 実装は Cocoa Scripting: コマンドは `NSScriptCommand` のサブクラス 1 つ（Apple イベントの ID で振り分ける）、`player state` と
+  `current track` は NSApplication に足したキー（カテゴリと同じ）。クラスとキーは、最初の Apple イベントで探される前に要るので
+  `run_desktop` の先頭で登録する。このとき `NSApplication` のインスタンスは作らない（tao より先に作ると tao のサブクラスにならない）。
+- 処理はメインスレッドで走るので、再生エンジンのロック（数秒握られることがある）は取らない。操作は `smtc::dispatch` で積むだけ、
+  状態は `LatestNowPlaying` を返す（最大 500ms の遅れ）。
+- **App Intents（ショートカット App の専用アクション）は使わない**: Apple が発行した証明書（Team ID）で署名したアプリでないと
+  使えず、このアプリは Apple Developer Program に入っていないため。ショートカットからは「AppleScript を実行」で呼べる。
+- WebView を通さないので、トレイ常駐（`--server`）でも答える。ヘッドレス（`--headless`）は対象外（GUI ツールキットを初期化しない）。
+- 実機では未確認。CI の `check-macos` が、バンドルを起動して `osascript` で確かめる（`scripts/macos-smoke.sh`）。
+
 ## 5. 管理 API と admin-token の脅威モデル（`api/admin.rs`）
 
 ### 問題

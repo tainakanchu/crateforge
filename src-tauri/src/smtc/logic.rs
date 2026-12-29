@@ -145,6 +145,7 @@ impl MediaSnapshot {
             track_id: self.track_id,
             title: self.title.clone(),
             artist: self.artist.clone(),
+            album: self.album.clone(),
             is_playing: self.status() == PlaybackStatus::Playing,
         }
     }
@@ -161,13 +162,14 @@ impl MediaSnapshot {
     }
 }
 
-/// トレイのメニューとタスクバーのボタンに出す内容。再生位置は持たない (位置が進むだけでは
+/// トレイなどのメニュー・タスクバーのボタン・AppleScript に出す内容。再生位置は持たない (位置が進むだけでは
 /// 変わらないので、`==` で比べて変わったときだけ描き直せる)。既定値は「曲なし」。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NowPlaying {
     pub track_id: Option<i64>,
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub is_playing: bool,
 }
 

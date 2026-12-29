@@ -927,6 +927,7 @@ mod tests {
             track_id: Some(1),
             title: title.into(),
             artist: artist.into(),
+            album: String::new(),
             is_playing: true,
         }
     }

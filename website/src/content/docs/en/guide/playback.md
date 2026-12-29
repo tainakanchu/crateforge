@@ -262,3 +262,36 @@ On macOS, the menu bar at the top of the screen gives you playback controls, vie
 Items that act on the window open it first if it is closed. Shuffle and repeat can only be chosen while the window exists.
 
 Right-clicking the Dock icon also shows the current track with play / pause, previous and next.
+
+## AppleScript and Shortcuts on macOS
+
+On macOS you can control playback and read the current track from AppleScript. The terms are the same as in Apple's Music app.
+
+| Term | What it does |
+| --- | --- |
+| `playpause` / `play` / `pause` | Toggle playback, play, pause |
+| `next track` / `previous track` | Next track; previous track (or back to the start of the track after 3 seconds) |
+| `player state` | `playing` / `paused` / `stopped` (no track is loaded) |
+| `name` / `artist` / `album of current track` | Title, artist and album of the current track (an error when there is none) |
+
+```applescript
+tell application "Crateforge"
+    if player state is playing then
+        return (name of current track) & " — " & (artist of current track)
+    end if
+end tell
+```
+
+To use it from the **Shortcuts** app, add the **"Run AppleScript"** action to a new shortcut and replace its contents with the script below.
+You can then give the shortcut a keyboard shortcut, or run it from the menu bar or with Siri.
+
+```applescript
+on run {input, parameters}
+    tell application "Crateforge" to playpause
+    return input
+end run
+```
+
+- The first time, macOS asks whether to allow control of Crateforge. If you declined, you can allow it later in **System Settings → Privacy & Security → Automation**.
+- If Shortcuts refuses to run the script, turn on **Settings → Advanced → Allow Running Scripts** in the Shortcuts app.
+- It can take about half a second before `player state` and `current track` reflect a command.

@@ -9,6 +9,8 @@ mod api;
 mod app_ctx;
 #[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
 mod app_menu;
+#[cfg(all(feature = "desktop", any(target_os = "macos", test)))]
+mod apple_script;
 mod artwork;
 mod audio;
 #[cfg(feature = "desktop")]
@@ -122,6 +124,9 @@ fn run_desktop(launch: cli::DesktopLaunch) {
             std::process::exit(1);
         }
     };
+    #[cfg(target_os = "macos")]
+    apple_script::register();
+
     let tray = launch_state.is_tray();
     // ウィンドウを閉じたときに残るか・転送されてきた起動の受け付け (#324)。
     let lifecycle = desktop_mode::Lifecycle::new(tray);

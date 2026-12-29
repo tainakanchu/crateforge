@@ -352,6 +352,19 @@ Dock のアイコンの右クリック (長押し) のメニューの、OS の�
 「前の曲」・「次の曲」を出す。今の曲の書き方はトレイのメニュー (§2.7)、操作は §2.6 の OS のメディアコントロールと同じで、ウィンドウが
 無くても動く。開くたびにその時点の状態で作る。付けられなければログに残すだけで、OS の項目だけになる。
 
+### 2.10 macOS の AppleScript
+`tell application "Crateforge"` で再生を操作し、今の曲を読める。macOS だけ。用語は Apple の「ミュージック」と同じ
+(`src-tauri/macos/Crateforge.sdef`。スクリプトエディタの「用語説明を開く」で見られる)。
+
+- コマンド: `playpause` / `play` / `pause` / `next track` / `previous track`。§2.6 の OS のメディアコントロールと同じ操作で、ウィンドウが無くても
+  動く (`crateforge --server` のトレイ常駐も)。操作を受け付けたらすぐ戻り、再生の失敗はエラーにならない。
+- `player state`: `playing` / `paused` / `stopped` (曲が読み込まれていない)。
+- `current track` の `name` / `artist` / `album`。無い値は空文字列。曲が読み込まれていなければ `current track` は存在しない
+  (`exists current track` が false。`name of current track` はエラー)。
+- 状態は最大 0.5 秒ほど遅れる (操作の直後に読むと、操作の前の値のことがある)。
+- アプリが動いていなければ、AppleScript の決まりどおり起動してから答える。
+- ショートカット App からは「AppleScript を実行」で呼ぶ (専用のアクションは無い。理由は `docs/headless/design.md` §4f)。
+
 ## 3. 主要コンポーネント仕様
 
 ### 3.1 TrackTable (中心ビュー)

@@ -262,3 +262,36 @@ BPM、Key (Camelot)、Energy 會在已[解析](../dj-analysis/)的曲目上顯�
 選擇與畫面有關的項目時，若視窗已關閉，會先開啟視窗再執行（隨機播放與循環播放的切換只能在視窗存在時選擇）。
 
 在 Dock 圖示上按右鍵，也會顯示目前的曲目，以及播放 / 暫停、上一首、下一首。
+
+## macOS 的 AppleScript 與捷徑
+
+在 macOS 上，可以用 AppleScript 操作播放並讀取目前的曲目。用語與 Apple 的「音樂」相同。
+
+| 寫法 | 內容 |
+| --- | --- |
+| `playpause` / `play` / `pause` | 切換播放 / 暫停、播放、暫停 |
+| `next track` / `previous track` | 下一首、上一首（播放超過 3 秒時回到曲目開頭） |
+| `player state` | `playing` / `paused` / `stopped`（未載入曲目） |
+| `name` / `artist` / `album of current track` | 目前曲目的曲名、演出者、專輯（沒有曲目時為錯誤） |
+
+```applescript
+tell application "Crateforge"
+    if player state is playing then
+        return (name of current track) & " — " & (artist of current track)
+    end if
+end tell
+```
+
+要在 **捷徑** App 中使用，請在新的捷徑加入 **「執行 AppleScript」**，並將內容改寫如下。
+之後可以為捷徑指定快速鍵，或從選單列、Siri 執行。
+
+```applescript
+on run {input, parameters}
+    tell application "Crateforge" to playpause
+    return input
+end run
+```
+
+- 第一次執行時，macOS 會詢問是否允許控制 Crateforge。若曾拒絕，可在 **系統設定 → 隱私權與安全性 → 自動化** 中允許。
+- 若捷徑 App 無法執行指令碼，請在捷徑 App 的 **設定 → 進階** 中開啟 **「允許執行指令碼」**。
+- 操作結果反映到 `player state` 與 `current track` 可能需要約 0.5 秒。
